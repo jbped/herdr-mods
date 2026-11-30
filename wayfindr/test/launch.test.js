@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveTemplate, templateErrors, reviewPaneSpot, DEFAULT_REVIEW, agentArgv, slug, ticketFolder, ticketPrefix, reviewFolder, launchSpaceName, reviewSpaceName, launchPrompt, reviewPrompt, spaceArgv, spaceTarget, parseScript, DEFAULT_LAUNCH, EXISTS_SH, LAUNCH_SH, REVIEW_SH, SCAN_SH } from "../mods/wayfindr/launch.js";
+import { resolveTemplate, templateErrors, reviewPaneSpot, DEFAULT_REVIEW, agentArgv, slug, ticketFolder, ticketPrefix, reviewFolder, launchSpaceName, reviewSpaceName, launchPrompt, reviewPrompt, spaceArgv, spaceTarget, parseScript, DEFAULT_LAUNCH, EXISTS_SH, LAUNCH_SH, REVIEW_SH, SCAN_SH, LOCAL_SH } from "../mods/wayfindr/launch.js";
 import { makeLaunchWorktrees, makeReviewWorktree, existingWorktrees, listClones, cloneOrigin, placementFor } from "../mods/wayfindr/flow.js";
 import { identityOf, parseWranglr } from "../mods/wayfindr/wranglr.js";
 import { addRepo } from "../mods/wayfindr/settings.js";
@@ -355,4 +355,49 @@ test("a space opens on the runner's machine when Herdr has it, else on this comp
   assert.equal(spaceTarget("native", "linux", null, [null, "wsl"], "/x", "/x", argv).machine, "");
   assert.deepEqual(spaceTarget("native", "linux", "box", [null, "box"], "/x", "/x", argv), { machine: "box", folder: "/x", argv });
   assert.throws(() => spaceTarget("native", "linux", "box", [null], "/x", "/x", argv), /no machine "box"/);
+});
+
+test("launchPrompt's Reporting section names the CLI, the phases and --task when the key is known (#56 D11)", () => {
+  const tk = { id: "8175", title: "Retries", description: "d" };
+  const p = launchPrompt(tk, [{ id: "fe", worktree: "/w/fe", branch: "8175-retries" }], DEFAULT_LAUNCH, { report: { cli: "/mnt/c/h/mods/wayfindr/wayfindr.mjs", phases: ["build", "test", "review", "pr"] } });
+  assert.match(p, /## Repos\n- fe: \/w\/fe \(branch 8175-retries\)\n\n## Reporting\nReport with these commands, run from the worktree:\n/);
+  assert.match(p, /^- node "\/mnt\/c\/h\/mods\/wayfindr\/wayfindr\.mjs" show   \(this Task, its phase and history\)$/m);
+  assert.match(p, /^- node "[^"]+" phase <next> "<note>"   when a phase is finished; your phases: build, test, review, pr$/m);
+  assert.match(p, /^- node "[^"]+" ask "<question>"   when you need an answer before you can go on, then stop$/m);
+  assert.match(p, /^- node "[^"]+" report "<text>"   progress worth recording$/m);
+  assert.ok(p.trimEnd().endsWith(DEFAULT_LAUNCH.prompt));
+  const keyed = launchPrompt(tk, [], DEFAULT_LAUNCH, { report: { cli: "C:\\h\\wayfindr.mjs", key: "wsl_s3", phases: ["plan", "build"] } });
+  assert.equal(keyed.match(/ --task wsl_s3 /g).length, 4);
+  assert.match(keyed, /your phases: plan, build/);
+  assert.doesNotMatch(launchPrompt(tk, [], DEFAULT_LAUNCH), /## Reporting|## Where this Task is/);
+});
+
+test("launchPrompt's Where section, before Reporting, tells a relaunched agent where the Task is (#56 D12)", () => {
+  const now = 10 * 3600_000;
+  const resume = { phase: "build", branch: "8175-retries", pr: { number: "412", state: "open" },
+    kickback: { from: "review", text: "Handle 503\ntoo", at: now - 2 * 3600_000 }, help: { text: "Which DB?", at: now - 30 * 60_000, from: "agent" },
+    last: { phase: "test", text: "tests pass", at: now - 5 * 3600_000 } };
+  const p = launchPrompt({ id: "8175", title: "Retries" }, [], DEFAULT_LAUNCH, { report: { cli: "/c.mjs" }, resume, now });
+  assert.match(p, /## Where this Task is\nPhase: build\. Branch 8175-retries\. PR #412 \(open\)\.\nKicked back from review 2h ago: Handle 503 too\nOpen question you asked 30m ago: Which DB\?\nLast report \(test, 5h ago\): tests pass\nContinue from here\. Do not start over\.\n\n## Reporting/);
+  const bare = launchPrompt({ id: "1", title: "T" }, [], DEFAULT_LAUNCH, { resume: { phase: "test", branch: null, pr: null, kickback: null, help: { text: "x", at: 0, from: "herdr" }, last: null }, now });
+  assert.match(bare, /## Where this Task is\nPhase: test\.\nContinue from here\./);
+});
+
+test("templates take phases from plan, build, test, review, pr in order (#56 D9)", () => {
+  assert.deepEqual(resolveTemplate(DEFAULT_LAUNCH).phases, ["build", "test", "review", "pr"]);
+  assert.deepEqual(resolveTemplate(DEFAULT_LAUNCH, { phases: ["plan", "build", "test"] }, { model: "opus" }).phases, ["plan", "build", "test"]);
+  assert.deepEqual(resolveTemplate(DEFAULT_LAUNCH, { phases: ["plan", "build"] }, { phases: ["build", "pr"] }).phases, ["build", "pr"]);
+  assert.deepEqual(templateErrors({ phases: ["plan", "build", "review"] }, "t"), []);
+  for (const bad of [[], ["build", "plan"], ["new", "build"], ["build", "done"], ["build", "build"], "build", [1]]) {
+    assert.equal(templateErrors({ phases: bad }, "t").length, 1, JSON.stringify(bad));
+    assert.match(templateErrors({ phases: bad }, "t")[0], /^t\.phases: a list from plan, build, test, review, pr, in that order/);
+  }
+});
+
+test("LOCAL_SH prints a Unix path as it is, and a drive path through wslpath (#56 D11)", () => {
+  const r = spawnSync("sh", ["-c", LOCAL_SH, "wayfindr-local", "/home/u/.config/herdr-app/mods/wayfindr/wayfindr.mjs"], { encoding: "utf8" });
+  assert.equal(r.stdout, "/home/u/.config/herdr-app/mods/wayfindr/wayfindr.mjs");
+  const w = spawnSync("sh", ["-c", LOCAL_SH, "wayfindr-local", "C:\\Users\\u\\x.mjs"], { encoding: "utf8" });
+  if (w.status === 0) assert.equal(w.stdout, "/mnt/c/Users/u/x.mjs"); // wslpath is there (WSL)
+  else assert.match(w.stderr, /can't convert/);
 });

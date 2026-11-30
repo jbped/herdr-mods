@@ -142,3 +142,10 @@ test("vimKeys: a top-level boolean, default false, anything else an error (D13)"
   assert.equal(setVimKeys(on, false).vimKeys, false);
   assert.equal(parseConfig(JSON.stringify(on), "windows").errors.length, 0);
 });
+
+test("parseConfig checks templates.launch.phases and a Board's launch.phases (#56 D9)", () => {
+  const cfg = (templates, launch) => parseConfig(JSON.stringify({ templates, profiles: { p: { accounts: [{ id: "a", provider: "github", login: "u" }], boards: [{ id: "b", account: "a", ref: { owner: "o", number: 1 }, launch }] } } }), "linux");
+  assert.deepEqual(cfg({ launch: { phases: ["plan", "build", "test", "review", "pr"] } }, { phases: ["build", "pr"] }).errors, []);
+  assert.ok(cfg({ launch: { phases: ["review", "build"] } }).errors.some((e) => /^templates\.launch\.phases: /.test(e)));
+  assert.ok(cfg(undefined, { phases: ["done"] }).errors.some((e) => /boards\[0\]\.launch\.phases: /.test(e)));
+});

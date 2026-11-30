@@ -7,11 +7,11 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
 import * as fs from "fs/promises";
-import { run, layout, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
+import { run, exec, layout, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
 import { parseConfig, defaultRunner } from "./config.js";
 import { parseWranglr } from "./wranglr.js";
 import { createRunner } from "./runner.js";
-import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, renameProfileData } from "./flow.js";
+import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, renameProfileData } from "./flow.js";
 import * as edits from "./settings.js";
 import { DEFAULT_LAUNCH, DEFAULT_REVIEW, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot } from "./launch.js";
 import { shellInvocation } from "./command.js";
@@ -26,7 +26,7 @@ import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPr
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox,
-  resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since } from "./tasks.js";
+  resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -826,23 +826,49 @@ export default class Wayfindr extends View {
     });
   }
 
-  // Launch's Task (D5): once the space it opened shows in spaces(), a Build Task linked to the Ticket. A Task the
-  // space has already (derived meanwhile with its Ticket, or an earlier one) is kept.
-  recordLaunchTask(name, ticket, cx) {
+  // Launch's Task (D5): once the space it opened shows in spaces() (by its id when space.new gave it, else by
+  // name), a Task linked to the Ticket with the template's phases (#56 D9) and the Launch worktrees as folders (D4).
+  // A relaunch (prior: the Ticket's earlier Task) carries its phase, reports, findings and kickback over (D12).
+  // A Task the space has already (derived meanwhile) keeps what it has and gains the rest.
+  recordLaunchTask(name, ticket, cx, { spaceId = null, phases = DEFAULT_LAUNCH.phases, folders = [], prior = null } = {}) {
     cx.spawn(async (cx) => {
       for (const end = Date.now() + 15_000; Date.now() < end; await cx.sleep(250)) {
-        const sp = spaces().find((x) => x.name === name);
+        const sp = spaces().find((x) => (spaceId ? x.id === spaceId : x.name === name));
         if (!sp) continue;
         if (this.taskList == null) await this.loadTasks();
         const key = taskKey(sp.id), had = this.taskList.find((x) => x.key === key);
-        if (had?.ticket) return;
-        const t = newTask({ space: sp.id, title: name, ticket, phase: "build", now: Date.now() });
-        this.taskList = [...this.taskList.filter((x) => x.key !== key), t];
-        await this.writeTask(t);
+        const t = { ...(had ?? newTask({ space: sp.id, title: name, ticket, phase: phases[0], phases, now: Date.now() })) };
+        t.ticket = t.ticket ?? ticket; t.phases = [...phases]; t.folders = addFolders(t.folders, folders);
+        if (!(had?.reports ?? []).length) {
+          if (prior) Object.assign(t, { phase: phases.includes(prior.phase) ? prior.phase : phases[0], reports: prior.reports ?? [], findings: prior.findings ?? [], kickback: prior.kickback ?? null });
+          else if (t.phase === "new" || !phases.includes(t.phase)) t.phase = phases[0];
+        }
+        await this.putTask(t);
         cx.notify();
         return;
       }
     });
+  }
+
+  // The Ticket's newest Task, archived or not (#56 D12), or null.
+  priorTask(ref) {
+    const mine = (this.taskList ?? []).filter((x) => x.ticket && x.ticket.profile === ref.profile && x.ticket.board === ref.board && x.ticket.id === ref.id);
+    return mine.sort((x, y) => (y.last?.at ?? 0) - (x.last?.at ?? 0))[0] ?? null;
+  }
+
+  // A space for Launch (#56 D11): `herdr-app do space.new` prints { space, tab, terminal }, so the space's id is
+  // known. When herdr-app can't run, or fails, the app command makes it and the id is null (found by name).
+  async newSpace(args) {
+    let r = null;
+    try { r = await exec("herdr-app", ["do", "space.new", JSON.stringify(args)], { timeout: 30_000 }); } catch { r = null; }
+    if (!r || r.code !== 0) { run("space.new", args); return null; }
+    try { const id = JSON.parse(r.stdout)?.space; return typeof id === "string" && id ? id : null; } catch { return null; }
+  }
+
+  // wayfindr.mjs's path as the Launch space's machine spells it (#56 D11), else the host path.
+  async cliPath(io) {
+    const host = `${appHome()}/mods/wayfindr/wayfindr.mjs`;
+    try { return await localPath(host, io); } catch { return host; }
   }
 
   // A failed refresh keeps the data it had and shows the error beside its age.
@@ -1378,7 +1404,7 @@ export default class Wayfindr extends View {
       return "pr";
     }
     if (this.moveOpen) return "move";
-    if (this.selected && this.launch?.key === this.selected.summary.key && this.tickets[this.launch.key]?.data) return "launch";
+    if (this.selected && this.launch?.key === this.selected.summary.key && this.tickets[this.launch.key]?.data) return this.launch.confirm ? "confirm" : "launch";
     if (this.selected) return "ticket";
     return "board";
   }
@@ -1480,7 +1506,7 @@ export default class Wayfindr extends View {
     else if (layer === "settings") this.showView(this.lastView === "settings" ? "board" : this.lastView, cx);
     else if (layer === "move") this.moveOpen = null;
     else if (layer === "launch") this.launch = null;
-    else if (layer === "confirm") this.prConfirm = null;
+    else if (layer === "confirm") { if (this.launch?.confirm) this.launch.confirm = false; else this.prConfirm = null; }
     else if (layer === "review") { this.prShown[k] = null; this.prConfirm = null; } // back to the Overview (D7)
     else if (layer === "pr") { if (!this.paneFor) this.closePr(); } // the pane copy (#30): nothing after its detail steps
     else if (layer === "ticket") this.closeTicket();
@@ -1517,6 +1543,11 @@ export default class Wayfindr extends View {
     if (layer === "ticket" && action === "space") {
       const task = this.selected && this.taskForTicket(this.selected.boardId, this.selected.summary.id);
       if (task) this.goToSpace(task.space, cx);
+      return;
+    }
+    if (layer === "confirm" && action === "yes" && this.launch?.confirm) { // "Launch again?" on a Done Task (#56 D12)
+      const tk = this.tickets[this.launch.key]?.data;
+      if (tk) this.startLaunch(tk, cx, { confirmed: true });
       return;
     }
     if (action === "profile") { cx.spawn(async (cx) => { await this.nextProfile(cx); cx.notify(); }); return; }
@@ -2437,18 +2468,23 @@ export default class Wayfindr extends View {
     });
   }
 
-  startLaunch(tk, cx) {
+  // `confirmed`: Yes on "This Task is Done. Launch again?" (#56 D12).
+  startLaunch(tk, cx, { confirmed = false } = {}) {
     const L = this.launch, p = this.profile;
     if (!L || L.status === "busy") return;
     // A second Launch selects the space it made (D18), found by the Ticket's id: a title edit renames the Ticket.
     const name = launchSpaceName(tk);
     const open = spaces().find((x) => x.name?.startsWith(`${tk.id} `) || x.name === name);
     if (open) { run("space.select", { id: open.id }); this.launch = null; this.close_(cx); return; }
+    const boardId = this.selected?.boardId, ref = { profile: p.name, board: boardId, id: String(tk.id) };
+    const prior = this.priorTask(ref);
+    if (prior?.phase === "done" && !confirmed) { L.confirm = true; return; }
+    L.confirm = false;
     const repos = this.launchRepos().filter((r) => L.selected.includes(r.id));
     let argv;
     const tpl = this.launchTemplate();
     try { argv = agentArgv(tpl); } catch (e) { L.status = "error"; L.error = String(e.message ?? e); return; }
-    const prefix = ticketPrefix(tk), folder = ticketFolder(tk), boardId = this.selected?.boardId;
+    const prefix = ticketPrefix(tk), folder = ticketFolder(tk), phases = phasesOf({ phases: tpl.phases });
     L.status = "busy"; L.message = repos.length ? "Making worktrees…" : "Starting…"; L.error = null;
     const io = this.io(), runner = p.runner;
     cx.spawn(async (cx) => {
@@ -2459,8 +2495,16 @@ export default class Wayfindr extends View {
         const info = repos.map((r) => ({ id: r.id, branch: made.branch, worktree: made.worktrees?.[repoName(r)] ?? `${made.path}/${repoName(r)}` }));
         // On the runner's machine when Herdr has it (the agent runs there directly), else this computer.
         const target = spaceTarget(runner, herdrWindow().platform, p.machine, machines().map((m) => m.name), made.path, made.space, argv);
-        run("space.new", { name, ...target, task: launchPrompt(tk, info, tpl) });
-        this.recordLaunchTask(name, { profile: p.name, board: boardId, id: String(tk.id) }, cx);
+        // A relaunch tells the agent where the Task is (D12); a Done one starts over at its first phase.
+        const pr = prior ? prForTask(prior, this.taskInputs()) : null;
+        const resume = prior && hasHistory(prior, pr) ? { phase: phases.includes(prior.phase) ? prior.phase : phases[0], branch: made.branch, pr,
+          kickback: prior.kickback, help: prior.help, last: (prior.reports ?? []).at(-1) ?? null } : null;
+        // The Task's key is its space's id, which space.new gives only after the message is sent: the agent's
+        // commands find the Task by the worktree folders, which recordLaunchTask stores.
+        const report = { cli: await this.cliPath(io), key: null, phases };
+        const spaceId = await this.newSpace({ name, ...target, task: launchPrompt(tk, info, tpl, { report, resume }) });
+        const folders = [...info.map((r) => r.worktree), made.path].filter(Boolean);
+        this.recordLaunchTask(name, ref, cx, { spaceId, phases, folders, prior: resume ? prior : null });
         if (this.launch === L) this.launch = null;
         this.close_(cx); // the space is what you came for
       } catch (e) {
@@ -2490,7 +2534,11 @@ export default class Wayfindr extends View {
         .child(button("wf-launch-add", "Add repo…", t, (cx) => this.addLaunchRepo(cx)))
         .child(div().flex_1())
         .when(L.status === "busy", (el) => el.child(note(L.message ?? "Working…")))
-        .child(button("wf-launch-go", open ? "Show space" : "Launch", t, (cx) => { this.startLaunch(tk, cx); cx.notify(); }, { on: true })))
+        .when(!L.confirm, (el) => el.child(button("wf-launch-go", open ? "Show space" : "Launch", t, (cx) => { this.startLaunch(tk, cx); cx.notify(); }, { on: true }))))
+      .when(Boolean(L.confirm), (el) => el.child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(12).text_color(t.foreground).child("This Task is Done. Launch again?"))
+        .child(button("wf-launch-no", "No", t, (cx) => { L.confirm = false; cx.notify(); }))
+        .child(button("wf-launch-yes", "Yes", t, (cx) => { this.startLaunch(tk, cx, { confirmed: true }); cx.notify(); }, { on: true }))))
       .when(L.status === "error", (el) => el.child(note(L.error, t.blocked)));
   }
 

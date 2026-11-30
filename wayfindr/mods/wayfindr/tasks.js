@@ -10,7 +10,9 @@
 // Reports are { phase, text, at, from: "agent" | "person" }. Times are ms.
 // The agents and the PR are derived, never stored. Only Wayfindr writes Task files: the CLI queues requests in
 // data/wayfindr/tasks/inbox/ and Wayfindr applies them (applyRequest).
-import { ticketFolder } from "./launch.js";
+import { ticketFolder, since, TEMPLATE_PHASES, DEFAULT_TEMPLATE_PHASES } from "./launch.js";
+
+export { since };
 
 export const PHASES = ["new", "plan", "build", "test", "review", "pr", "done"];
 export const PHASE_LABELS = { new: "New", plan: "Plan", build: "Build", test: "Test", review: "Review", pr: "PR", done: "Done" };
@@ -18,9 +20,9 @@ export const PHASE_LABELS = { new: "New", plan: "Plan", build: "Build", test: "T
 export const TASKS_DIR = "data/wayfindr/tasks";
 export const INBOX_DIR = `${TASKS_DIR}/inbox`;
 /** The phase list a Task gets when its template names none (#56). */
-export const DEFAULT_PHASES = ["build", "test", "review", "pr"];
+export const DEFAULT_PHASES = DEFAULT_TEMPLATE_PHASES;
 /** The phases a template may list, in order. */
-export const LISTABLE = PHASES.filter((p) => p !== "new" && p !== "done");
+export const LISTABLE = TEMPLATE_PHASES;
 const MAX_FOLDERS = 20, MAX_REPORTS = 50, MAX_FINDINGS = 200;
 /** How long a request no Task takes stays in the inbox (D1). */
 export const REQUEST_TTL_MS = 10 * 60_000;
@@ -218,6 +220,10 @@ export function nextPhase(task) {
   return list[i + 1] ?? "done";
 }
 
+/** Whether a relaunch must tell the agent where the Task is (#56 D12): kickback, help, reports, a PR, or a phase past the first. */
+export const hasHistory = (task, pr = null) => Boolean(task) && Boolean(task.kickback || task.help || (task.reports ?? []).length || pr
+  || (task.phase !== "new" && task.phase !== phasesOf(task)[0]));
+
 /** Whether `b` can kick a Task back (D10): it is past Build. */
 export const canKickback = (task) => Boolean(task) && !["new", "build"].includes(task.phase);
 
@@ -305,15 +311,6 @@ function inboxRank(t) {
 
 /** Tasks in inbox order, then by last.at newest first. A new array. */
 export const orderForInbox = (tasks) => [...(tasks ?? [])].sort((x, y) => inboxRank(x) - inboxRank(y) || (y.last?.at ?? 0) - (x.last?.at ?? 0));
-
-/** A short age: "now", "12m", "3h", "2d". */
-export function since(ms) {
-  const m = Math.floor(Math.max(0, ms) / 60000);
-  if (m < 1) return "now";
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
-}
 
 /**
  * The card's agent line (D7, #56 D8) for a shown Task (deriveTasks' shown: `agent` and `pr` set): { tone, text }.

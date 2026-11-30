@@ -2,7 +2,7 @@
 // It never branches on which Provider it's talking to.
 import { PROVIDERS } from "./providers/index.js";
 import { can, keepsRepo, moveTarget } from "./providers/contract.js";
-import { EXISTS_SH, LAUNCH_SH, REVIEW_SH, SCAN_SH, ORIGIN_SH, PRDIFF_SH, parseScript } from "./launch.js";
+import { EXISTS_SH, LAUNCH_SH, REVIEW_SH, SCAN_SH, ORIGIN_SH, PRDIFF_SH, parseScript, LOCAL_SH } from "./launch.js";
 import { parsePrDiff } from "./prdiff.js";
 import { parseClones, remoteRepo } from "./clones.js";
 import { identityOf, wranglrPattern, patternPath } from "./wranglr.js";
@@ -168,6 +168,14 @@ export async function makeLaunchWorktrees(prefix, folder, repos, io, wranglr = n
 export async function makeReviewWorktree(folder, repo, branch, io, checkout = "worktree", wranglr = null) {
   const placement = await placementFor(repo, wranglr, io);
   return parseScript(await script(io, REVIEW_SH, "wayfindr-review", [folder, repo.path, repo.name, branch, checkout, placement]));
+}
+
+// A host path as the runner's machine spells it (#56 D11): the CLI's path for the Launch message. Rejects when
+// it can't be converted.
+export async function localPath(path, io) {
+  const out = (await script(io, LOCAL_SH, "wayfindr-local", [path], 30000)).trim();
+  if (!out) throw new Error(`can't convert ${path}`);
+  return out;
 }
 
 // The git clones on this machine: home and each of `roots` (host folders, from scanRoots), four levels
