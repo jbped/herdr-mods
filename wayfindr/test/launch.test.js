@@ -401,3 +401,14 @@ test("LOCAL_SH prints a Unix path as it is, and a drive path through wslpath (#5
   if (w.status === 0) assert.equal(w.stdout, "/mnt/c/Users/u/x.mjs"); // wslpath is there (WSL)
   else assert.match(w.stderr, /can't convert/);
 });
+
+test("taskPaneSpot: the space's most urgent agent's pane, else its first terminal, and any Wayfindr pane (#57)", async () => {
+  const { taskPaneSpot } = await import("../mods/wayfindr/launch.js");
+  const spaces = [{ id: "s1", tabs: [{ id: "t1" }, { id: "t2" }] }, { id: "s2", tabs: [{ id: "t9" }] }];
+  const panes = [{ pane: "p1", terminal: "x1", tab: "t1" }, { pane: "p2", terminal: "x2", tab: "t2" }, { pane: "p9", terminal: "x9", tab: "t9" }];
+  const agents = [{ space: "s1", pane: "p1", status: "idle" }, { space: "s1", pane: "p2", status: "blocked" }, { space: "s2", pane: "p9", status: "working" }];
+  assert.deepEqual(taskPaneSpot(spaces, panes, agents, "s1"), { pane: "p2", wayfindr: null });
+  assert.deepEqual(taskPaneSpot(spaces, panes, [], "s1"), { pane: "p1", wayfindr: null });
+  assert.deepEqual(taskPaneSpot(spaces, [...panes, { pane: "w", terminal: null, mod: "wayfindr", tab: "t2" }], agents, "s1"), { pane: "p2", wayfindr: "w" });
+  assert.equal(taskPaneSpot(spaces, panes, agents, "gone"), null);
+});

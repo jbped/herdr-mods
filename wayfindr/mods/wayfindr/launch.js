@@ -96,6 +96,19 @@ export function reviewPaneSpot(spaceList, paneList, name) {
   return { terminal: mine.find((p) => p.terminal != null)?.pane ?? null, wayfindr: mine.some((p) => p.mod === "wayfindr") };
 }
 
+// Where a Task's diff pane goes (#57 D3), from spaces(), panes() and agents(): null while the space isn't there, else
+// { pane: the space's most urgent agent's pane, else its first terminal pane (null when none), wayfindr: the first Wayfindr
+// pane in its tabs, or null }.
+export function taskPaneSpot(spaceList, paneList, agentList, spaceId) {
+  const space = (spaceList ?? []).find((s) => s.id === spaceId);
+  if (!space) return null;
+  const tabs = new Set((space.tabs ?? []).map((x) => x.id));
+  const mine = (paneList ?? []).filter((p) => tabs.has(p.tab));
+  const rank = { blocked: 3, done: 2, working: 1, idle: 0 };
+  const agent = (agentList ?? []).filter((a) => a.space === spaceId && mine.some((p) => p.pane === a.pane)).sort((x, y) => (rank[y.status] ?? -1) - (rank[x.status] ?? -1))[0];
+  return { pane: agent?.pane ?? mine.find((p) => p.terminal != null)?.pane ?? null, wayfindr: mine.find((p) => p.mod === "wayfindr")?.pane ?? null };
+}
+
 // The agent's argv: the program, --model, then any extra args.
 export function agentArgv(t) {
   if (!AGENT.test(String(t.agent ?? ""))) throw new Error(`"${t.agent}" isn't a program name`);

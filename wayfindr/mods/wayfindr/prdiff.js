@@ -1,4 +1,6 @@
-// A Pull Request's diff from its local clone (#22) and diff rows for the overlay (#23). Pure: no Herdr imports.
+// A Pull Request's diff from its local clone (#22), a Task's branch diff (#57) and diff rows for the overlay (#23).
+// Pure: no Herdr imports (git and file reads are handed in).
+import { diffBase } from "./tasks.js";
 
 export const MAX_PATCH = 400000; // a file's patch longer than this is cut at its last full line
 
@@ -85,3 +87,71 @@ export function diffRows(patch) {
 
 // The longest row's length in characters, tabs as four spaces.
 export const longestLine = (rows) => rows.reduce((n, r) => Math.max(n, r.text.replace(/\t/g, "    ").length), 0);
+
+/** How many untracked files a branch diff reads (#57 D3); the rest are counted in moreFiles. */
+export const MAX_UNTRACKED = 100;
+
+/** `git ls-files -z` output as paths. */
+export const zPaths = (stdout) => String(stdout ?? "").split("\0").filter((p) => p !== "");
+
+/**
+ * An untracked file as an added file (#57 D3), in the PrDetail contract's shape: its text (null: unreadable) as one hunk of
+ * "+" lines. A file with a NUL character is binary; an empty file has no patch. Cut at MAX_PATCH as parsePrDiff cuts.
+ */
+export function untrackedFile(path, text) {
+  const base = { path, oldPath: null, status: "added", deletions: 0 };
+  if (text == null || String(text).includes("\0")) return { ...base, additions: 0, patch: null, binary: text != null };
+  const body = String(text).replace(/\r\n/g, "\n");
+  if (!body) return { ...base, additions: 0, patch: null, binary: false };
+  const lines = body.split("\n"), ends = body.endsWith("\n");
+  if (ends) lines.pop();
+  let patch = [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`), ...(ends ? [] : ["\\ No newline at end of file"])].join("\n");
+  let truncated = false;
+  if (patch.length > MAX_PATCH) { const cut = patch.slice(0, MAX_PATCH), nl = cut.lastIndexOf("\n"); patch = nl > 0 ? cut.slice(0, nl) : cut; truncated = true; }
+  return { ...base, additions: lines.length, patch, binary: false, truncated };
+}
+
+/**
+ * A Task's branch diff (#57 D3): the first of `folders` that is a git worktree, against the repo's default branch (diffBase),
+ * from the merge base to the files on disk (`git diff --merge-base <base>`), untracked files as added.
+ * io: { git(args, cwd) -> Promise<{ code, stdout, stderr }>, read(path) -> Promise<string | null> }.
+ * Resolves with { root, base, branch, head, files, truncated, moreFiles }; rejects with a one-line reason.
+ */
+export async function loadBranchDiff(folders, io) {
+  let root = null;
+  for (const f of folders ?? []) {
+    let r = null;
+    try { r = await io.git(["rev-parse", "--show-toplevel"], f); } catch { r = null; }
+    if (r?.code === 0 && r.stdout.trim()) { root = r.stdout.trim(); break; }
+  }
+  if (!root) throw new Error("None of the Task's folders is a git worktree");
+  const run = async (args) => {
+    const r = await io.git(args, root);
+    if (r.code !== 0) throw new Error(String(r.stderr ?? "").trim().split("\n")[0] || `git ${args[0]} failed in ${root}`);
+    return r.stdout;
+  };
+  // origin/HEAD counts only while the branch it names is there.
+  const oh = await io.git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], root);
+  const ohRef = oh.code === 0 ? oh.stdout.trim() : "";
+  const ohOk = ohRef && (await io.git(["rev-parse", "--verify", "--quiet", `refs/remotes/${ohRef}`], root)).code === 0;
+  const base = diffBase(ohOk ? ohRef : "", await run(["branch", "--list", "main", "master", "--format=%(refname:short)"]));
+  if (!base) throw new Error(`No base in ${root}: no origin/HEAD, main or master`);
+  const diff = ["diff", "--merge-base", base, "--no-renames"];
+  const status = await run([...diff, "--name-status"]), numstat = await run([...diff, "--numstat"]);
+  const patch = await run([...diff, "--no-color", "--unified=3"]);
+  const head = (await run(["rev-parse", "HEAD"])).trim();
+  const branch = (await run(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+  const parsed = parsePrDiff(["--wayfindr status", status, "--wayfindr numstat", numstat, "--wayfindr patch", patch, "--wayfindr head", head].join("\n"));
+  const others = zPaths(await run(["ls-files", "--others", "--exclude-standard", "-z"]));
+  const added = [];
+  let truncated = parsed.truncated;
+  for (const p of others.slice(0, MAX_UNTRACKED)) {
+    let text = null;
+    try { text = await io.read(`${root.replace(/[\\/]+$/, "")}/${p}`); } catch { text = null; }
+    const f = untrackedFile(p, text);
+    if (f.truncated) truncated = true;
+    delete f.truncated;
+    added.push(f);
+  }
+  return { root, base, branch, head: parsed.head ?? (head || null), files: [...parsed.files, ...added], truncated, moreFiles: Math.max(0, others.length - MAX_UNTRACKED) };
+}

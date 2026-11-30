@@ -13,10 +13,10 @@ import { parseWranglr } from "./wranglr.js";
 import { createRunner } from "./runner.js";
 import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, renameProfileData } from "./flow.js";
 import * as edits from "./settings.js";
-import { DEFAULT_LAUNCH, DEFAULT_REVIEW, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot } from "./launch.js";
+import { DEFAULT_LAUNCH, DEFAULT_REVIEW, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot } from "./launch.js";
 import { shellInvocation } from "./command.js";
 import { sameRepo, scanRoots } from "./clones.js";
-import { diffRows, longestLine } from "./prdiff.js";
+import { diffRows, longestLine, loadBranchDiff } from "./prdiff.js";
 import { groupFiles, viewedKey, applyViewed, threadsOn, unplacedThreads, barePath } from "./prfiles.js";
 import { COMMENTS_DIR, parseComments, commentsOn, coveredRows, openAt, extendOpen, saveComment, removeComment, linesOf, rowOf, verdictsFor, verdictLabel, canPost, toReview, confirmText } from "./prcomments.js";
 import { newItems, toastsFor } from "./background.js";
@@ -315,6 +315,12 @@ export default class Wayfindr extends View {
     // It shows only that Pull Request: no views, no list, no Boards, no toasts.
     const pp = props()?.pr;
     this.paneFor = pp && typeof pp === "object" && typeof pp.account === "string" && pp.pr && typeof pp.pr.key === "string" ? { account: pp.account, pr: pp.pr } : null;
+    // A Task's diff pane (#57 D3): pane.split props { task: <key>, diff: "branch" }. The PR pane's view, with a local
+    // detail under the key "task:<key>": no account, so no comments and no posting.
+    const tp = props()?.task;
+    if (!this.paneFor && typeof tp === "string" && tp && props()?.diff === "branch") {
+      this.paneFor = { account: null, pr: { key: `task:${tp}`, id: tp, title: "Task diff", repo: "task" }, diff: { task: tp } };
+    }
     this.view = ["prs", "tasks", "settings"].includes(load(VIEW_KEY, "board")) ? load(VIEW_KEY, "board") : "board";
     this.state = { status: "loading" };
     this.checks = null;
@@ -444,12 +450,16 @@ export default class Wayfindr extends View {
     this.hidden = false;
     this.selectedPr = this.paneFor; this.prLast = this.paneFor.pr.key; this.prShown[this.paneFor.pr.key] = null;
     this.reload(cx);
+    if (this.paneFor.diff) { // the diff pane (#57 D3): now, on r, and every 30 s while it has the keyboard
+      this.fetchDiff(cx);
+      cx.timer.every(30_000, (cx) => { if (this.handle.is_focused() && !this.gone) this.fetchDiff(cx); });
+    }
     if (!loop) return; // the main loop above already handles a copy that became a pane late
     cx.spawn(async (cx) => {
       for (;;) {
         const c = String(await nextCommand()).replace(/^wayfindr\./, "");
         if (c === "focus") { this.gone = false; this.handle.focus(); }
-        else if (c === "refresh" && this.profile) this.fetchPr(cx, { force: true }); // Refresh always refetches (#31)
+        else if (c === "refresh" && (this.profile || this.paneFor.diff)) this.fetchPr(cx, { force: true }); // Refresh always refetches (#31)
         cx.notify();
       }
     });
@@ -689,7 +699,7 @@ export default class Wayfindr extends View {
       // The pane copy (#30) fetches only its Pull Request: no cache, no Boards, no list.
       if (this.paneFor) {
         this.fetchPrLater = false;
-        if (this.state.status === "ok") this.fetchPr(cx);
+        if (this.state.status === "ok" && !this.paneFor.diff) this.fetchPr(cx);
         cx.notify();
         return;
       }
@@ -1107,6 +1117,7 @@ export default class Wayfindr extends View {
   // From the Provider: with a clone, its files and patches come from git there (#22); when git
   // fails, the Provider's are fetched instead and gitError says why. Each fetch is written to the cache file.
   fetchPr(cx, { force = false } = {}) {
+    if (this.paneFor?.diff) return this.fetchDiff(cx); // the Task's diff pane (#57)
     const sel = this.selectedPr, p = this.profile;
     if (!sel || !p) return;
     const key = sel.pr.key, clone = this.cloneForPr(sel.pr), file = prCacheFile(appHome().replace(/\\/g, "/"), sel.pr);
@@ -1151,6 +1162,42 @@ export default class Wayfindr extends View {
       if (next.status === "ok") { this.loadViewed(key, next.data, cx); this.loadPrComments(key, next.data, cx); }
       cx.notify();
       if (next.status === "ok") await this.writePrCache(key, file, serializePrCache(key, next.at, next.data));
+    });
+  }
+
+  // The Task's branch diff (#57 D3), in the diff pane: its Task file names the folders, its space the machine git runs on.
+  // The files keep the PR pane's shape; viewed marks are keyed by "task:<key>" and reset on a new commit.
+  fetchDiff(cx) {
+    const sel = this.selectedPr, key = sel?.pr.key, tk = this.paneFor?.diff?.task;
+    if (!tk || this.diffBusy) return;
+    this.diffBusy = true;
+    const cur = this.prDetails[key];
+    this.prDetails[key] = { status: "loading", data: cur?.data ?? null, at: cur?.at ?? null };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let next;
+      try {
+        let text = null;
+        try { text = await readTextFile(taskFile(appHome().replace(/\\/g, "/"), tk)); } catch { text = null; }
+        const task = parseTask(text);
+        if (!task) throw new Error(`No Task ${tk}`);
+        const on = spaces().find((x) => x.id === task.space)?.machine ?? null;
+        const r = await loadBranchDiff(task.folders, {
+          git: (args, cwd) => exec("git", args, { cwd, on, timeout: 60_000 }),
+          read: (path) => readTextFile(path, { on }),
+        });
+        const data = { id: tk, repo: "task", title: task.title || "Task diff", files: r.files, moreFiles: r.moreFiles, truncated: r.truncated, head: r.head,
+          viewedKey: `task:${tk}`, branch: r.branch, target: r.base, source: { kind: "branch", path: r.root } };
+        next = { status: "ok", data, at: Date.now() };
+      } catch (e) {
+        next = { status: "error", data: this.prDetails[key]?.data ?? null, at: this.prDetails[key]?.at ?? null, error: String(e.message ?? e).split("\n")[0] };
+      } finally { this.diffBusy = false; }
+      this.prDetails[key] = next;
+      // A path no longer in the diff goes back to the Overview.
+      const shown = this.prShown[key];
+      if (shown && shown !== REVIEW_SCREEN && next.data && !next.data.files.some((f) => f.path === shown)) this.prShown[key] = null;
+      if (next.status === "ok") this.loadViewed(key, next.data, cx);
+      cx.notify();
     });
   }
 
@@ -1325,7 +1372,8 @@ export default class Wayfindr extends View {
       return;
     }
     if (cur?.head === head) return;
-    const entry = { head, files: {}, file: `${viewedDir()}/${viewedKey(d)}.json`, text: null };
+    const name = d.viewedKey ? String(d.viewedKey).replace(/[^A-Za-z0-9._-]+/g, "_") : viewedKey(d); // a Task's diff: "task:<key>" (#57)
+    const entry = { head, files: {}, file: `${viewedDir()}/${name}.json`, text: null };
     this.prViewed[key] = entry;
     cx.spawn(async (cx) => {
       let text = null, saved = null;
@@ -3163,6 +3211,21 @@ export default class Wayfindr extends View {
   // The review keys (#57 D3) on a Task: d the diff pane, t the Tour, v the review board.
   reviewAction(action, key, cx) {
     this.reviewNote = null;
+    const task = (this.shownTasks ?? this.tasksNow()).find((x) => x.key === key);
+    if (!task) return;
+    if (action === "diff") return this.openDiffPane(task, cx);
+  }
+
+  // `d` (#57 D3): a Wayfindr pane copy with the Task's branch diff, split right of its agent's pane, in the Task's space.
+  // A Wayfindr pane there already is focused instead.
+  openDiffPane(task, cx) {
+    if (!canDiff(task)) return;
+    const spot = taskPaneSpot(spaces(), panes(), agents(), task.space);
+    if (!spot) { this.reviewNote = { key: task.key, text: "The Task's space isn't open." }; return; }
+    if (spot.wayfindr) { run("space.select", { id: task.space }); run("pane.focus", { pane: spot.wayfindr }); this.close_(cx); return; }
+    if (!spot.pane) { this.reviewNote = { key: task.key, text: "The Task's space has no terminal pane to open the diff beside." }; return; }
+    run("pane.split", { pane: spot.pane, direction: "right", mod: "wayfindr", props: { task: task.key, diff: "branch" } });
+    this.goToSpace(task.space, cx);
   }
 
   reviewBoard(key, cx, { confirmed = false } = {}) {}
@@ -3531,8 +3594,11 @@ export default class Wayfindr extends View {
     const badge = checksBadge(d?.checks);
     const writable = this.canWritePr(sel.account, "postReview"), saved = this.prComments[k]?.list ?? [];
 
+    const branchDiff = Boolean(this.paneFor?.diff); // the Task's diff pane (#57 D3)
     const head = h_flex().h(40).px(14).gap(8).flex_none().items_center().border_b(1).border_color(t.border)
-      .child(div().min_w(0).text_size(12).text_color(t.muted).truncate().child([cur.id, cur.repo, cur.state].filter(Boolean).join(" · ")))
+      .child(div().min_w(0).text_size(12).text_color(t.muted).truncate().child(branchDiff
+        ? [`Diff · ${cur.title}`, d?.branch && d?.target ? `${d.branch} against ${d.target}` : null].filter(Boolean).join(" · ")
+        : [cur.id, cur.repo, cur.state].filter(Boolean).join(" · ")))
       // The checks badge: a click shows the Overview, where the Checks section is.
       .when(Boolean(badge), (el) => el.child(div().id("wf-pr-checks-badge").flex_none().px(6).rounded(9).text_size(11).cursor_pointer()
         .text_color(checkColor(badge.state, t)).hover((s) => s.bg(t.hover))
@@ -3577,7 +3643,21 @@ export default class Wayfindr extends View {
         .when(rv?.status === "error", (el) => el.child(div().text_size(12).text_color(t.blocked).child(rv.error)))
         .when(!d && entry.status === "loading", (el) => el.child(skeletonPr(t)));
     }
-    if (d && !f && !reviewing) {
+    if (d && !f && !reviewing && branchDiff) {
+      const adds = files.reduce((n, x) => n + (x.additions ?? 0), 0), dels = files.reduce((n, x) => n + (x.deletions ?? 0), 0);
+      const untracked = files.filter((x) => x.status === "added" && !x.oldPath).length;
+      body
+        .child(v_flex().gap(6)
+          .child(row("Folder", d.source?.path))
+          .child(row("Branch", d.branch))
+          .child(row("Base", d.target ? `${d.target} (from the merge base to the files on disk)` : null))
+          .child(row("Commit", d.head ? d.head.slice(0, 12) : null))
+          .child(row("Updated", entry.at ? formatAge(Date.now() - entry.at) : null)))
+        .child(section("Files"))
+        .child(note([`${files.length} ${files.length === 1 ? "file" : "files"} · +${adds} −${dels}`, untracked ? `${untracked} added` : null,
+          ...(d.moreFiles ? [`${d.moreFiles} more untracked not shown`] : []), ...(d.truncated ? ["Some diffs were cut"] : [])].filter(Boolean).join(" · ")))
+        .child(note("j/k or the rail shows a file, v marks it viewed, r refreshes. It also refreshes every 30 s while it has the keyboard."));
+    } else if (d && !f && !reviewing) {
       const general = (d.comments ?? []).filter((c) => !c.path);
       const checks = [...(d.checks?.list ?? [])].sort((a, b) => (CHECK_ORDER[a.state] ?? 4) - (CHECK_ORDER[b.state] ?? 4));
       const unplaced = unplacedThreads(threads, files, (x) => (x.binary || x.patch == null ? [] : this.rowsOf(x).rows));
@@ -3663,8 +3743,9 @@ export default class Wayfindr extends View {
     // The pane copy (#30): only the Pull Request, at full size. A config that won't load says so instead.
     if (pane) {
       const s = this.state;
-      if (s.status === "missing") return root.child(this.message(t, "No configuration yet", [`Open Wayfindr's Settings to add a profile (${s.path}).`]));
-      if (s.status === "invalid") return root.child(this.message(t, "The configuration has problems", [s.path, ...s.errors]));
+      const needs = !this.paneFor.diff; // the diff pane (#57) needs no configuration
+      if (needs && s.status === "missing") return root.child(this.message(t, "No configuration yet", [`Open Wayfindr's Settings to add a profile (${s.path}).`]));
+      if (needs && s.status === "invalid") return root.child(this.message(t, "The configuration has problems", [s.path, ...s.errors]));
       return root.child(v_flex().id("wf-pane-body").flex_1().min_h(0).child(this.prContent(t))).when(Boolean(footer), (el) => el.child(footer));
     }
     return root
