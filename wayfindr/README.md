@@ -11,6 +11,7 @@ Your Boards and Pull Requests from GitHub, Azure DevOps and ClickUp inside Herdr
 - **Pull Requests.** Your open Pull Requests and the ones that ask for your review, across every repo, with their checks.
 - **Pull Request detail.** The files with their diffs, review threads and checks. Mark files viewed, comment on lines, reply to threads and post a review.
 - **Launch.** Start a space from a Ticket: a worktree for each repo it touches, and an agent that gets the Ticket as its first message.
+- **Tasks.** Every space with an agent becomes a Task, linked to its Ticket when Launch opened it. Board cards show what the agent is doing, a Tasks view lists them by phase, and the header counts the ones that need you.
 - **Review.** Start a space on a Pull Request's branch in its own worktree, with an agent and a pane that shows the Pull Request beside it.
 - **Profiles.** Several sets of Accounts, Boards and Repos, such as work and personal. One shows at a time.
 - **Background checks.** A toast for each Pull Request that newly asks for your review and each Ticket newly assigned to you.
@@ -22,7 +23,7 @@ Your Boards and Pull Requests from GitHub, Azure DevOps and ClickUp inside Herdr
 - A layout of your own with a `wayfindr` block, and the [tabs-plus](../tabs-plus/) mod for its tab bar button.
 - `gh` for GitHub, `az` for Azure DevOps, or a token in an environment variable for ClickUp or an Azure PAT. `git` for Launch, Review and local diffs.
 - It runs `gh`, `az` and `git`, and calls the GitHub, Azure DevOps and ClickUp APIs. It stores no secrets.
-- It reads and writes `data/wayfindr.json`, its caches and saved comments under `~/.config/herdr-app/data/`, and adds worktrees to your clones.
+- It reads and writes `data/wayfindr.json`, its caches, saved comments and Task files under `~/.config/herdr-app/data/`, and adds worktrees to your clones.
 - Posting a comment, a review, a Move or a title edit changes the Ticket or Pull Request for everyone.
 
 ## Install
@@ -50,7 +51,8 @@ Open it with `ctrl-shift-j` or the Wayfindr button in the tab bar. It covers the
 |---|---|
 | `ctrl-shift-j` | show or hide Wayfindr |
 | arrows, `enter` | move, open |
-| `tab` | the other view: Board or Pull Requests |
+| `tab` | the next view: Board, Tasks, Pull Requests |
+| `o` | go to the Task's space, in the Tasks view or a Ticket with a Task |
 | `shift-left` / `shift-right` | move the card one Column |
 | `esc` | close this layer, then hide Wayfindr |
 | `j` / `k`, `h` / `l` | move in a Column, previous / next Column |

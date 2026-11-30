@@ -19,7 +19,7 @@ Your Boards (kanban) and Pull Requests from GitHub and Azure DevOps, in their ow
 
 ## Use
 
-Tab bar: the Wayfindr button. Palette: `Wayfindr: Open`, `Wayfindr: Toggle`, `Wayfindr: Close`, `Wayfindr: Switch Profile`, `Wayfindr: Refresh`. With two or more Profiles, the header shows a switcher for them. Wayfindr shows one Profile at a time, and switching saves it as `activeProfile` in `wayfindr.json` (rewritten as formatted JSON), so it holds across restarts. Open covers the whole work area: the terminals and the side panel are hidden. Close, Esc or the key gives them back, with the side panel as the space had it. Going to another space, by a click, a key or a Launch or Review that opens one, closes Wayfindr. Wayfindr remembers its view (Board, Pull Requests or Settings), Board and Mine choice in every space and across restarts. Click a card to open its detail panel on the right (fields, description, linked Pull Requests, comments). Azure images in the text and attached images show in the panel. Wayfindr saves them through az into `data/wayfindr-images/` in the herdr-app folder, and deletes ones saved over 30 days ago (a Ticket shown again saves them again). Click another card to switch it, or the Board outside the cards to close it. Keys are below, under Keys.
+Tab bar: the Wayfindr button. Palette: `Wayfindr: Open`, `Wayfindr: Toggle`, `Wayfindr: Close`, `Wayfindr: Switch Profile`, `Wayfindr: Refresh`. With two or more Profiles, the header shows a switcher for them. Wayfindr shows one Profile at a time, and switching saves it as `activeProfile` in `wayfindr.json` (rewritten as formatted JSON), so it holds across restarts. Open covers the whole work area: the terminals and the side panel are hidden. Close, Esc or the key gives them back, with the side panel as the space had it. Going to another space, by a click, a key or a Launch or Review that opens one, closes Wayfindr. Wayfindr remembers its view (Board, Tasks, Pull Requests or Settings), Board and Mine choice in every space and across restarts. Click a card to open its detail panel on the right (fields, description, linked Pull Requests, comments). Azure images in the text and attached images show in the panel. Wayfindr saves them through az into `data/wayfindr-images/` in the herdr-app folder, and deletes ones saved over 30 days ago (a Ticket shown again saves them again). Click another card to switch it, or the Board outside the cards to close it. Keys are below, under Keys.
 
 ### Background checks
 
@@ -38,13 +38,14 @@ The keys follow CodeyPacker's mods (`run`, `jump`, `branch`) and Dockr, so they 
 | `q` | close this layer; at the top, hide Wayfindr |
 | `esc` | as `q`, and leaves a text box |
 | `?` | every key that works now |
-| `tab` | the other view: Board or Pull Requests |
+| `tab` | the next view: Board, Tasks, Pull Requests, then Board again |
 | `P` | the next Profile (the legend names it; absent with one Profile) |
 | `,` | Settings (`q` or `esc` returns to the view) |
 | `o` / `y` | open the selected card or Pull Request in the browser / copy its URL |
 
 - **Board:** `h` / `l` (and `left` / `right`) previous and next Column with cards, `j` / `k` the card in the Column, `H` / `L` (and `shift-left` / `shift-right`) move the card one Column, `s` Launch, `enter` opens the detail panel, which then follows the cursor.
-- **Detail panel:** the Board's keys, plus `c` the comment box, `e` edit the title, `m` the Move to list (`j` / `k`, `enter` moves there, `q` closes it). With the Launch card open: `enter` launches, `q` closes the card.
+- **Detail panel:** the Board's keys, plus `c` the comment box, `e` edit the title, `m` the Move to list (`j` / `k`, `enter` moves there, `q` closes it). With the Launch card open: `enter` launches, `q` closes the card. When the Ticket has a Task, `o` goes to its space instead of the browser.
+- **Tasks:** `h` / `l` (and `left` / `right`) previous and next column with cards, `j` / `k` the Task in the column, `enter` opens the linked Ticket's detail panel on the Board (a Task with no Ticket: its space), `o` goes to the Task's space, `f` turns the Needs you filter on and off.
 - **Pull Requests:** a cursor over every row (Mine, then Needs my review), a row's letter opens it, `s` Review. The list does not scroll to follow the cursor.
 - **Pull Request overlay and pane:** `j` / `k` next and previous file (`k` from the first file is the Overview), `g` Overview, `G` last file, `v` viewed, `c` Checks (the Overview), `p` Post review, `f` fullscreen (in the pane: Herdr's pane zoom, again to unzoom), `s` Review (overlay only), `r` refetch, `q` closes the overlay (nothing in a pane: its header closes it).
 - **Post review:** `p` or `enter` asks to post when the review is ready, `q` back to the Overview. Then `y` posts, `n` or `q` cancels.
@@ -94,6 +95,20 @@ The detail panel's "Move to" dropdown moves a Ticket to another Column, and Shif
 
 - Azure: a Tracked Statuses Column sets the work item's State. A Column of the team's board sets the State that Column maps for the item's type, plus the board's own Column field.
 - GitHub: sets the item's Status option. It needs the `project` scope: `gh auth refresh -h github.com -s project`.
+
+## Tasks
+
+A Task is one piece of agent work, bound to one Herdr space and linked to a Ticket when it has one. Wayfindr makes them itself; nothing is written to Azure or GitHub.
+
+- **Where Tasks come from.** Every 2 seconds, and on every reload, Wayfindr compares Herdr's spaces and agents with its Task files. A space with an agent and no Task gets one in New, titled by the space's name. When the space's name starts with `<id> ` for a Ticket on a loaded Board (the name Launch gives), the Task is linked to that Ticket and starts in Build; a New Task with no Ticket is linked the same way once its Board loads. Launch also records the Task as soon as its space shows up. A Task whose space closes is archived and hidden, and comes back if a space with the same id returns.
+- **Phases.** New, Plan, Build, Test, Review, PR, Done. Wayfindr sets only New and Build for now; the others are there for the agent's own reports to come.
+- **The agent.** The most urgent status of the space's agents (blocked, then done, then working, then idle), read live from Herdr. The Task records the status it last saw and when it changed.
+- **The Pull Request.** Found in the listed Pull Requests by head branch: the Launch branch `<id>-<slug>` of the Task's Ticket, else the space's branch. It is never stored.
+- **The card line.** A Ticket with a Task shows one more line on its Board card, a dot and a text: `waiting on a prompt` (blocked), `finished · <agent>` (done), `<phase> · <agent> · <time since the status changed>` (working), `idle · space open` (idle or no agent), then ` · PR #<n> open` (or `draft`) when the Pull Request is found.
+- **The detail panel.** A Task section above Comments: phase, agent and status, space name and machine, branch, the Pull Request, and Go to space (`o`), which selects the space and hides Wayfindr.
+- **The Tasks view.** The header's Tasks button or `tab`. One column per phase, a card per Task with its title, the Ticket id when linked, and the card line. Archived Tasks don't show. A click or `enter` opens the linked Ticket on the Board, else goes to the space.
+- **Needs you.** A Task needs you when its agent is blocked or done, or when it is in Test, Review or PR. The header shows `Needs you N` when there are any; a click opens the Tasks view with the Needs you filter on. The filter (its button in the Tasks bar, or `f`) keeps only those Tasks, ordered blocked, done, Review, Test, PR, working, idle, then the newest change first.
+- **The file.** One per Task, `data/wayfindr/tasks/<key>.json` in Herdr's home, the key being the space id with every character outside `A-Z a-z 0-9 . _ -` turned into `_`: `{ "version": 1, "key", "space", "title", "ticket": { "profile", "board", "id" } | null, "phase", "last": { "status", "at" }, "archived": <ISO time> | null, "reports": [], "findings": [] }`. Wayfindr writes it only when something changed. `reports` and `findings` are kept for later stages.
 
 ## Edit and comment
 
