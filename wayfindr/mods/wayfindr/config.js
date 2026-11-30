@@ -103,7 +103,7 @@ function checkProfile(name, p, platform, errors) {
     if (b.trackedStatuses != null && (!Array.isArray(b.trackedStatuses) || !b.trackedStatuses.every(isStr))) {
       errors.push(`${where}.trackedStatuses: a list of state names, or null`);
     }
-    errors.push(...templateErrors(b.launch, `${where}.launch`));
+    errors.push(...templateErrors(b.launch, `${where}.launch`)); // launch.handoff (#59 D7): text or a list of lines
     // Phase to column (#58 D1). Names are checked against the Board's real columns when it loads, not here.
     errors.push(...columnMapErrors(b.columns, `${where}.columns`));
   });
@@ -137,6 +137,7 @@ export function parseConfig(text, platform) {
   if (!profiles[active]) errors.push(`activeProfile: no profile "${active}"`);
   if (raw.templates != null && !isObj(raw.templates)) errors.push("templates: must be an object");
   else {
+    // templates.launch.handoff (#59 D7): text or a list of lines, else an error naming the field (templateErrors).
     for (const k of ["launch", "review"]) errors.push(...templateErrors(raw.templates?.[k], `templates.${k}`));
     errors.push(...reviewerErrors(raw.templates?.reviewers, "templates.reviewers")); // the review board (#57 D4)
   }

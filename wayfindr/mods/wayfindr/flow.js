@@ -2,7 +2,7 @@
 // It never branches on which Provider it's talking to.
 import { PROVIDERS } from "./providers/index.js";
 import { can, keepsRepo, moveTarget } from "./providers/contract.js";
-import { EXISTS_SH, LAUNCH_SH, REVIEW_SH, SCAN_SH, ORIGIN_SH, PRDIFF_SH, parseScript, LOCAL_SH, WORKTREES_SH, parseWorktrees } from "./launch.js";
+import { CARD_SH, parseCard, ORIGINS_SH, parseOrigins, LAUNCH_SH, REVIEW_SH, SCAN_SH, ORIGIN_SH, PRDIFF_SH, parseScript, LOCAL_SH, WORKTREES_SH, parseWorktrees } from "./launch.js";
 import { parsePrDiff } from "./prdiff.js";
 import { parseClones, remoteRepo } from "./clones.js";
 import { identityOf, wranglrPattern, patternPath } from "./wranglr.js";
@@ -126,47 +126,57 @@ const script = async (io, text, name, args, timeout = 300000) => {
 const baseName = (p) => String(p ?? "").replace(/[\/\\]+$/, "").split(/[\/\\]/).pop();
 
 // A Repo's Worktree Placement for the scripts. "wranglr" (the default) is Wranglr's rule for the Repo
-// ("at:<host path with {branch}>"), or "herdr" when Wranglr isn't set up (wranglr null). The origin is read
-// only when the rule can depend on it: a per-Repo pattern exists or the setting uses {repo}.
-export async function placementFor(repo, wranglr, io) {
+// ("at:<host path with {branch}>"), or "herdr" when Wranglr isn't set up (wranglr null). origins: { [clone path]: url }
+// (readOrigins, #59 D1); the origin matters only when a per-Repo pattern exists or the setting uses {repo}, and a clone
+// missing from the map counts as having none. No runner call.
+export function placementFor(repo, wranglr, origins = {}) {
   const w = repo.worktrees || "wranglr";
   if (w !== "wranglr") return w;
   if (!wranglr) return "herdr";
-  let url = "";
-  if (Object.keys(wranglr.repos).length || wranglr.worktrees.includes("{repo}")) {
-    try { url = (await cloneOrigin(repo.path, io)).url; } catch { url = ""; }
-  }
+  const url = needsOrigin(repo, wranglr) ? origins?.[repo.path] ?? "" : "";
   const identity = url ? identityOf(url, repo.path) : null;
   const name = identity ? identity.split("/").pop() : baseName(repo.path);
   return "at:" + patternPath(wranglrPattern(wranglr, identity), repo.path, name);
 }
-const triples = async (repos, wranglr, io) => {
-  const placed = await Promise.all(repos.map((r) => placementFor(r, wranglr, io)));
-  return repos.flatMap((r, i) => [r.path, r.name, placed[i]]);
-};
+const needsOrigin = (repo, wranglr) => Boolean(wranglr) && (repo.worktrees || "wranglr") === "wranglr"
+  && (Object.keys(wranglr.repos).length > 0 || wranglr.worktrees.includes("{repo}"));
+const triples = (repos, wranglr, origins) => repos.flatMap((r) => [r.path, r.name, placementFor(r, wranglr, origins)]);
 
-// repos: [{ path, name, worktrees }], worktrees the Repo's Worktree Placement ("wranglr", "herdr", "beside"
-// or a host folder; "wranglr" when absent). wranglr: parseWranglr's result, or null when Wranglr isn't set
-// up. Returns { folder, names }: the folder name a Launch would use (an earlier Launch's, found by prefix at
-// each Repo's place, else `folder`) and the repo names whose worktree exists at its place for it.
-export async function existingWorktrees(prefix, folder, repos, io, wranglr = null) {
-  const lines = (await script(io, EXISTS_SH, "wayfindr-exists", [prefix, folder, ...(await triples(repos, wranglr, io))], 30000)).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  const first = /^folder (.+)$/.exec(lines[0] ?? "");
-  return { folder: first ? first[1] : folder, names: lines.filter((l) => !l.startsWith("folder ")) };
+// The clone paths whose origin placementFor needs and `origins` lacks (#59 D1): what readOrigins must still read.
+export const originsToRead = (repos, wranglr, origins = {}) =>
+  [...new Set(repos.filter((r) => needsOrigin(r, wranglr) && !(r.path in (origins ?? {}))).map((r) => r.path))];
+
+// The clones' origins in one runner call (#59 D1): { [clone path]: url, "" when none }. A path that isn't a repository
+// is left out. Resolves {} with no paths, without a call.
+export async function readOrigins(paths, io) {
+  if (!paths.length) return {};
+  return parseOrigins(await script(io, ORIGINS_SH, "wayfindr-origins", paths, 30000));
 }
 
-// repos, wranglr: as for existingWorktrees. Reuses an earlier Launch's folder name (by prefix), else
-// `folder`; the branch is that name. Each worktree goes at its Repo's place. Returns { space, path, branch,
-// made, reused, notes, worktrees }, worktrees: { [name]: local path }.
-export async function makeLaunchWorktrees(prefix, folder, repos, io, wranglr = null) {
-  return parseScript(await script(io, LAUNCH_SH, "wayfindr-launch", [prefix, folder, ...(await triples(repos, wranglr, io))]));
+// The Launch card (#59 D2). repos: [{ path, name, worktrees }], worktrees the Repo's Worktree Placement ("wranglr",
+// "herdr", "beside" or a host folder; "wranglr" when absent). wranglr: parseWranglr's result, or null when Wranglr isn't
+// set up. origins: as for placementFor. One runner call. Returns { folder, repos: [{ name, path, exists }], names }: the
+// folder name a Launch would use (an earlier Launch's, found by prefix at each Repo's place, else `folder`), each repo's
+// worktree path as the host spells it and whether it exists, and the names of those that exist.
+export async function existingWorktrees(prefix, folder, repos, io, wranglr = null, origins = {}) {
+  const r = parseCard(await script(io, CARD_SH, "wayfindr-card", [prefix, folder, ...triples(repos, wranglr, origins)], 30000));
+  return { folder: r.folder ?? folder, repos: r.repos, names: r.repos.filter((x) => x.exists).map((x) => x.name) };
+}
+
+// repos, wranglr, origins: as for existingWorktrees. Reuses an earlier Launch's folder name (by prefix), else `folder`;
+// the branch is that name. Each worktree goes at its Repo's place; only the clones whose worktree is made are fetched,
+// at once (#59 D3). cli, handoff: host paths printed back as the space's machine spells them. One runner call. Returns
+// { space, path, branch, made, reused, notes, worktrees, cli, handoff }, worktrees: { [name]: local path }.
+export async function makeLaunchWorktrees(prefix, folder, repos, io, wranglr = null, { origins = {}, cli = null, handoff = null } = {}) {
+  const tail = cli != null || handoff != null ? [cli ?? "", handoff ?? ""] : [];
+  return parseScript(await script(io, LAUNCH_SH, "wayfindr-launch", [prefix, folder, ...triples(repos, wranglr, origins), ...tail]));
 }
 
 // repo: { path, name, worktrees }. checkout: the Repo's Checkout mode, "worktree" (a detached worktree at
 // the Repo's place for `folder`) or "branch" (the branch in the clone itself; the placement is ignored).
 // wranglr: as for existingWorktrees. Returns { space, path, branch, made, reused, notes, worktrees }.
 export async function makeReviewWorktree(folder, repo, branch, io, checkout = "worktree", wranglr = null) {
-  const placement = await placementFor(repo, wranglr, io);
+  const placement = placementFor(repo, wranglr, needsOrigin(repo, wranglr) ? await readOrigins([repo.path], io).catch(() => ({})) : {});
   return parseScript(await script(io, REVIEW_SH, "wayfindr-review", [folder, repo.path, repo.name, branch, checkout, placement]));
 }
 
