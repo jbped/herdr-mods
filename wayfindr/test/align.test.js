@@ -200,6 +200,7 @@ test("WORKTREES_SH lists and removes only linked worktrees' top folders, leaving
   assert.equal(git(["show-ref", "--verify", "--quiet", "refs/heads/8175-retries"], repo).status, 0); // the branch stays
   assert.equal(existsSync(join(process.cwd(), "pwned")), false);
   assert.deepEqual(parseWorktrees(run("list", wt).stdout).worktrees, []);
+  assert.deepEqual(parseWorktrees("worktree /a\nworktree /a\nremoved /b\n"), { worktrees: ["/a"], removed: ["/b"], failed: [] }); // two spellings, one folder
 });
 
 test("WORKTREES_SH is fixed text: no value is interpolated into it (ADR 0002)", () => {

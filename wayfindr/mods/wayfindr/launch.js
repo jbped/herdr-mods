@@ -343,12 +343,13 @@ for x in "$@"; do
 done
 exit 0`;
 
-// WORKTREES_SH's output: { worktrees, removed, failed }, each a list of paths.
+// WORKTREES_SH's output: { worktrees, removed, failed }, each a list of paths without repeats (a folder the Task knows
+// in two spellings, its host and its runner path, is one worktree).
 export function parseWorktrees(stdout) {
   const out = { worktrees: [], removed: [], failed: [] };
   for (const line of String(stdout).split(/\r?\n/)) {
-    const m = /^(worktree|removed|failed) (.+)$/.exec(line.trim());
-    if (m) out[m[1] === "worktree" ? "worktrees" : m[1]].push(m[2]);
+    const m = /^(worktree|removed|failed) (.+)$/.exec(line.trim()), list = m && out[m[1] === "worktree" ? "worktrees" : m[1]];
+    if (m && !list.includes(m[2])) list.push(m[2]);
   }
   return out;
 }

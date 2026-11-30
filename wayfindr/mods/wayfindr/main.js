@@ -415,7 +415,7 @@ export default class Wayfindr extends View {
     this.reviewNote = null; // { key, text }: the review keys' note for a Task (#57 D3), until the next review key
     this.reviewConfirm = null; // { key }: "Run the reviewers again?" waits for y (D3)
     // Kanban alignment and Done (#58): the confirms waiting for y or n, answered one at a time, the first shown:
-    // [{ id, key, text, yes(cx), no(cx) }]. Agent move asks join while Wayfindr is open; doneFlow: Task keys whose Done
+    // [{ id, key, text, detail?, yes(cx), no(cx) }]. Agent move asks join while Wayfindr is open; doneFlow: Task keys whose Done
     // confirms are being worked out (their move ask waits for them).
     this.asks = [];
     this.doneFlow = {};
@@ -873,10 +873,10 @@ export default class Wayfindr extends View {
           try { found = (await taskWorktrees(candidates, io)).worktrees; } catch (e) { this.flash(`Couldn't list the worktrees: ${String(e.message ?? e).split("\n")[0]}`, cx); }
         }
         const n = found.length;
-        if (n) this.asks.push({ id: `worktrees:${key}`, key, text: `Remove ${n} ${n === 1 ? "worktree" : "worktrees"}? ${found.join(", ")}`,
+        if (n) this.asks.push({ id: `worktrees:${key}`, key, text: `Remove ${n} ${n === 1 ? "worktree" : "worktrees"}?`, detail: found.join(", "),
           yes: (cx) => this.removeWorktrees(found, io, cx), no: () => {} });
         const sp = spaces().find((x) => x.id === task.space);
-        if (sp) this.asks.push({ id: `close:${key}`, key, text: `Close the space? ${sp.name}`,
+        if (sp) this.asks.push({ id: `close:${key}`, key, text: "Close the space?", detail: sp.name,
           yes: () => run("space.close", { id: sp.id, confirmed: true }), no: () => {} });
         const cur = this.taskList?.find((x) => x.key === key) ?? task, ctx = this.taskBoard(cur);
         const col = cur.phase === "done" && ctx ? moveAsk(cur, ctx.ticket, ctx.mapping, ctx.columns) : null;
@@ -911,10 +911,11 @@ export default class Wayfindr extends View {
   askLine(t) {
     const a = this.asks[0], more = this.asks.length - 1;
     return h_flex().id("wf-ask").gap(8).px(10).py(6).items_center().rounded(6).bg(t.surface).border_1().border_color(t.accent).text_size(12)
-      .child(div().text_color(t.foreground).child(a.text))
+      .child(div().flex_none().text_color(t.foreground).child(a.text))
       .child(button("wf-ask-yes", "Yes (y)", t, (cx) => { this.answerAsk(true, cx); cx.notify(); }, { on: true }))
       .child(button("wf-ask-no", "No (n)", t, (cx) => { this.answerAsk(false, cx); cx.notify(); }))
-      .when(more > 0, (el) => el.child(div().text_color(t.dim).child(`${more} more`)));
+      .when(more > 0, (el) => el.child(div().flex_none().text_color(t.dim).child(`${more} more`)))
+      .when(Boolean(a.detail), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(a.detail)));
   }
 
   // The shown Task linked to a Ticket on this Profile's Board, or null.
