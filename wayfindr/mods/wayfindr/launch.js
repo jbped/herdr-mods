@@ -97,16 +97,29 @@ export function reviewPaneSpot(spaceList, paneList, name) {
 }
 
 // Where a Task's diff pane goes (#57 D3), from spaces(), panes() and agents(): null while the space isn't there, else
-// { pane: the space's most urgent agent's pane, else its first terminal pane (null when none), wayfindr: the first Wayfindr
-// pane in its tabs, or null }.
-export function taskPaneSpot(spaceList, paneList, agentList, spaceId) {
+// { pane: the space's most urgent agent's pane, else its first terminal pane (null when none), diff: the Task's own diff
+// pane (a Wayfindr pane named diffPaneName(key)), else null; never a PR Review pane (#58 D0) }.
+export function taskPaneSpot(spaceList, paneList, agentList, spaceId, key = null) {
   const space = (spaceList ?? []).find((s) => s.id === spaceId);
   if (!space) return null;
   const tabs = new Set((space.tabs ?? []).map((x) => x.id));
   const mine = (paneList ?? []).filter((p) => tabs.has(p.tab));
   const rank = { blocked: 3, done: 2, working: 1, idle: 0 };
   const agent = (agentList ?? []).filter((a) => a.space === spaceId && mine.some((p) => p.pane === a.pane)).sort((x, y) => (rank[y.status] ?? -1) - (rank[x.status] ?? -1))[0];
-  return { pane: agent?.pane ?? mine.find((p) => p.terminal != null)?.pane ?? null, wayfindr: mine.find((p) => p.mod === "wayfindr")?.pane ?? null };
+  const diff = key == null ? null : mine.find((p) => p.mod === "wayfindr" && p.name === diffPaneName(key))?.pane ?? null;
+  return { pane: agent?.pane ?? mine.find((p) => p.terminal != null)?.pane ?? null, diff };
+}
+
+// A Task's diff pane's name (#58 D0). Herdr's panes() don't carry a mod's props, so the diff pane (props { task: key,
+// diff: "branch" }) is named after the same key when it opens, and found by that name.
+export const diffPaneName = (key) => `Diff ${key}`;
+
+// The new Wayfindr pane in the space after a split: the first of `after` (panes()) in the space's tabs that is a
+// Wayfindr pane not in `before` (pane ids), or null.
+export function newModPane(spaceList, before, after, spaceId) {
+  const space = (spaceList ?? []).find((s) => s.id === spaceId);
+  const tabs = new Set((space?.tabs ?? []).map((x) => x.id)), had = new Set(before ?? []);
+  return (after ?? []).find((p) => tabs.has(p.tab) && p.mod === "wayfindr" && !had.has(p.pane))?.pane ?? null;
 }
 
 // The agent's argv: the program, --model, then any extra args.

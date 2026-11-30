@@ -13,7 +13,7 @@ import { parseWranglr } from "./wranglr.js";
 import { createRunner } from "./runner.js";
 import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, renameProfileData } from "./flow.js";
 import * as edits from "./settings.js";
-import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, localAgentArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot } from "./launch.js";
+import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, localAgentArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot, diffPaneName, newModPane } from "./launch.js";
 import { shellInvocation } from "./command.js";
 import { sameRepo, scanRoots } from "./clones.js";
 import { diffRows, longestLine, loadBranchDiff, firstWorktree, branchScope } from "./prdiff.js";
@@ -3260,14 +3260,22 @@ export default class Wayfindr extends View {
   }
 
   // `d` (#57 D3): a Wayfindr pane copy with the Task's branch diff, split right of its agent's pane, in the Task's space.
-  // A Wayfindr pane there already is focused instead.
+  // The Task's own diff pane, found by its name (#58 D0), is focused instead; a PR Review pane never is. The new pane is
+  // named diffPaneName(key) once it shows, so the next `d` finds it.
   openDiffPane(task, cx) {
     if (!canDiff(task)) return;
-    const spot = taskPaneSpot(spaces(), panes(), agents(), task.space);
+    const spot = taskPaneSpot(spaces(), panes(), agents(), task.space, task.key);
     if (!spot) { this.reviewNote = { key: task.key, text: "The Task's space isn't open." }; return; }
-    if (spot.wayfindr) { run("space.select", { id: task.space }); run("pane.focus", { pane: spot.wayfindr }); this.close_(cx); return; }
+    if (spot.diff) { run("space.select", { id: task.space }); run("pane.focus", { pane: spot.diff }); this.close_(cx); return; }
     if (!spot.pane) { this.reviewNote = { key: task.key, text: "The Task's space has no terminal pane to open the diff beside." }; return; }
+    const before = panes().filter((p) => p.mod === "wayfindr").map((p) => p.pane);
     run("pane.split", { pane: spot.pane, direction: "right", mod: "wayfindr", props: { task: task.key, diff: "branch" } });
+    cx.spawn(async (cx) => {
+      for (const end = Date.now() + 5000; Date.now() < end; await cx.sleep(200)) {
+        const made = newModPane(spaces(), before, panes(), task.space);
+        if (made) { run("pane.rename", { pane: made, name: diffPaneName(task.key) }); return; }
+      }
+    });
     this.goToSpace(task.space, cx);
   }
 

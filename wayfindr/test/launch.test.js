@@ -402,15 +402,24 @@ test("LOCAL_SH prints a Unix path as it is, and a drive path through wslpath (#5
   else assert.match(w.stderr, /can't convert/);
 });
 
-test("taskPaneSpot: the space's most urgent agent's pane, else its first terminal, and any Wayfindr pane (#57)", async () => {
-  const { taskPaneSpot } = await import("../mods/wayfindr/launch.js");
+test("taskPaneSpot: the space's most urgent agent's pane, else its first terminal, and the Task's own diff pane by name (#57, #58 D0)", async () => {
+  const { taskPaneSpot, diffPaneName, newModPane } = await import("../mods/wayfindr/launch.js");
   const spaces = [{ id: "s1", tabs: [{ id: "t1" }, { id: "t2" }] }, { id: "s2", tabs: [{ id: "t9" }] }];
   const panes = [{ pane: "p1", terminal: "x1", tab: "t1" }, { pane: "p2", terminal: "x2", tab: "t2" }, { pane: "p9", terminal: "x9", tab: "t9" }];
   const agents = [{ space: "s1", pane: "p1", status: "idle" }, { space: "s1", pane: "p2", status: "blocked" }, { space: "s2", pane: "p9", status: "working" }];
-  assert.deepEqual(taskPaneSpot(spaces, panes, agents, "s1"), { pane: "p2", wayfindr: null });
-  assert.deepEqual(taskPaneSpot(spaces, panes, [], "s1"), { pane: "p1", wayfindr: null });
-  assert.deepEqual(taskPaneSpot(spaces, [...panes, { pane: "w", terminal: null, mod: "wayfindr", tab: "t2" }], agents, "s1"), { pane: "p2", wayfindr: "w" });
+  assert.deepEqual(taskPaneSpot(spaces, panes, agents, "s1", "k1"), { pane: "p2", diff: null });
+  assert.deepEqual(taskPaneSpot(spaces, panes, [], "s1", "k1"), { pane: "p1", diff: null });
+  // A PR Review pane (a Wayfindr pane with no name, or another name) is never the diff pane.
+  const review = { pane: "w", terminal: null, mod: "wayfindr", tab: "t2", name: null };
+  assert.deepEqual(taskPaneSpot(spaces, [...panes, review], agents, "s1", "k1"), { pane: "p2", diff: null });
+  const diff = { pane: "d", terminal: null, mod: "wayfindr", tab: "t1", name: diffPaneName("k1") };
+  assert.deepEqual(taskPaneSpot(spaces, [...panes, review, diff], agents, "s1", "k1"), { pane: "p2", diff: "d" });
+  assert.deepEqual(taskPaneSpot(spaces, [...panes, review, diff], agents, "s1", "k2"), { pane: "p2", diff: null }); // another Task's
   assert.equal(taskPaneSpot(spaces, panes, agents, "gone"), null);
+  // The pane a split made: a Wayfindr pane in the space that wasn't there before.
+  assert.equal(newModPane(spaces, ["w"], [...panes, review, diff], "s1"), "d");
+  assert.equal(newModPane(spaces, ["w", "d"], [...panes, review, diff], "s1"), null);
+  assert.equal(newModPane(spaces, [], [...panes, { ...diff, tab: "t9" }], "s1"), null);
 });
 
 test("localAgentArgv: a login shell in the distro with single-quoted words, none the Windows shell would change (#57)", async () => {
