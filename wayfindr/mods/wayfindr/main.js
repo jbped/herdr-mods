@@ -397,6 +397,7 @@ export default class Wayfindr extends View {
     this.kickBox.set_auto_grow(3, 8);
     this.kickBox.on("focus", () => { this.typing = "kickback"; });
     this.kickBox.on("blur", () => { if (this.typing === "kickback") this.typing = false; });
+    this.kickBox.on("submit", (_e, cx) => { this.saveKickback(cx); cx.notify(); }); // ctrl-enter
     if (this.paneFor) return this.initPane(cx);
     this.orphanSeen = null; // the last wayfindr.orphan this copy looked at
     this.registerCopy();
