@@ -26,7 +26,8 @@ import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPr
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox,
-  resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory } from "./tasks.js";
+  resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
+  orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -398,6 +399,14 @@ export default class Wayfindr extends View {
     this.kickBox.on("focus", () => { this.typing = "kickback"; });
     this.kickBox.on("blur", () => { if (this.typing === "kickback") this.typing = false; });
     this.kickBox.on("submit", (_e, cx) => { this.saveKickback(cx); cx.notify(); }); // ctrl-enter
+    // The Task panel (#57 D1): open on the Tasks cursor's Task. Its Findings table (D2) has the keys while findFocus;
+    // findSel: Task key -> Set of findingId, the selected findings (not stored).
+    this.taskPanel = false;
+    this.findFocus = false;
+    this.findCursor = 0;
+    this.findSel = {};
+    this.reviewNote = null; // { key, text }: the review keys' note for a Task (#57 D3), until the next review key
+    this.reviewConfirm = null; // { key }: "Run the reviewers again?" waits for y (D3)
     if (this.paneFor) return this.initPane(cx);
     this.orphanSeen = null; // the last wayfindr.orphan this copy looked at
     this.registerCopy();
@@ -1396,7 +1405,11 @@ export default class Wayfindr extends View {
     if (withHelp && this.help) return "help";
     const pane = Boolean(this.paneFor);
     if (!pane && this.view === "settings") return "settings";
-    if (!pane && this.view === "tasks") return "tasks";
+    if (!pane && this.view === "tasks") {
+      if (this.reviewConfirm) return "confirm";
+      if (!this.taskPanel || !this.cursorTask()) return "tasks";
+      return this.findFocus ? "findings" : "task";
+    }
     if (pane || this.view === "prs") {
       const sel = this.selectedPr, k = sel?.pr.key;
       if (!k) return "prs";
@@ -1424,9 +1437,10 @@ export default class Wayfindr extends View {
   }
 
   layerFacts(layer) {
-    if (layer === "tasks") { // Tasks need no Profile
+    if (layer === "tasks" || layer === "task" || layer === "findings") { // Tasks need no Profile
       const cur = this.cursorTask();
-      return { hasRows: this.taskColumns().some((c) => c.tasks.length > 0), canAdvance: Boolean(nextPhase(cur)), canKickback: canKickback(cur) };
+      return { hasRows: this.taskColumns().some((c) => c.tasks.length > 0), canAdvance: Boolean(nextPhase(cur)), canKickback: canKickback(cur),
+        canDiff: canDiff(cur), canTour: canTour(cur), canBoard: canReviewBoard(cur), hasFindings: (cur?.findings ?? []).length > 0, hasTicket: Boolean(cur?.ticket) };
     }
     const p = this.profile;
     if (!p) return {};
@@ -1507,7 +1521,9 @@ export default class Wayfindr extends View {
     else if (layer === "settings") this.showView(this.lastView === "settings" ? "board" : this.lastView, cx);
     else if (layer === "move") this.moveOpen = null;
     else if (layer === "launch") this.launch = null;
-    else if (layer === "confirm") { if (this.launch?.confirm) this.launch.confirm = false; else this.prConfirm = null; }
+    else if (layer === "confirm") { if (this.reviewConfirm) this.reviewConfirm = null; else if (this.launch?.confirm) this.launch.confirm = false; else this.prConfirm = null; }
+    else if (layer === "findings") this.findFocus = false;
+    else if (layer === "task") { this.taskPanel = false; this.findFocus = false; }
     else if (layer === "review") { this.prShown[k] = null; this.prConfirm = null; } // back to the Overview (D7)
     else if (layer === "pr") { if (!this.paneFor) this.closePr(); } // the pane copy (#30): nothing after its detail steps
     else if (layer === "ticket") this.closeTicket();
@@ -1529,15 +1545,32 @@ export default class Wayfindr extends View {
     if (action === "close" || action === "back" || action === "no") return this.closeStep(cx);
     if (action === "refresh") return layer === "pr" || layer === "review" ? this.fetchPr(cx, { force: true }) : this.reload(cx);
     if (action === "toggleView") { this.showView({ board: "tasks", tasks: "prs", prs: "board" }[this.view] ?? "board", cx); return; } // D9
+    const onTasks = layer === "tasks" || layer === "task" || layer === "findings";
     if (action === "advance" || action === "kickback") {
-      const shown = layer === "tasks" ? this.cursorTask() : this.selected && this.taskForTicket(this.selected.boardId, this.selected.summary.id);
+      const shown = onTasks ? this.cursorTask() : this.selected && this.taskForTicket(this.selected.boardId, this.selected.summary.id);
       if (shown) this.gate(action, shown.key, cx);
       return;
     }
-    if (layer === "tasks") {
+    if (layer === "findings") { // the Findings table (#57 D2)
+      const task = this.cursorTask(), list = orderFindings(task?.findings), n = list.length;
+      if (!n) return;
+      const at = Math.min(this.findCursor, n - 1);
+      if (action === "select") this.toggleFinding(task.key, findingId(list[at]));
+      else this.findCursor = action === "first" ? 0 : action === "last" ? n - 1 : action === "next" ? Math.min(n - 1, at + 1) : action === "prev" ? Math.max(0, at - 1) : at;
+      return;
+    }
+    if (layer === "confirm" && this.reviewConfirm) { // "Run the reviewers again?" (#57 D3)
+      if (action === "yes") { const key = this.reviewConfirm.key; this.reviewConfirm = null; this.reviewBoard(key, cx, { confirmed: true }); }
+      return;
+    }
+    if (layer === "tasks" || layer === "task") {
       if (action === "filter") { this.needsFilter = !this.needsFilter; return; }
-      const task = this.tasksAct(action, cx);
-      if (task && action === "open") this.openTask(task, cx);
+      if (action === "findings") { this.findFocus = true; this.findCursor = 0; return; }
+      if (action === "diff" || action === "tour" || action === "reviewers") { const cur = this.cursorTask(); if (cur) this.reviewAction(action, cur.key, cx); return; }
+      if (action === "ticket") { const cur = this.cursorTask(); if (cur) this.openTaskTicket(cur, cx); return; }
+      const was = this.taskCursor, task = this.tasksAct(action, cx);
+      if (task?.key !== was) { this.findFocus = false; this.findCursor = 0; }
+      if (task && action === "open") { this.taskPanel = true; this.findFocus = false; } // the Task panel (#57 D1)
       else if (task && action === "space") this.goToSpace(task.space, cx);
       return;
     }
@@ -2912,8 +2945,8 @@ export default class Wayfindr extends View {
     return task;
   }
 
-  // Enter on a Task (D10): its Ticket's detail panel on the Board, else its space.
-  openTask(task, cx) {
+  // The Task panel's Ticket line and `t` (#57 D1): the linked Ticket's detail panel on the Board, else its space.
+  openTaskTicket(task, cx) {
     if (!task.ticket) return this.goToSpace(task.space, cx);
     const p = this.profile, b = p && p.name === task.ticket.profile ? p.boards.find((x) => x.id === task.ticket.board) : null;
     const summary = b ? this.boards[b.id]?.data?.tickets?.find((x) => String(x.id) === task.ticket.id) : null;
@@ -2941,8 +2974,22 @@ export default class Wayfindr extends View {
     }
     if (!canKickback(task)) return;
     this.kicking = { key };
-    this.kickBox.set_value("");
+    // The selected findings (#57 D2) go in first, one line each, with the cursor after them for the person's words.
+    const pre = kickbackLines(this.selectedFindings(task));
+    this.kickBox.set_value(pre);
+    if (pre) this.kickBox.set_selected_range({ start: pre.length, end: pre.length });
     this.kickBox.focus();
+  }
+
+  // The Task's selected findings, in the table's order (#57 D2).
+  selectedFindings(task) {
+    const sel = this.findSel[task?.key];
+    return sel?.size ? orderFindings(task.findings).filter((f) => sel.has(findingId(f))) : [];
+  }
+
+  toggleFinding(key, id) {
+    const sel = (this.findSel[key] ??= new Set());
+    if (sel.has(id)) sel.delete(id); else sel.add(id);
   }
 
   // Ctrl+Enter or Send in the kickback box: the Task goes back to Build with the text. Empty text does nothing.
@@ -2950,7 +2997,7 @@ export default class Wayfindr extends View {
     const k = this.kicking, text = this.kickBox.value().trim(), task = k && this.taskList?.find((x) => x.key === k.key);
     if (!task || !text) return;
     const next = kickbackTask(task, text, Date.now());
-    if (next) this.putTask(next);
+    if (next) { this.putTask(next); delete this.findSel[task.key]; this.findFocus = false; }
     this.kicking = null; this.typing = false; this.kickBox.set_value("");
     this.handle.focus();
     this.flash(`Back to Build from ${PHASE_LABELS[task.phase]}`, cx);
@@ -2972,7 +3019,10 @@ export default class Wayfindr extends View {
   taskCard(task, t, cursor) {
     return v_flex().id(`wf-task-${task.key}`).gap(6).p(10).rounded(8).bg(cursor ? t.hover : t.surface).border_1().border_color(cursor ? t.foreground : t.border)
       .cursor_pointer().hover((s) => s.border_color(t.input))
-      .on_mouse_down("left", stop).on_click((_e, cx) => { this.taskCursor = task.key; this.handle.focus(); this.openTask(task, cx); cx.notify(); })
+      .on_mouse_down("left", stop).on_click((_e, cx) => {
+        if (this.taskCursor !== task.key) { this.findFocus = false; this.findCursor = 0; }
+        this.taskCursor = task.key; this.taskPanel = true; this.gone = false; this.handle.focus(); cx.notify();
+      })
       .when(Boolean(task.ticket), (el) => el.child(div().text_size(11).text_color(t.dim).child(task.ticket?.id ?? "")))
       .child(div().text_size(13).text_color(t.foreground).child(task.title))
       .child(taskLine(task, t))
@@ -2997,15 +3047,92 @@ export default class Wayfindr extends View {
             .child(div().text_size(11).text_color(t.dim).child(String(tasks.length))))
           .child(v_flex().id(`wf-tcol-body-${phase}`).px(8).pb(8).gap(8).overflow_y_scrollbar()
             .children(tasks.map((x) => this.taskCard(x, t, this.taskCursor === x.key))))));
-    const kick = this.kicking && all.find((x) => x.key === this.kicking.key);
+    const open = this.taskPanel ? this.cursorTask() : null;
+    const kick = !open && this.kicking && all.find((x) => x.key === this.kicking.key);
+    const note = !open && this.reviewNote && all.find((x) => x.key === this.reviewNote.key) ? this.reviewNote.text : null;
+    const ask = !open && this.reviewConfirm ? this.confirmLine(t) : null;
     return v_flex().size_full().child(bar)
       .when(Boolean(kick), (el) => el.child(div().px(16).pb(12).flex_none().max_w(640).child(this.kickboxEl(t, kick))))
-      .child(content);
+      .when(Boolean(ask), (el) => el.child(div().px(16).pb(12).flex_none().child(ask)))
+      .when(Boolean(note), (el) => el.child(div().px(16).pb(12).flex_none().max_w(820).child(this.noteEl(t, note))))
+      .child(h_flex().flex_1().min_h(0).items_stretch()
+        .child(v_flex().flex_1().min_w(0).h_full().child(content))
+        .when(Boolean(open), (el) => el.child(this.taskPanelEl(t, open))));
+  }
+
+  // The review keys' note (#57 D3): one line, selectable so the install line can be copied.
+  noteEl(t, text) {
+    return div().id("wf-review-note").px(10).py(6).rounded(6).bg(t.surface).border_1().border_color(t.border).text_size(12).text_color(t.muted)
+      .child(TextView.markdown("wf-review-note-md", text).selectable(true));
+  }
+
+  // "Run the reviewers again?" (#57 D3), answered with y or n.
+  confirmLine(t) {
+    return h_flex().gap(8).items_center().text_size(12)
+      .child(div().text_color(t.foreground).child("Run the reviewers again? Their tabs are still open."))
+      .child(button("wf-review-again-yes", "Yes (y)", t, (cx) => { const key = this.reviewConfirm?.key; this.reviewConfirm = null; if (key) this.reviewBoard(key, cx, { confirmed: true }); cx.notify(); }, { on: true }))
+      .child(button("wf-review-again-no", "No (n)", t, (cx) => { this.reviewConfirm = null; cx.notify(); }));
+  }
+
+  // The Task panel (#57 D1): the Ticket detail's Task section, the newest 5 reports and the Findings table, beside the columns.
+  taskPanelEl(t, task) {
+    const now = Date.now();
+    const section = (title) => div().pt(8).text_size(11).font_semibold().text_color(t.dim).child(title.toUpperCase());
+    const row = (label, value) => h_flex().gap(8).items_start().text_size(12)
+      .child(div().w(84).flex_none().text_color(t.dim).child(label))
+      .child(div().flex_1().min_w(0).text_color(t.foreground).child(value || "—"));
+    const reports = (task.reports ?? []).slice(-5).reverse(), n = (task.findings ?? []).length, picked = this.findSel[task.key]?.size ?? 0;
+    const head = h_flex().h(40).px(14).gap(8).flex_none().items_center().border_b(1).border_color(t.border)
+      .child(div().text_size(12).text_color(t.muted).truncate().child(`Task · ${PHASE_LABELS[task.phase] ?? task.phase}`))
+      .child(div().flex_1())
+      .child(button("wf-taskp-close", "Close", t, (cx) => { this.taskPanel = false; this.findFocus = false; cx.notify(); }));
+    const ticketLine = task.ticket ? h_flex().id(`wf-taskp-ticket-${task.key}`).gap(8).items_center().text_size(12).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => { this.openTaskTicket(task, cx); cx.notify(); })
+      .child(div().w(84).flex_none().text_color(t.dim).child("Ticket"))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.accent).child(`${task.ticket.id} · ${task.ticket.board}${this.vim ? "  (t)" : ""}`)) : null;
+    const findHead = h_flex().id(`wf-taskp-findings-${task.key}`).pt(8).gap(8).items_center().cursor_pointer()
+      .on_mouse_down("left", stop).on_click((_e, cx) => { if (n) { this.findFocus = true; this.gone = false; this.handle.focus(); } cx.notify(); })
+      .child(div().text_size(11).font_semibold().text_color(this.findFocus ? t.accent : t.dim).child(`FINDINGS (${n})`))
+      .when(picked > 0, (el) => el.child(div().text_size(11).text_color(t.muted).child(`${picked} selected · b kicks back with them`)));
+    const body = v_flex().id(`wf-taskp-body-${task.key}`).flex_1().min_h(0).p(14).gap(10).overflow_y_scrollbar()
+      .child(div().text_size(16).font_semibold().text_color(t.foreground).child(task.title || "(untitled)"))
+      .when(Boolean(ticketLine), (el) => el.child(ticketLine))
+      .child(this.taskSection(t, task, row, { panel: true }))
+      .child(section(`Reports (${(task.reports ?? []).length})`))
+      .when(!reports.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("No reports yet.")))
+      .children(reports.map((r) => div().text_size(12).text_color(t.foreground)
+        .child(`${PHASE_LABELS[r.phase] ?? r.phase} · ${r.from} · ${since(now - (r.at ?? now))} · ${r.text}`)))
+      .child(findHead)
+      .child(this.findingsTable(t, task));
+    return v_flex().id("wf-task-panel").w(PANEL_W).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border).on_scroll_wheel(stop)
+      .child(head).child(body);
+  }
+
+  // The Findings table (#57 D2): severity · file:line · reviewer, the text under it; high first. A click selects a row.
+  findingsTable(t, task) {
+    const list = orderFindings(task.findings), sel = this.findSel[task.key], focus = this.findFocus;
+    if (!list.length) return div().text_size(12).text_color(t.dim).child("No findings. Reviewers file them with the CLI's finding command.");
+    const sev = (s) => (s === "high" ? t.blocked : s === "medium" ? t.working : t.dim);
+    return v_flex().gap(2).children(list.map((f, i) => {
+      const id = findingId(f), on = Boolean(sel?.has(id)), cur = focus && i === Math.min(this.findCursor, list.length - 1);
+      return h_flex().id(`wf-find-${task.key}-${i}`).gap(8).px(6).py(4).items_start().rounded(5).text_size(12).cursor_pointer().border_1()
+        .border_color(cur ? t.foreground : t.chrome).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+        .on_mouse_down("left", stop).on_click((_e, cx) => { this.findCursor = i; this.toggleFinding(task.key, id); this.findFocus = true; this.gone = false; this.handle.focus(); cx.notify(); })
+        .child(div().w(14).flex_none().text_color(on ? t.accent : t.dim).child(on ? "✓" : "·"))
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(h_flex().gap(6).min_w(0)
+            .child(div().flex_none().font_semibold().text_color(sev(f.severity)).child(String(f.severity ?? "?")))
+            .child(div().min_w(0).truncate().text_color(t.muted).child(`${f.file}:${f.line}`))
+            .child(div().flex_none().text_color(t.dim).child(String(f.reviewer ?? ""))))
+          .child(div().text_color(t.foreground).child(String(f.text ?? ""))));
+    }));
   }
 
   // The detail panel's Task section (D8, #56 D8): the phases with the current one marked, agent, space, branch and
   // PR, the help text, the kickback, the last report and the findings count; a way to the space and the gates.
-  taskSection(t, task, row) {
+  // In the Task panel (#57, panel: true) the last report and the findings count give way to the panel's own lists, and the
+  // review buttons (Diff, Tour, Review board) and the review note join the buttons.
+  taskSection(t, task, row, { panel = false } = {}) {
     const sp = spaces().find((x) => x.id === task.space), a = task.agent, now = Date.now();
     const last = (task.reports ?? []).at(-1), next = nextPhase(task);
     const phases = ["new", ...phasesOf(task), "done"].filter((p) => p !== "new" || task.phase === "new");
@@ -3019,14 +3146,26 @@ export default class Wayfindr extends View {
       .when(Boolean(task.pr), (el) => el.child(row("PR", `#${task.pr.number} ${task.pr.state}`)))
       .when(Boolean(task.help), (el) => el.child(row("Needs you", `${task.help.text} (${task.help.from === "agent" ? "the agent asks" : "Herdr"}, ${since(now - task.help.at)})`)))
       .when(Boolean(task.kickback), (el) => el.child(row("Kickback", `from ${PHASE_LABELS[task.kickback.from] ?? task.kickback.from}, ${since(now - task.kickback.at)}: ${task.kickback.text}`)))
-      .when(Boolean(last), (el) => el.child(row("Last report", `${PHASE_LABELS[last.phase] ?? last.phase} · ${since(now - (last.at ?? now))} · ${last.text}`)))
-      .when((task.findings ?? []).length > 0, (el) => el.child(row("Findings", String(task.findings.length))))
+      .when(!panel && Boolean(last), (el) => el.child(row("Last report", `${PHASE_LABELS[last.phase] ?? last.phase} · ${since(now - (last.at ?? now))} · ${last.text}`)))
+      .when(!panel && (task.findings ?? []).length > 0, (el) => el.child(row("Findings", String(task.findings.length))))
       .when(this.kicking?.key === task.key, (el) => el.child(this.kickboxEl(t, task)))
-      .child(h_flex().gap(8)
+      .when(panel && this.reviewConfirm?.key === task.key, (el) => el.child(this.confirmLine(t)))
+      .child(h_flex().gap(8).flex_wrap()
         .child(button("wf-task-space", "Go to space", t, (cx) => this.goToSpace(task.space, cx)))
         .when(Boolean(next), (el) => el.child(button("wf-task-advance", `Pass to ${PHASE_LABELS[next] ?? next}`, t, (cx) => { this.gate("advance", task.key, cx); cx.notify(); })))
-        .when(canKickback(task) && this.kicking?.key !== task.key, (el) => el.child(button("wf-task-kick", "Kick back…", t, (cx) => { this.gate("kickback", task.key, cx); cx.notify(); }))));
+        .when(canKickback(task) && this.kicking?.key !== task.key, (el) => el.child(button("wf-task-kick", "Kick back…", t, (cx) => { this.gate("kickback", task.key, cx); cx.notify(); })))
+        .when(panel && canDiff(task), (el) => el.child(button("wf-task-diff", "Diff", t, (cx) => { this.reviewAction("diff", task.key, cx); cx.notify(); })))
+        .when(panel && canTour(task), (el) => el.child(button("wf-task-tour", "Tour", t, (cx) => { this.reviewAction("tour", task.key, cx); cx.notify(); })))
+        .when(panel && canReviewBoard(task), (el) => el.child(button("wf-task-board", "Review board", t, (cx) => { this.reviewAction("reviewers", task.key, cx); cx.notify(); }))))
+      .when(panel && this.reviewNote?.key === task.key, (el) => el.child(this.noteEl(t, this.reviewNote.text)));
   }
+
+  // The review keys (#57 D3) on a Task: d the diff pane, t the Tour, v the review board.
+  reviewAction(action, key, cx) {
+    this.reviewNote = null;
+  }
+
+  reviewBoard(key, cx, { confirmed = false } = {}) {}
 
   body(t) {
     const s = this.state;

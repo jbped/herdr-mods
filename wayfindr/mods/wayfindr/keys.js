@@ -2,12 +2,15 @@
 // what the legend and the "?" list say. One function decides both, so the legend never names a key
 // that does nothing. No Herdr calls here.
 //
-// Layers: "board", "ticket" (the detail panel open), "tasks" (the Tasks view, #55), "move" (the Move list open), "launch" (the Launch
+// Layers: "board", "ticket" (the detail panel open), "tasks" (the Tasks view, #55), "task" (its Task panel open, #57),
+// "findings" (the Task panel's Findings table has the keys, #57), "move" (the Move list open), "launch" (the Launch
 // card open), "prs" (the Pull Request list), "pr" (the overlay or the pane copy), "review" (the Post review
 // screen), "confirm" (the Post confirm), "help" (the "?" list), "settings".
 // Facts, all booleans: url, canLaunch, canReview, canUpdate, canMove, canComment, canPost, pane, full,
 // hasFile (a file is shown, not the Overview), hasRows, hasTask (the open Ticket has a Task), canAdvance and canKickback
-// (the open Ticket's Task, or the Task under the Tasks cursor, sits at a gate: `a` and `b`, #56), vim. In "pr", f is "full" (the overlay) or "zoom" (the pane copy). In "review", canPost means the review is ready to post.
+// (the open Ticket's Task, or the Task under the Tasks cursor, sits at a gate: `a` and `b`, #56), vim.
+// The review keys (#57 D3), for the Task under the cursor: canDiff (`d`), canTour (`t`), canBoard (`v`); and in the Task
+// panel hasFindings (enter gives the Findings table the keys) and hasTicket (`t` opens the Ticket where it isn't a Tour). In "pr", f is "full" (the overlay) or "zoom" (the pane copy). In "review", canPost means the review is ready to post.
 // `nextProfile` is a string, the Profile that P switches to, or null with one Profile. `vim` is the "vimKeys" setting (D13). Off, only the keys Wayfindr had before work: arrows, home, end, enter,
 // esc, shift-left/right, ctrl-n/ctrl-p, and v/p/f in the overlay. No letters, q, g/G, ? or letter jumps.
 
@@ -22,7 +25,7 @@ const NAV = {
 };
 const HELP = new Set(["?", "shift-/"]);
 const PLAIN = new Set(["up", "down", "left", "right", "home", "end", "enter", "escape", "shift-left", "shift-right", "ctrl-n", "ctrl-p"]);
-const LAYERS = ["board", "ticket", "tasks", "move", "launch", "prs", "pr", "review", "confirm", "help", "settings"];
+const LAYERS = ["board", "ticket", "tasks", "task", "findings", "move", "launch", "prs", "pr", "review", "confirm", "help", "settings"];
 
 const act = (action, arg) => (arg === undefined ? { action } : { action, arg });
 const when = (ok, action) => (ok ? act(action) : null);
@@ -91,13 +94,24 @@ export function keyAction(layer, k, facts = {}) {
     if (/^[a-z]$/.test(k) && !RESERVED.includes(k)) return when(f.hasRows, "letter");
     return null;
   }
-  if (layer === "tasks") {
-    if (NAV[k] || k === "enter") return when(f.hasRows, NAV[k] ?? "open");
+  if (layer === "findings") { // the Task panel's Findings table (#57 D2)
+    if (NAV[k]) return when(f.hasFindings, NAV[k]);
+    if (k === "x") return when(f.hasFindings, "select");
+    if (k === "b") return when(f.canKickback, "kickback");
+    if (k === "q" || k === "escape") return act("back");
+    return null;
+  }
+  if (layer === "tasks" || layer === "task") {
+    if (NAV[k]) return when(f.hasRows, NAV[k]);
+    if (k === "enter") return layer === "task" ? when(f.hasFindings, "findings") : when(f.hasRows, "open"); // the Task panel (#57 D1)
     if (k === "h" || k === "left") return when(f.hasRows, "colPrev");
     if (k === "l" || k === "right") return when(f.hasRows, "colNext");
     if (k === "o") return when(f.hasRows, "space");
     if (k === "a") return when(f.canAdvance, "advance"); // the gates (#56 D10)
     if (k === "b") return when(f.canKickback, "kickback");
+    if (k === "d") return when(f.canDiff, "diff"); // the review keys (#57 D3)
+    if (k === "t") return f.canTour ? act("tour") : when(layer === "task" && f.hasTicket, "ticket");
+    if (k === "v") return when(f.canBoard, "reviewers");
     if (k === "f") return act("filter");
     if (k === "tab") return act("toggleView");
     if (k === "q" || k === "escape") return act("close");
@@ -146,8 +160,13 @@ const ALL = {
     ["c", "comment"], ["e", "edit title"], ["m", "move to"], ["a", "advance Task"], ["b", "kick back"], ["s", "launch"], ["o", "browser"], ["y", "copy URL"],
     ["tab", "Tasks"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
   tasks: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["esc", "close"],
-    ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["o", "go to space"], ["a", "advance"], ["b", "kick back"], ["f", "Needs you"],
-    ["tab", "Pull Requests"], ["q", "close"]],
+    ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["o", "go to space"], ["a", "advance"], ["b", "kick back"],
+    ["d", "diff"], ["t", "tour"], ["v", "review board"], ["f", "Needs you"], ["tab", "Pull Requests"], ["q", "close"]],
+  task: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["esc", "close panel"],
+    ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "findings"], ["o", "go to space"], ["a", "advance"], ["b", "kick back"],
+    ["d", "diff"], ["t", "tour"], ["v", "review board"], ["f", "Needs you"], ["tab", "Pull Requests"], ["q", "close panel"]],
+  findings: [["up/down", "finding"], ["home/end", "first / last"], ["esc", "back"], ["j/k", "finding"], ["g/G", "first / last"], ["x", "select"],
+    ["b", "kick back with them"], ["q", "back"]],
   move: [["up/down", "column"], ["esc", "close"], ["j/k", "column"], ["g/G", "first / last"], ["enter", "move here"], ["q", "close"]],
   launch: [["enter", "launch"], ["esc", "close"], ["q", "close"]],
   prs: [["up/down", "move"], ["home/end", "first / last"], ["esc", "close"], ["j/k", "move"], ["a letter", "open that row"], ["g/G", "first / last"], ["enter", "open"], ["s", "review"],
@@ -165,6 +184,8 @@ const CORE_PLAIN = {
   board: ["left/right", "up/down", "enter", "esc"],
   ticket: ["up/down", "enter", "esc"],
   tasks: ["left/right", "up/down", "enter", "esc"],
+  task: ["up/down", "enter", "esc"],
+  findings: ["up/down", "esc"],
   move: ["up/down", "enter", "esc"],
   launch: ["enter", "esc"],
   prs: ["up/down", "enter", "esc"],
@@ -179,7 +200,9 @@ const CORE_PLAIN = {
 const CORE = {
   board: ["h/l", "j/k", "enter", "s", "P", "q"],
   ticket: ["j/k", "c", "s", "m", "a", "b", "q"],
-  tasks: ["h/l", "j/k", "enter", "o", "a", "b", "f", "q"],
+  tasks: ["h/l", "j/k", "enter", "o", "a", "b", "d", "t", "v", "f", "q"],
+  task: ["j/k", "enter", "o", "a", "b", "d", "t", "v", "q"],
+  findings: ["j/k", "x", "b", "q"],
   move: ["j/k", "enter", "q"],
   launch: ["enter", "q"],
   prs: ["j/k", "a letter", "enter", "s", "P", "q"],
@@ -202,7 +225,8 @@ export function keyHints(layer, facts = {}) {
   const vim = Boolean(facts?.vim);
   const out = (ALL[layer] ?? []).filter(([label]) => (vim ? !PLAIN_LABELS.has(label) : true) && works(layer, label, facts))
     .map(([label, what]) => (label === "P" && typeof facts?.nextProfile === "string" ? [label, facts.nextProfile]
-      : layer === "ticket" && label === "o" && facts?.hasTask ? [label, "go to space"] : [label, what]));
+      : layer === "ticket" && label === "o" && facts?.hasTask ? [label, "go to space"]
+        : layer === "task" && label === "t" && !facts?.canTour ? [label, "open Ticket"] : [label, what]));
   // esc closes, so it goes last, as q does.
   out.sort((x, y) => (x[0] === "esc") - (y[0] === "esc"));
   if (layer !== "help" && works(layer, "?", facts)) out.push(["?", "all keys"]);

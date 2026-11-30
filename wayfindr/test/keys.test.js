@@ -5,7 +5,7 @@ import { keyAction, keyHints, coreHints, HINT_KEYS, RESERVED } from "../mods/way
 const ALL_FACTS = { nextProfile: "work", url: true, canLaunch: true, canReview: true, canUpdate: true, canMove: true, canComment: true, canPost: true, hasFile: true, hasRows: true, pane: false, full: false, vim: true };
 const PLAIN = { ...ALL_FACTS, vim: false };
 const NONE = {};
-const LAYERS = ["board", "ticket", "tasks", "move", "launch", "prs", "pr", "review", "confirm", "help", "settings"];
+const LAYERS = ["board", "ticket", "tasks", "task", "findings", "move", "launch", "prs", "pr", "review", "confirm", "help", "settings"];
 const a = (layer, k, facts = ALL_FACTS) => keyAction(layer, k, facts)?.action ?? null;
 
 test("shared movement: j/k, arrows, ctrl-n/ctrl-p, g/G, enter, r, q, ?", () => {
@@ -288,4 +288,37 @@ test("gates: a advances and b kicks back in tasks and in ticket with a Task, onl
   assert.deepEqual(keyHints("ticket", { ...gate, hasTask: true }).filter(([k]) => k === "a" || k === "b"), [["a", "advance Task"], ["b", "kick back"]]);
   assert.deepEqual(coreHints("tasks", gate).map(([k]) => k), ["j/k", "h/l", "enter", "o", "a", "b", "f", "q", "?"]);
   assert.deepEqual(coreHints("ticket", { ...gate, hasTask: true }).map(([k]) => k), ["j/k", "c", "m", "a", "b", "s", "q", "?"]);
+});
+
+test("review keys: d, t and v in tasks and the Task panel only where they apply; the Task panel and its Findings table (#57)", () => {
+  const review = { ...ALL_FACTS, canDiff: true, canTour: true, canBoard: true };
+  for (const layer of ["tasks", "task"]) {
+    assert.equal(a(layer, "d", review), "diff");
+    assert.equal(a(layer, "t", review), "tour");
+    assert.equal(a(layer, "v", review), "reviewers");
+    assert.equal(a(layer, "d"), null); assert.equal(a(layer, "v"), null);
+    assert.deepEqual(keyHints(layer, review).filter(([k]) => "dtv".includes(k)), [["d", "diff"], ["t", "tour"], ["v", "review board"]]);
+    assert.deepEqual(keyHints(layer, ALL_FACTS).filter(([k]) => k === "d" || k === "v"), []);
+  }
+  // In the Task panel, t opens the linked Ticket where it isn't a Tour; enter gives the Findings table the keys.
+  assert.equal(a("tasks", "t", { ...ALL_FACTS, hasTicket: true }), null);
+  assert.equal(a("task", "t", { ...ALL_FACTS, hasTicket: true }), "ticket");
+  assert.deepEqual(keyHints("task", { ...ALL_FACTS, hasTicket: true }).find(([k]) => k === "t"), ["t", "open Ticket"]);
+  assert.equal(a("tasks", "enter"), "open");
+  assert.equal(a("task", "enter"), null);
+  assert.equal(a("task", "enter", { ...ALL_FACTS, hasFindings: true }), "findings");
+  assert.equal(a("task", "enter", { ...PLAIN, hasFindings: true }), "findings");
+  assert.equal(a("task", "q"), "close");
+  assert.deepEqual(coreHints("task", review).map(([k]) => k), ["j/k", "o", "d", "t", "v", "q", "?"]);
+  // The Findings table.
+  const f = { ...ALL_FACTS, hasFindings: true, canKickback: true };
+  assert.equal(a("findings", "j", f), "next");
+  assert.equal(a("findings", "shift-g", f), "last");
+  assert.equal(a("findings", "x", f), "select");
+  assert.equal(a("findings", "b", f), "kickback");
+  assert.equal(a("findings", "b", { ...f, canKickback: false }), null);
+  assert.equal(a("findings", "escape", PLAIN), "back");
+  assert.equal(a("findings", "x", { ...f, vim: false }), null);
+  assert.deepEqual(coreHints("findings", f).map(([k]) => k), ["j/k", "x", "b", "q", "?"]);
+  assert.deepEqual(keyHints("findings", f).find(([k]) => k === "b"), ["b", "kick back with them"]);
 });
