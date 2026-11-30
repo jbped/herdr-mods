@@ -14,16 +14,16 @@ Your Boards and Pull Requests from GitHub, Azure DevOps and ClickUp inside Herdr
 - **Tasks.** Every space with an agent becomes a Task, linked to its Ticket when Launch opened it. Board cards show what the agent is doing, a Tasks view lists them by phase, and the header counts the ones that need you.
 - **Agent reporting.** Agents report their phase, questions and progress with a small command, and you pass each Task through Test, Review and PR or kick it back to Build with a note. Launch again tells a new agent where the Task stands.
 - **Review.** Start a space on a Pull Request's branch in its own worktree, with an agent and a pane that shows the Pull Request beside it.
-- **Profiles.** Several sets of Accounts, Boards and Repos, such as work and personal. One shows at a time.
+- **Task review.** A Task panel with its reports and findings. For a Task in Test or Review, open its branch diff beside the agent, tour it with CodeyPacker's [Tourist](https://github.com/CodeyPacker/herdr-mods/tree/main/tourist), or start a board of reviewer agents whose findings you can send back as a kickback.
 - **Background checks.** A toast for each Pull Request that newly asks for your review and each Ticket newly assigned to you.
-- **Settings.** A screen that edits Profiles, Accounts, Boards, local clones and Pull Request repos, so you rarely edit the file by hand.
+- **Profiles and Settings.** Several sets of Accounts, Boards and Repos, such as work and personal, one shown at a time, and a screen that edits them and their local clones and Pull Request repos, so you rarely edit the file by hand.
 - **Vim keys.** Optional letter keys for every action, with a legend and `?` for the keys that work now.
 
 ## Needs
 
 - A layout of your own with a `wayfindr` block, and the [tabs-plus](../tabs-plus/) mod for its tab bar button.
 - `gh` for GitHub, `az` for Azure DevOps, or a token in an environment variable for ClickUp or an Azure PAT. `git` for Launch, Review and local diffs.
-- It runs `gh`, `az` and `git`, and calls the GitHub, Azure DevOps and ClickUp APIs. It stores no secrets.
+- It runs `gh`, `az` and `git`, and calls the GitHub, Azure DevOps and ClickUp APIs. It stores no secrets. The review board starts `claude` (or the agents you name), and Tour needs [Tourist](https://github.com/CodeyPacker/herdr-mods/tree/main/tourist).
 - It reads and writes `data/wayfindr.json`, its caches, saved comments, Task files and the agents' requests (written with `node`) under `~/.config/herdr-app/data/`, and adds worktrees to your clones.
 - Posting a comment, a review, a Move or a title edit changes the Ticket or Pull Request for everyone.
 
@@ -46,7 +46,7 @@ Or by hand:
 
 ## Use
 
-Open it with `ctrl-shift-j` or the Wayfindr button in the tab bar. It covers the terminals until you close it. Click a card or a Pull Request row to open it. The letter keys below need **Vim keys** ticked in Settings.
+Open it with `ctrl-shift-j` or the Wayfindr button in the tab bar. It covers the terminals until you close it. Click a card, a Task or a Pull Request row to open it. The letter keys below need **Vim keys** ticked in Settings.
 
 | Key | Action |
 |---|---|
@@ -59,6 +59,7 @@ Open it with `ctrl-shift-j` or the Wayfindr button in the tab bar. It covers the
 | `j` / `k`, `h` / `l` | move in a Column, previous / next Column |
 | `s` | Launch from a Ticket, Review from a Pull Request |
 | `a` / `b` | a Task at a gate: advance it / kick it back to Build |
+| `d` / `t` / `v` | a Task in Test or Review: its diff / a Tourist tour / the review board |
 | `?` | every key that works now |
 
 Every key, the `wayfindr.json` format, sign-in, templates, worktree placement, the reporting command and the agent skill: [`mods/wayfindr/README.md`](mods/wayfindr/README.md).
