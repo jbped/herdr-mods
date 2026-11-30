@@ -10,7 +10,8 @@
 // hasFile (a file is shown, not the Overview), hasRows, hasTask (the open Ticket has a Task), canAdvance and canKickback
 // (the open Ticket's Task, or the Task under the Tasks cursor, sits at a gate: `a` and `b`, #56), vim.
 // The review keys (#57 D3), for the Task under the cursor: canDiff (`d`), canTour (`t`), canBoard (`v`); and in the Task
-// panel hasFindings (enter gives the Findings table the keys) and hasTicket (`t` opens the Ticket where it isn't a Tour). In "pr", f is "full" (the overlay) or "zoom" (the pane copy). In "review", canPost means the review is ready to post.
+// panel hasFindings (enter gives the Findings table the keys), hasTicket (`t` opens the Ticket where it isn't a Tour) and
+// hasMove (#58 D3: `m` asks the Task's pending card move, or the move when the Board is behind). In "pr", f is "full" (the overlay) or "zoom" (the pane copy). In "review", canPost means the review is ready to post.
 // `nextProfile` is a string, the Profile that P switches to, or null with one Profile. `vim` is the "vimKeys" setting (D13). Off, only the keys Wayfindr had before work: arrows, home, end, enter,
 // esc, shift-left/right, ctrl-n/ctrl-p, and v/p/f in the overlay. No letters, q, g/G, ? or letter jumps.
 
@@ -112,6 +113,7 @@ export function keyAction(layer, k, facts = {}) {
     if (k === "d") return when(f.canDiff, "diff"); // the review keys (#57 D3)
     if (k === "t") return f.canTour ? act("tour") : when(layer === "task" && f.hasTicket, "ticket");
     if (k === "v") return when(f.canBoard, "reviewers");
+    if (k === "m") return when(layer === "task" && f.hasMove, "move"); // the card's move ask (#58 D3)
     if (k === "f") return act("filter");
     if (k === "tab") return act("toggleView");
     if (k === "q" || k === "escape") return act("close");
@@ -164,7 +166,7 @@ const ALL = {
     ["d", "diff"], ["t", "tour"], ["v", "review board"], ["f", "Needs you"], ["tab", "Pull Requests"], ["q", "close"]],
   task: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["esc", "close panel"],
     ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "findings"], ["o", "go to space"], ["a", "advance"], ["b", "kick back"],
-    ["d", "diff"], ["t", "tour"], ["v", "review board"], ["f", "Needs you"], ["tab", "Pull Requests"], ["q", "close panel"]],
+    ["d", "diff"], ["t", "tour"], ["v", "review board"], ["m", "move card"], ["f", "Needs you"], ["tab", "Pull Requests"], ["q", "close panel"]],
   findings: [["up/down", "finding"], ["home/end", "first / last"], ["esc", "back"], ["j/k", "finding"], ["g/G", "first / last"], ["x", "select"],
     ["b", "kick back with them"], ["q", "back"]],
   move: [["up/down", "column"], ["esc", "close"], ["j/k", "column"], ["g/G", "first / last"], ["enter", "move here"], ["q", "close"]],
@@ -201,7 +203,7 @@ const CORE = {
   board: ["h/l", "j/k", "enter", "s", "P", "q"],
   ticket: ["j/k", "c", "s", "m", "a", "b", "q"],
   tasks: ["h/l", "j/k", "enter", "o", "a", "b", "d", "t", "v", "f", "q"],
-  task: ["j/k", "enter", "o", "a", "b", "d", "t", "v", "q"],
+  task: ["j/k", "enter", "o", "a", "b", "d", "t", "v", "m", "q"],
   findings: ["j/k", "x", "b", "q"],
   move: ["j/k", "enter", "q"],
   launch: ["enter", "q"],

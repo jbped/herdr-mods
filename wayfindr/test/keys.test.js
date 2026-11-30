@@ -322,3 +322,17 @@ test("review keys: d, t and v in tasks and the Task panel only where they apply;
   assert.deepEqual(coreHints("findings", f).map(([k]) => k), ["j/k", "x", "b", "q", "?"]);
   assert.deepEqual(keyHints("findings", f).find(([k]) => k === "b"), ["b", "kick back with them"]);
 });
+
+test("m in the Task panel asks the card's move when one waits or the Board is behind; y and n answer the confirm (#58 D3)", () => {
+  const mv = { ...ALL_FACTS, hasMove: true };
+  assert.equal(a("task", "m", mv), "move");
+  assert.equal(a("task", "m"), null);
+  assert.equal(a("tasks", "m", mv), null); // the panel only
+  assert.equal(a("task", "m", { ...mv, vim: false }), null);
+  assert.deepEqual(keyHints("task", mv).find(([k]) => k === "m"), ["m", "move card"]);
+  assert.ok(coreHints("task", mv).some(([k]) => k === "m"));
+  assert.equal(keyHints("task", ALL_FACTS).some(([k]) => k === "m"), false);
+  assert.equal(a("confirm", "y"), "yes");
+  assert.equal(a("confirm", "n"), "no");
+  assert.equal(a("confirm", "escape", PLAIN), "no");
+});

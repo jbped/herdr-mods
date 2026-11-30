@@ -11,7 +11,7 @@ import { run, exec, layout, props, panes, focused, closeOverlay, shared, setShar
 import { parseConfig, defaultRunner } from "./config.js";
 import { parseWranglr } from "./wranglr.js";
 import { createRunner } from "./runner.js";
-import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, renameProfileData } from "./flow.js";
+import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, taskWorktrees, renameProfileData } from "./flow.js";
 import * as edits from "./settings.js";
 import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, localAgentArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot, diffPaneName, newModPane } from "./launch.js";
 import { shellInvocation } from "./command.js";
@@ -27,7 +27,8 @@ import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale,
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox,
   resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
-  orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard, tourFor, tourTab, TOURIST_INSTALL, reviewerTab, openReviewerTabs, reviewerPrompt, recordReviewRun } from "./tasks.js";
+  orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard, tourFor, tourTab, TOURIST_INSTALL, reviewerTab, openReviewerTabs, reviewerPrompt, recordReviewRun,
+  boardBehind, boardKickback, seeColumn, moveAsk, answerMove, columnName, unknownColumns, prSignal, prStep, tasksForView, launchWorktrees } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -413,6 +414,11 @@ export default class Wayfindr extends View {
     this.findSel = {};
     this.reviewNote = null; // { key, text }: the review keys' note for a Task (#57 D3), until the next review key
     this.reviewConfirm = null; // { key }: "Run the reviewers again?" waits for y (D3)
+    // Kanban alignment and Done (#58): the confirms waiting for y or n, answered one at a time, the first shown:
+    // [{ id, key, text, yes(cx), no(cx) }]. Agent move asks join while Wayfindr is open; doneFlow: Task keys whose Done
+    // confirms are being worked out (their move ask waits for them).
+    this.asks = [];
+    this.doneFlow = {};
     if (this.paneFor) return this.initPane(cx);
     this.orphanSeen = null; // the last wayfindr.orphan this copy looked at
     this.registerCopy();
@@ -425,6 +431,7 @@ export default class Wayfindr extends View {
     cx.timer.every(2_000, (cx) => {
       if (this.paneFor) return; // became a Review pane late (lookForOrphans)
       this.deriveTick(cx);
+      this.alignTick(cx);
       this.drainInbox(cx);
       const was = this.hidden;
       this.takeRequest(cx);
@@ -745,10 +752,169 @@ export default class Wayfindr extends View {
     return { tickets, prs };
   }
 
-  // The Tasks to show now, from live spaces() and agents(): nothing is written here (render calls it).
+  // The Tasks to show now, from live spaces() and agents(): nothing is written here (render calls it). { shown: the
+  // unarchived Tasks with the Board's and the PR's reads (decorate), view: the Tasks view's (Done ones 24 h, #58 D5) }.
   tasksNow() {
-    if (this.taskList == null) return [];
-    return deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), panes: panes(), ...this.taskInputs(), now: Date.now() }).shown;
+    if (this.taskList == null) return { shown: [], view: [] };
+    const inputs = this.taskInputs(), now = Date.now();
+    const r = deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), panes: panes(), ...inputs, now });
+    const shown = r.shown.map((t) => this.decorate(t, inputs));
+    return { shown, view: tasksForView(r.tasks, shown, now).map((t) => (t.archived ? this.decorate(t, inputs) : t)) };
+  }
+
+  // Kanban alignment (#58): the linked Ticket on its Board, as tasks.js reads it, or null while the Board isn't loaded
+  // on this Profile. { b, mapping: the Board's `columns`, columns: [{ id, name }] as shown, ticket: its summary
+  // (key, id, columnId), full: its loaded detail or null }.
+  taskBoard(task) {
+    const ref = task?.ticket, p = this.profile;
+    if (!ref || !p || p.name !== ref.profile) return null;
+    const b = p.boards.find((x) => x.id === ref.board), data = b && this.boards[b.id]?.data;
+    if (!data) return null;
+    const shown = b.trackedStatuses?.length ? trackColumns(data, b.trackedStatuses) : data;
+    const ticket = shown.tickets.find((x) => String(x.id) === ref.id);
+    return ticket ? { b, mapping: b.columns ?? {}, columns: shown.columns, ticket, full: this.tickets[ticket.key]?.data ?? null } : null;
+  }
+
+  // What Wayfindr knows of the Task's PR (#58 D4) from the open list, a cached detail and the Ticket's loaded PRs.
+  prSignalOf(task, inputs = this.taskInputs()) {
+    const pr = prForTask(task, { ...inputs, space: spaces().find((x) => x.id === task.space) });
+    const id = pr?.id ?? task.seenPr?.id ?? null;
+    const detail = id ? Object.values(this.prDetails).map((e) => e?.data).find((d) => d?.id === id) ?? null : null;
+    return prSignal(task, pr, detail, this.taskBoard(task)?.full?.pullRequests ?? null);
+  }
+
+  // A Task for showing, with the reads (#58): behind (the column to offer when the Board is behind, D2), column (the
+  // card's column name), moveAsk (the agent's pending move ask, D3), and pr from prSignal (merged or closed included).
+  decorate(t, inputs) {
+    const ctx = this.taskBoard(t), sig = this.prSignalOf(t, inputs);
+    const pr = sig && (!t.pr || sig.state !== t.pr.state) ? { ...(t.pr ?? { url: null }), id: sig.id, number: sig.number, state: sig.state } : t.pr ?? null;
+    return { ...t, pr, behind: ctx ? boardBehind(t, ctx.ticket, ctx.mapping, ctx.columns) : null, column: ctx ? columnName(ctx.ticket, ctx.columns) : null,
+      moveAsk: ctx && t.pendingMove?.phase === t.phase ? moveAsk(t, ctx.ticket, ctx.mapping, ctx.columns) : null };
+  }
+
+  // The Board's and the PR's reads on every Task (#58 D2, D4), on the 2 s pass and reload, main copy only: a card moved
+  // back kicks the Task back, the card's column is remembered (seenColumn), the PR rules apply, and a pending move ask
+  // that no longer applies is dropped. Nothing here writes to a tracker.
+  alignTick(cx) {
+    if (this.paneFor || this.taskList == null) return;
+    const now = Date.now(), inputs = this.taskInputs();
+    let changed = false;
+    for (const t of this.taskList) {
+      if (t.archived) continue;
+      let next = t;
+      const ctx = this.taskBoard(t);
+      if (ctx) {
+        const comments = ctx.full?.comments ?? [], newest = comments.length ? [...comments].sort((x, y) => String(x.createdAt ?? "").localeCompare(String(y.createdAt ?? ""))).at(-1) : null;
+        next = boardKickback(next, ctx.ticket, ctx.mapping, ctx.columns, next.seenColumn, { now, comment: newest?.body ?? null }) ?? seeColumn(next, ctx.ticket, ctx.columns);
+      }
+      next = prStep(next, this.prSignalOf(next, inputs), now) ?? next;
+      const pm = next.pendingMove;
+      if (pm && (pm.phase !== next.phase || !next.ticket || (ctx && !moveAsk(next, ctx.ticket, ctx.mapping, ctx.columns)))) next = { ...next, pendingMove: null };
+      if (next !== t) { this.putTask(next); changed = true; }
+    }
+    if (!this.hidden) this.fillAsks();
+    if (changed && !this.hidden) cx.notify();
+  }
+
+  // The confirms (#58 D3, D5). One shows at a time, in the Board and Tasks views, and takes y and n.
+  askShown() { return !this.paneFor && this.asks.length > 0 && (this.view === "tasks" || this.view === "board"); }
+
+  answerAsk(yes, cx) {
+    const a = this.asks.shift();
+    if (a) (yes ? a.yes : a.no)?.(cx);
+  }
+
+  // A move ask (D3) for the Task's card to `col` ({ id, name }) for `phase`: yes moves it with moveTicket (the Move list's
+  // write), no remembers the answer for the phase. `first` puts it ahead of the others.
+  askMove(key, phase, col, { first = false } = {}) {
+    const id = `move:${key}:${phase}`;
+    this.asks = this.asks.filter((a) => a.id !== id);
+    const task = this.taskList?.find((x) => x.key === key), tk = task?.ticket?.id ?? "the card";
+    const answer = (yes, cx) => {
+      const cur = this.taskList?.find((x) => x.key === key);
+      if (!cur) return;
+      if (cur.phase === phase) this.putTask(answerMove(cur, Date.now()));
+      if (!yes) return;
+      const ctx = this.taskBoard(cur);
+      if (!ctx || !this.canMove(ctx.b)) { this.flash(`Couldn't move ${tk}: its Board isn't loaded or can't move cards`, cx); return; }
+      if (!this.moveCard(ctx.b, ctx.ticket, col.id, cx)) this.flash(`Couldn't move ${tk} now: try again from the Task`, cx);
+    };
+    const ask = { id, key, text: `Move ${tk} to ${col.name}?`, yes: (cx) => answer(true, cx), no: (cx) => answer(false, cx) };
+    if (first) this.asks.unshift(ask); else this.asks.push(ask);
+  }
+
+  // The agents' move asks (D3), queued while Wayfindr is open: a shown Task's pending one, not while its Done confirms
+  // are being worked out.
+  fillAsks() {
+    for (const t of this.shownTasks ?? []) {
+      if (!t.moveAsk || this.doneFlow[t.key] || this.asks.some((a) => a.id === `move:${t.key}:${t.phase}`)) continue;
+      this.askMove(t.key, t.phase, t.moveAsk);
+    }
+  }
+
+  // `m` and the Task's Move button (D3): its pending move ask, else the Board-is-behind move, first in line.
+  offerMove(task) {
+    const col = task?.moveAsk ?? task?.behind;
+    if (col) this.askMove(task.key, task.phase, col, { first: true });
+  }
+
+  // Done (#58 D5), after `a` passed the Task to Done: one confirm at a time, each fine to answer no. First the worktrees
+  // Launch made for it (only linked worktrees named as Launch names them), removed on the space's machine with
+  // `git worktree remove --force`, branches left; then the space, closed (its Task is archived when it goes); then the
+  // card's move to the Done column when Done is mapped.
+  startDone(task, cx) {
+    const key = task.key;
+    this.doneFlow[key] = true;
+    cx.spawn(async (cx) => {
+      try {
+        const io = this.worktreeIo(task), candidates = launchWorktrees(task);
+        let found = [];
+        if (candidates.length) {
+          try { found = (await taskWorktrees(candidates, io)).worktrees; } catch (e) { this.flash(`Couldn't list the worktrees: ${String(e.message ?? e).split("\n")[0]}`, cx); }
+        }
+        const n = found.length;
+        if (n) this.asks.push({ id: `worktrees:${key}`, key, text: `Remove ${n} ${n === 1 ? "worktree" : "worktrees"}? ${found.join(", ")}`,
+          yes: (cx) => this.removeWorktrees(found, io, cx), no: () => {} });
+        const sp = spaces().find((x) => x.id === task.space);
+        if (sp) this.asks.push({ id: `close:${key}`, key, text: `Close the space? ${sp.name}`,
+          yes: () => run("space.close", { id: sp.id, confirmed: true }), no: () => {} });
+        const cur = this.taskList?.find((x) => x.key === key) ?? task, ctx = this.taskBoard(cur);
+        const col = cur.phase === "done" && ctx ? moveAsk(cur, ctx.ticket, ctx.mapping, ctx.columns) : null;
+        if (col) this.askMove(key, "done", col);
+      } finally {
+        delete this.doneFlow[key];
+        cx.notify();
+      }
+    });
+  }
+
+  removeWorktrees(paths, io, cx) {
+    cx.spawn(async (cx) => {
+      try {
+        const r = await taskWorktrees(paths, io, true), n = r.removed.length;
+        this.flash(r.failed.length ? `Removed ${n}; couldn't remove ${r.failed.join(", ")}` : `Removed ${n} ${n === 1 ? "worktree" : "worktrees"}`, cx);
+      } catch (e) { this.flash(`Couldn't remove the worktrees: ${String(e.message ?? e).split("\n")[0]}`, cx); }
+      cx.notify();
+    });
+  }
+
+  // Where a Task's worktree scripts run (#58 D5): on its space's machine when it has one, else through the Profile's runner,
+  // else this computer's default runner (Tasks need no Profile).
+  worktreeIo(task) {
+    const on = spaces().find((x) => x.id === task.space)?.machine ?? null;
+    if (on) return { run: async (cmd, args, { timeout } = {}) => { try { return await exec(cmd, args, { on, timeout }); } catch (e) { return { code: 127, stdout: "", stderr: String(e.message ?? e) }; } } };
+    if (this.profile) return this.io();
+    return { run: createRunner(defaultRunner(herdrWindow().platform)).run };
+  }
+
+  // The confirm line (D3, D5): the first ask, answered with y or n or its buttons.
+  askLine(t) {
+    const a = this.asks[0], more = this.asks.length - 1;
+    return h_flex().id("wf-ask").gap(8).px(10).py(6).items_center().rounded(6).bg(t.surface).border_1().border_color(t.accent).text_size(12)
+      .child(div().text_color(t.foreground).child(a.text))
+      .child(button("wf-ask-yes", "Yes (y)", t, (cx) => { this.answerAsk(true, cx); cx.notify(); }, { on: true }))
+      .child(button("wf-ask-no", "No (n)", t, (cx) => { this.answerAsk(false, cx); cx.notify(); }))
+      .when(more > 0, (el) => el.child(div().text_color(t.dim).child(`${more} more`)));
   }
 
   // The shown Task linked to a Ticket on this Profile's Board, or null.
@@ -1449,6 +1615,7 @@ export default class Wayfindr extends View {
     if (withHelp && this.help) return "help";
     const pane = Boolean(this.paneFor);
     if (!pane && this.view === "settings") return "settings";
+    if (this.askShown()) return "confirm"; // the move and Done confirms (#58)
     if (!pane && this.view === "tasks") {
       if (this.reviewConfirm) return "confirm";
       if (!this.taskPanel || !this.cursorTask()) return "tasks";
@@ -1484,7 +1651,8 @@ export default class Wayfindr extends View {
     if (layer === "tasks" || layer === "task" || layer === "findings") { // Tasks need no Profile
       const cur = this.cursorTask();
       return { hasRows: this.taskColumns().some((c) => c.tasks.length > 0), canAdvance: Boolean(nextPhase(cur)), canKickback: canKickback(cur),
-        canDiff: canDiff(cur), canTour: canTour(cur), canBoard: canReviewBoard(cur), hasFindings: (cur?.findings ?? []).length > 0, hasTicket: Boolean(cur?.ticket) };
+        canDiff: canDiff(cur), canTour: canTour(cur), canBoard: canReviewBoard(cur), hasFindings: (cur?.findings ?? []).length > 0, hasTicket: Boolean(cur?.ticket),
+        hasMove: Boolean(cur?.moveAsk || cur?.behind) };
     }
     const p = this.profile;
     if (!p) return {};
@@ -1565,6 +1733,7 @@ export default class Wayfindr extends View {
     else if (layer === "settings") this.showView(this.lastView === "settings" ? "board" : this.lastView, cx);
     else if (layer === "move") this.moveOpen = null;
     else if (layer === "launch") this.launch = null;
+    else if (layer === "confirm" && this.askShown()) this.answerAsk(false, cx);
     else if (layer === "confirm") { if (this.reviewConfirm) this.reviewConfirm = null; else if (this.launch?.confirm) this.launch.confirm = false; else this.prConfirm = null; }
     else if (layer === "findings") this.findFocus = false;
     else if (layer === "task") { this.taskPanel = false; this.findFocus = false; }
@@ -1603,6 +1772,10 @@ export default class Wayfindr extends View {
       else this.findCursor = action === "first" ? 0 : action === "last" ? n - 1 : action === "next" ? Math.min(n - 1, at + 1) : action === "prev" ? Math.max(0, at - 1) : at;
       return;
     }
+    if (layer === "confirm" && this.askShown()) { // the move and Done confirms (#58)
+      if (action === "yes") this.answerAsk(true, cx);
+      return;
+    }
     if (layer === "confirm" && this.reviewConfirm) { // "Run the reviewers again?" (#57 D3)
       if (action === "yes") { const key = this.reviewConfirm.key; this.reviewConfirm = null; this.reviewBoard(key, cx, { confirmed: true }); }
       return;
@@ -1612,6 +1785,7 @@ export default class Wayfindr extends View {
       if (action === "findings") { this.findFocus = true; this.findCursor = 0; return; }
       if (action === "diff" || action === "tour" || action === "reviewers") { const cur = this.cursorTask(); if (cur) this.reviewAction(action, cur.key, cx); return; }
       if (action === "ticket") { const cur = this.cursorTask(); if (cur) this.openTaskTicket(cur, cx); return; }
+      if (action === "move") { this.offerMove(this.cursorTask()); return; } // the Task panel's m (#58 D3)
       const was = this.taskCursor, task = this.tasksAct(action, cx);
       if (task?.key !== was) { this.findFocus = false; this.findCursor = 0; }
       if (task && action === "open") { this.taskPanel = true; this.findFocus = false; } // the Task panel (#57 D1)
@@ -2326,6 +2500,8 @@ export default class Wayfindr extends View {
     const mine = load(this.mineKey(b), "0") === "1";
     const title = b.name ?? entry.data?.title ?? b.id;
     const site = p.accounts.find((a) => a.id === b.account)?.provider;
+    // The Board's phase to column map (#58 D1), checked against the columns it loaded with.
+    const mapErrors = entry.data ? unknownColumns(b.columns, (b.trackedStatuses?.length ? trackColumns(entry.data, b.trackedStatuses) : entry.data).columns, `${b.id}.columns`) : [];
 
     const bar = h_flex().h(40).px(16).gap(10).flex_none().items_center()
       .when(p.boards.length > 1, (el) => el.child(segmented("wf-boards", p.boards.map((x) => [x.id, x.name ?? this.boards[x.id]?.data?.title ?? x.id]), b.id, t, (id, cx) => this.selectBoard(id, cx))))
@@ -2335,6 +2511,7 @@ export default class Wayfindr extends View {
         .child(TextView.markdown(`wf-board-link-${b.id}`, link(`View in ${SITE[site] ?? "browser"}`, entry.data.url)))))
       .child(div().flex_1())
       .when(entry.status === "error" && Boolean(entry.data), (el) => el.child(div().min_w(0).text_size(12).text_color(t.blocked).truncate().child(`Couldn't refresh: ${entry.error}`)))
+      .when(mapErrors.length > 0, (el) => el.child(div().min_w(0).text_size(12).text_color(t.blocked).truncate().child(mapErrors.join(" · "))))
       .when(entry.status === "loading" || Boolean(entry.at), (el) => el.child(div().flex_none().text_size(12).text_color(t.dim)
         .child(entry.status === "loading" ? (entry.data ? "Refreshing…" : "Loading…") : `Updated ${formatAge(Date.now() - entry.at)}`)));
 
@@ -2961,7 +3138,7 @@ export default class Wayfindr extends View {
 
   // The Tasks view's columns (D9): one per phase, each in inbox order; only the Tasks that need you with the filter on.
   taskColumns() {
-    const list = orderForInbox((this.shownTasks ?? []).filter((x) => !this.needsFilter || needsYou(x)));
+    const list = orderForInbox((this.viewTasks ?? []).filter((x) => !this.needsFilter || needsYou(x)));
     return PHASES.map((phase) => ({ phase, tasks: list.filter((x) => x.phase === phase) }));
   }
 
@@ -3013,7 +3190,13 @@ export default class Wayfindr extends View {
     if (!task) return;
     if (action === "advance") {
       const next = advanceTask(task, Date.now());
-      if (next) { this.putTask(next); this.flash(`${PHASE_LABELS[task.phase]} passed: ${PHASE_LABELS[next.phase]}`, cx); }
+      if (!next) return;
+      this.putTask(next);
+      this.flash(`${PHASE_LABELS[task.phase]} passed: ${PHASE_LABELS[next.phase]}`, cx);
+      // Done asks about the worktrees, the space and the card, in turn (#58 D5); another phase asks about the card (D3).
+      if (next.phase === "done") return this.startDone(next, cx);
+      const ctx = this.taskBoard(next), col = ctx && moveAsk(next, ctx.ticket, ctx.mapping, ctx.columns);
+      if (col) this.askMove(next.key, next.phase, col);
       return;
     }
     if (!canKickback(task)) return;
@@ -3076,7 +3259,7 @@ export default class Wayfindr extends View {
 
   // The Tasks view (D9): one column per phase, a card per Task; the Needs you filter in the bar.
   tasksView(t) {
-    const all = this.shownTasks ?? [], needs = all.filter(needsYou).length, cols = this.taskColumns();
+    const all = this.viewTasks ?? [], needs = all.filter(needsYou).length, cols = this.taskColumns();
     const bar = h_flex().h(40).px(16).gap(10).flex_none().items_center()
       .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Tasks"))
       .child(button("wf-needs-filter", `Needs you ${needs}`, t, (cx) => { this.needsFilter = !this.needsFilter; cx.notify(); }, { on: this.needsFilter }))
@@ -3187,7 +3370,10 @@ export default class Wayfindr extends View {
       .child(row("Agent", a ? `${a.name} · ${a.status}` : "none in the space"))
       .child(row("Space", sp ? `${sp.name}${sp.machine ? ` · ${sp.machine}` : ""}` : null))
       .child(row("Branch", sp?.branch))
-      .when(Boolean(task.pr), (el) => el.child(row("PR", `#${task.pr.number} ${task.pr.state}`)))
+      .when(Boolean(task.pr), (el) => el.child(row("PR", `#${task.pr.number} ${task.pr.state}${task.pr.state === "merged" && task.phase === "pr" ? ": PR merged. Pass to Done when you're ready." : ""}`)))
+      // The card's column (#58 D2, D3): behind the Task, or with a move ask waiting.
+      .when(Boolean(task.column), (el) => el.child(row("Board", task.moveAsk ? `${task.column} · Move to ${task.moveAsk.name} pending${this.vim && panel ? " (m)" : ""}`
+        : task.behind ? `Board is behind: ${task.column}` : task.column)))
       .when(Boolean(task.help), (el) => el.child(row("Needs you", `${task.help.text} (${task.help.from === "agent" ? "the agent asks" : "Herdr"}, ${since(now - task.help.at)})`)))
       .when(Boolean(task.kickback), (el) => el.child(row("Kickback", `from ${PHASE_LABELS[task.kickback.from] ?? task.kickback.from}, ${since(now - task.kickback.at)}: ${task.kickback.text}`)))
       .when(!panel && Boolean(last), (el) => el.child(row("Last report", `${PHASE_LABELS[last.phase] ?? last.phase} · ${since(now - (last.at ?? now))} · ${last.text}`)))
@@ -3198,6 +3384,7 @@ export default class Wayfindr extends View {
         .child(button("wf-task-space", "Go to space", t, (cx) => this.goToSpace(task.space, cx)))
         .when(Boolean(next), (el) => el.child(button("wf-task-advance", `Pass to ${PHASE_LABELS[next] ?? next}`, t, (cx) => { this.gate("advance", task.key, cx); cx.notify(); })))
         .when(canKickback(task) && this.kicking?.key !== task.key, (el) => el.child(button("wf-task-kick", "Kick back…", t, (cx) => { this.gate("kickback", task.key, cx); cx.notify(); })))
+        .when(Boolean(task.moveAsk || task.behind), (el) => el.child(button("wf-task-move", `Move to ${(task.moveAsk ?? task.behind)?.name}…`, t, (cx) => { this.offerMove(task); cx.notify(); })))
         .when(panel && canDiff(task), (el) => el.child(button("wf-task-diff", "Diff", t, (cx) => { this.reviewAction("diff", task.key, cx); cx.notify(); })))
         .when(panel && canTour(task), (el) => el.child(button("wf-task-tour", "Tour", t, (cx) => { this.reviewAction("tour", task.key, cx); cx.notify(); })))
         .when(panel && canReviewBoard(task), (el) => el.child(button("wf-task-board", "Review board", t, (cx) => { this.reviewAction("reviewers", task.key, cx); cx.notify(); }))))
@@ -3207,7 +3394,7 @@ export default class Wayfindr extends View {
   // The review keys (#57 D3) on a Task: d the diff pane, t the Tour, v the review board.
   reviewAction(action, key, cx) {
     this.reviewNote = null;
-    const task = (this.shownTasks ?? this.tasksNow()).find((x) => x.key === key);
+    const task = (this.viewTasks ?? this.tasksNow().view).find((x) => x.key === key);
     if (!task) return;
     if (action === "diff") return this.openDiffPane(task, cx);
     if (action === "tour") return this.openTour(task, cx);
@@ -3844,7 +4031,9 @@ export default class Wayfindr extends View {
       .on_key_down((e, cx) => this.onKey(e, cx))
       // A press outside: the keyboard has gone, so no letters, legend or accent border (not in the pane copy).
       .when(!pane, (el) => el.on_mouse_down_out((_e, cx) => { if (!this.gone) { this.gone = true; this.help = false; this.typed = ""; cx.notify(); } }));
-    this.shownTasks = pane ? [] : this.tasksNow(); // the Tasks for this render (#55)
+    const tn = pane ? null : this.tasksNow(); // the Tasks for this render (#55)
+    this.shownTasks = tn?.shown ?? [];
+    this.viewTasks = tn?.view ?? []; // the Tasks view's, with Done ones for 24 h (#58 D5)
     const footer = this.kb ? this.keysFooter(t) : null;
     // The pane copy (#30): only the Pull Request, at full size. A config that won't load says so instead.
     if (pane) {
@@ -3856,6 +4045,7 @@ export default class Wayfindr extends View {
     }
     return root
       .child(this.header(t))
+      .when(this.askShown(), (el) => el.child(div().px(16).pt(8).flex_none().child(this.askLine(t))))
       .child(v_flex().id("wf-body").flex_1().min_h(0).child(this.body(t)))
       .when(Boolean(footer), (el) => el.child(footer));
   }
