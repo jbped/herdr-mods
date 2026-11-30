@@ -248,6 +248,7 @@ export function mapPrSummary(pr, org) {
     author: { id: c.id ?? "", name: c.displayName ?? c.uniqueName ?? "" },
     updatedAt: null, createdAt: pr.creationDate ?? null,
     head: /^[0-9a-f]{40}$/i.test(String(pr.lastMergeSourceCommit?.commitId ?? "")) ? pr.lastMergeSourceCommit.commitId : null,
+    branch: branchOf(pr.sourceRefName) || null,
     checks: null, // one call per PR is too many for the list (#26)
   };
 }
