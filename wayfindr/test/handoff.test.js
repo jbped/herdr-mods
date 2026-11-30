@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, existsSync } from "node:fs";
+import { mkdtempSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CARD_SH, parseCard, ORIGINS_SH, parseOrigins, LAUNCH_SH, parseScript, handoffText, parseHandoff, handoffOf, handoffFile, launchPrompt,
@@ -73,13 +73,26 @@ test("LAUNCH_SH reuses a worktree without a fetch, notes a failed fetch and stil
   assert.equal(sh("git branch --show-current", join(home, ".herdr/worktrees/8175-retries/web")).stdout.trim(), "8175-retries");
 });
 
+test("LAUNCH_SH fetches a clone once when two repos share it (#59 follow-up Q5)", async () => {
+  const { home, env, clone } = fixture();
+  const bin = join(home, "bin"), log = join(home, "fetches.log"), real = sh("command -v git").stdout.trim();
+  assert.equal(sh(`mkdir -p bin && printf '#!/bin/sh\\n[ "$3" = fetch ] && echo "$2" >> "${log}"\\nexec "${real}" "$@"\\n' > bin/git && chmod +x bin/git`, home).status, 0);
+  const io = { run: async (cmd, args) => { const p = spawnSync(cmd, args, { env: { ...env, PATH: `${bin}:${env.PATH}` }, encoding: "utf8" }); return { code: p.status, stdout: p.stdout, stderr: p.stderr }; } };
+  // Both repos need a worktree from the same clone. The second can't check out the branch the first holds, so the
+  // Launch stops there; the clone was still fetched once.
+  await assert.rejects(makeLaunchWorktrees("5-", "5-t", [{ path: clone, name: "api", worktrees: "herdr" }, { path: clone, name: "web", worktrees: "herdr" }], io));
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [clone]);
+});
+
 test("LAUNCH_SH: fetches run in the background then wait, only for worktrees it must make; values stay argv (#59 D3, ADR 0002)", async () => {
-  assert.match(LAUNCH_SH, /fetch --quiet origin \|\| : > "\$tmp\/\$i"; } &/);
+  assert.match(LAUNCH_SH, /fetch --quiet origin \|\| : > "\$tmp\/f\$j"; } &/);
   assert.match(LAUNCH_SH, /\n  wait; }/);
   assert.match(LAUNCH_SH, /command -v timeout[^\n]*cap="timeout 60"/);
   const lines = LAUNCH_SH.split("\n"), at = lines.findIndex((l) => /\bfetch\b/.test(l) && /git/.test(l));
   assert.equal(lines.filter((l) => /git[^\n]*\bfetch\b/.test(l)).length, 1, "one fetch");
-  assert.match(lines[at - 1], /\[ ! -e "\$dest\/\.git" \]; then$/, "the fetch sits in the make branch");
+  const make = lines.findIndex((l) => /\[ ! -e "\$dest\/\.git" \]; then$/.test(l)), end = lines.findIndex((l) => /^ {4}fi$/.test(l));
+  assert.ok(make >= 0 && make < at && at < end, "the fetch sits in the make branch");
+  assert.match(lines[at - 1], /if \[ -z "\$j" \]; then/, "only a clone not fetched yet is fetched");
   const { home, io, clone } = fixture();
   const evil = join(home, "a b'$(touch pwned)");
   assert.equal(sh(`git clone -q origin.git "${evil.replace(/[$"`\\]/g, "\\$&")}" 2>/dev/null`, home).status, 0);
@@ -130,14 +143,12 @@ test("handoffText on a relaunch with a kickback and findings, keyed, with a Boar
   assert.match(p, /## Your Task\nKey: wsl_s3\nPhases: plan, build ← you are here, test, review, pr\n- plan: /);
   assert.equal(p.match(/ --task wsl_s3/g).length, 4);
   assert.match(p, /## From the Board\nRun `npm test` before `phase test`\.\nStaging: https:\/\/staging\.example\.test\n\nBuild this Ticket in its worktrees\.\n$/);
-  // A rewrite keeps the Ticket block and the repos from disk when the detail isn't cached.
+  // A rewrite keeps only the Ticket block from disk when the detail isn't cached; the repos and the CLI come from the Task.
   const kept = parseHandoff(p);
-  assert.deepEqual(kept.heading, { id: "8175", title: "Client retries on 502" });
+  assert.deepEqual(Object.keys(kept), ["ticketBlock"]);
   assert.ok(kept.ticketBlock.startsWith("<ticket-data>\nTicket: 8175") && kept.ticketBlock.endsWith("</ticket-data>"));
-  assert.deepEqual(kept.reposLines, ["- api: /home/u/wt/8175-client-retries-on-502/api (branch 8175-client-retries-on-502)"]);
-  assert.equal(kept.cli, "/mnt/c/Users/u/.config/herdr-app/mods/wayfindr/wayfindr.mjs");
-  const again = handoffText({ heading: kept.heading, ticketBlock: kept.ticketBlock, reposLines: kept.reposLines, template: tpl, key: "wsl_s3", phase: "build",
-    phases: ["plan", "build", "test", "review", "pr"], resume, cli: kept.cli, board: handoffOf(tpl), now: NOW });
+  const again = handoffText({ heading: TICKET, ticketBlock: kept.ticketBlock, repos: REPOS, template: tpl, key: "wsl_s3", phase: "build",
+    phases: ["plan", "build", "test", "review", "pr"], resume, cli: "/mnt/c/Users/u/.config/herdr-app/mods/wayfindr/wayfindr.mjs", board: handoffOf(tpl), now: NOW });
   assert.equal(again, p);
   const gone = handoffText({ heading: { id: "8175", title: "x" }, template: tpl, phase: "test", phases: ["build", "test"], now: NOW });
   assert.match(gone, /\nTicket: open it in Wayfindr\.\n/); assert.doesNotMatch(gone, /ticket-data/);
@@ -167,6 +178,11 @@ test("a Task file keeps its handoff path; handoffShape changes with what the fil
   const t = { ...newTask({ space: "s1", title: "8175 x", phase: "test", phases: ["build", "test"], now: 1 }), handoff: "C:/h/data/wayfindr/handoffs/8175-x.md" };
   assert.equal(parseTask(serializeTask(t)).handoff, "C:/h/data/wayfindr/handoffs/8175-x.md");
   assert.equal(parseTask(serializeTask({ ...t, handoff: null })).handoff, null);
+  const launched = { ...t, repos: [{ name: "api", worktree: "/w/8175-x/api", branch: "8175-x" }, { name: 1 }], cli: "/mnt/c/h/wayfindr.mjs" };
+  const back = parseTask(serializeTask(launched));
+  assert.deepEqual([back.repos, back.cli], [[{ name: "api", worktree: "/w/8175-x/api", branch: "8175-x" }], "/mnt/c/h/wayfindr.mjs"]);
+  assert.deepEqual([parseTask(serializeTask(t)).repos, parseTask(serializeTask(t)).cli], [[], null]);
+  assert.notEqual(handoffShape(t), handoffShape(launched));
   assert.equal(handoffShape(t), handoffShape({ ...t, last: { status: "working", at: 9 }, folders: ["/x"] }));
   assert.notEqual(handoffShape(t), handoffShape(kickbackTask(t, "redo", 5)));
   assert.notEqual(handoffShape(t), handoffShape({ ...t, findings: [{ reviewer: "q", file: "a", line: 1, severity: "low", text: "x", at: 2 }] }));

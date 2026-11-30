@@ -1019,21 +1019,22 @@ export default class Wayfindr extends View {
     return { phase, branch, pr, kickback: task.kickback, help: task.help, reports: task.reports ?? [], findings: task.findings ?? [] };
   }
 
-  // Rewrites a Task's handoff file outside Launch (#59 D8): the Ticket block, the repos and the CLI path come from the
-  // file on disk unless the Ticket's detail is cached; everything else is regenerated. A file that is gone is written
-  // again without the Ticket block.
+  // Rewrites a Task's handoff file outside Launch (#59 D8): the repos and the CLI path from the Task; only the Ticket
+  // block comes from the file on disk, and only when the Ticket's detail isn't cached. A file that is gone is written
+  // again with "Ticket: open it in Wayfindr." in place of the block.
   async rewriteHandoff(task) {
     const path = task.handoff;
     let cur = null;
     try { cur = await readTextFile(path); } catch { cur = null; }
-    const kept = parseHandoff(cur), ticket = this.cachedTicket(task.ticket), tpl = this.taskTemplate(task);
-    const branch = /\(branch ([^)]+)\)/.exec((kept.reposLines ?? []).join("\n"))?.[1] ?? null;
+    const ticket = this.cachedTicket(task.ticket), tpl = this.taskTemplate(task), repos = task.repos ?? [];
+    const ticketBlock = ticket ? null : parseHandoff(cur).ticketBlock;
+    const id = task.ticket?.id ?? "", named = ticketBlock && /^Ticket: (\S+) (.*)$/m.exec(ticketBlock);
     const text = handoffText({
-      heading: ticket ? { id: ticket.id, title: ticket.title } : kept.heading ?? { id: task.ticket?.id ?? "", title: task.title },
-      ticket, ticketBlock: ticket ? null : kept.ticketBlock, template: tpl,
-      reposLines: kept.reposLines ?? ["Not recorded: the handoff file was gone. Work in the folders this space opened in."],
-      key: task.key, phase: task.phase, phases: phasesOf(task), resume: this.handoffResume(task, task.phase, branch),
-      cli: kept.cli ?? `${appHome()}/mods/wayfindr/wayfindr.mjs`, board: handoffOf(tpl), now: Date.now(),
+      heading: ticket ? { id: ticket.id, title: ticket.title } : named ? { id: named[1], title: named[2] }
+        : { id, title: id && task.title.startsWith(`${id} `) ? task.title.slice(id.length + 1) : task.title },
+      ticket, ticketBlock, template: tpl, repos: repos.map((r) => ({ id: r.name, worktree: r.worktree, branch: r.branch })),
+      key: task.key, phase: task.phase, phases: phasesOf(task), resume: this.handoffResume(task, task.phase, repos[0]?.branch ?? null),
+      cli: task.cli ?? `${appHome()}/mods/wayfindr/wayfindr.mjs`, board: handoffOf(tpl), now: Date.now(),
     });
     if (text === cur) return;
     await this.writeHandoff(path, text, cur);
@@ -1097,8 +1098,9 @@ export default class Wayfindr extends View {
   // name), a Task linked to the Ticket with the template's phases (#56 D9) and the Launch worktrees as folders (D4).
   // A relaunch (prior: the Ticket's earlier Task) carries its phase, reports, findings and kickback over (D12).
   // A Task the space has already (derived meanwhile) keeps what it has and gains the rest.
-  // handoff: the handoff file's host path (#59 D8); notes: the Launch script's notes, recorded as reports from herdr.
-  recordLaunchTask(name, ticket, cx, { spaceId = null, phases = DEFAULT_LAUNCH.phases, folders = [], prior = null, handoff = null, notes = [] } = {}) {
+  // handoff: the handoff file's host path (#59 D8); repos [{ name, worktree, branch }] and cli: what the file's rewrites use;
+  // notes: the Launch script's notes, recorded as reports from herdr.
+  recordLaunchTask(name, ticket, cx, { spaceId = null, phases = DEFAULT_LAUNCH.phases, folders = [], prior = null, handoff = null, repos = [], cli = null, notes = [] } = {}) {
     cx.spawn(async (cx) => {
       for (const end = Date.now() + 15_000; Date.now() < end; await cx.sleep(250)) {
         const sp = spaces().find((x) => (spaceId ? x.id === spaceId : x.name === name));
@@ -1111,7 +1113,7 @@ export default class Wayfindr extends View {
           if (prior) Object.assign(t, { phase: phases.includes(prior.phase) ? prior.phase : phases[0], reports: prior.reports ?? [], findings: prior.findings ?? [], kickback: prior.kickback ?? null });
           else if (t.phase === "new" || !phases.includes(t.phase)) t.phase = phases[0];
         }
-        if (handoff) t.handoff = handoff;
+        if (handoff) Object.assign(t, { handoff, repos: repos.map((r) => ({ ...r })), cli });
         const at = Date.now();
         if (notes.length) t.reports = [...(t.reports ?? []), ...notes.map((text) => ({ phase: t.phase, text, at, from: "herdr" }))].slice(-50);
         await this.putTask(t);
@@ -2897,7 +2899,8 @@ export default class Wayfindr extends View {
         await this.writeHandoff(handoff, text, cur);
         const spaceId = await this.newSpace({ name, ...target, task: launchPrompt(tk, tpl, made.handoff ?? handoff) });
         const folders = [...info.map((r) => r.worktree), made.path].filter(Boolean);
-        this.recordLaunchTask(name, ref, cx, { spaceId, phases, folders, prior: resume ? prior : null, handoff, notes: made.notes });
+        this.recordLaunchTask(name, ref, cx, { spaceId, phases, folders, prior: resume ? prior : null, handoff, notes: made.notes,
+          repos: info.map((r) => ({ name: r.id, worktree: r.worktree, branch: r.branch })), cli: made.cli ?? cli });
         if (this.launch === L) this.launch = null;
         this.close_(cx); // the space is what you came for
       } catch (e) {

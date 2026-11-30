@@ -195,13 +195,13 @@ const NO_TICKET = "Ticket: open it in Wayfindr.";
  * - heading: { id, title } for the first line.
  * - ticket: the Ticket's detail (ticketDataLines), or null; then ticketBlock: the "<ticket-data>…</ticket-data>" text kept
  *   from the file on disk, or null for "Ticket: open it in Wayfindr."
- * - template: { prompt }. repos: [{ id, worktree, branch }], or reposLines: the "## Repos" section's body kept from disk.
+ * - template: { prompt }. repos: [{ id, worktree, branch }].
  * - key: the Task's key, or null before it is known. phase, phases: the Task's.
  * - resume: { phase, branch, pr: { number, state } | null, kickback, help, reports, findings } when the Task has history
  *   (hasHistory), else null. cli: wayfindr.mjs's path as the space's machine spells it, or null. board: the Board's
  *   launch.handoff text, or null. now: ms, for the ages.
  */
-export function handoffText({ heading, ticket = null, ticketBlock = null, template = {}, repos = [], reposLines = null, key = null,
+export function handoffText({ heading, ticket = null, ticketBlock = null, template = {}, repos = [], key = null,
   phase, phases = DEFAULT_TEMPLATE_PHASES, resume = null, cli = null, board = null, now = Date.now() }) {
   const instruction = template.prompt ?? DEFAULT_LAUNCH.prompt;
   const out = [`# ${oneLine(heading?.id)} ${oneLine(heading?.title)}`.trimEnd(), "", instruction];
@@ -211,8 +211,7 @@ export function handoffText({ heading, ticket = null, ticketBlock = null, templa
   else if (ticketBlock) out.push(DATA_NOTE, "", ticketBlock);
   else out.push(NO_TICKET);
   out.push("", "## Repos");
-  if (reposLines != null) out.push(...reposLines);
-  else if (!repos.length) out.push("None selected. Work in this folder.");
+  if (!repos.length) out.push("None selected. Work in this folder.");
   else for (const r of repos) out.push(`- ${r.id}: ${r.worktree} (branch ${r.branch})`);
   out.push("", "## Rules",
     "- Work only in the worktrees above.",
@@ -233,20 +232,12 @@ export function handoffText({ heading, ticket = null, ticketBlock = null, templa
   return out.join("\n") + "\n";
 }
 
-// A handoff file's parts that a rewrite outside Launch keeps (#59 D8): { heading, ticketBlock, reposLines, cli }, each
-// null when the text lacks it. ticketBlock runs from "<ticket-data>" to "</ticket-data>", inclusive.
+// What a rewrite outside Launch may keep from the handoff file on disk (#59 D8): { ticketBlock }, the text from
+// "<ticket-data>" to "</ticket-data>" inclusive, or null when the text lacks it.
 export function parseHandoff(text) {
   const s = String(text ?? "");
-  const head = /^# (\S+)(?: (.*))?$/m.exec(s.split("\n")[0] ?? "");
   const from = s.indexOf("<ticket-data>"), to = s.indexOf("</ticket-data>");
-  const repos = /\n## Repos\n([^]*?)\n\n## /.exec(s);
-  const cli = /^- node "([^"]+)" show/m.exec(s);
-  return {
-    heading: head ? { id: head[1], title: head[2] ?? "" } : null,
-    ticketBlock: from >= 0 && to > from ? s.slice(from, to + "</ticket-data>".length) : null,
-    reposLines: repos ? repos[1].split("\n") : null,
-    cli: cli ? cli[1] : null,
-  };
+  return { ticketBlock: from >= 0 && to > from ? s.slice(from, to + "</ticket-data>".length) : null };
 }
 
 const ago = (ms) => (since(ms) === "now" ? "moments ago" : `${since(ms)} ago`);
@@ -388,8 +379,8 @@ loc "$1"`;
 // Makes a Ticket's worktrees (D18, #59 D3). argv: Ticket prefix, wanted folder name, then triples of clone path,
 // repo name and Worktree Placement, then (optional) the host paths of the CLI and of the handoff file. The folder name
 // is an earlier Launch's (by prefix), else the wanted one, and the branch is that name. Each worktree goes at its place.
-// One that exists is reused without a fetch. The clones that need one are fetched at once (each `git fetch` in the
-// background, then `wait`; 60 s each when `timeout` exists); a failed fetch prints "note fetch failed in <name>" and the
+// One that exists is reused without a fetch. The clones that need one are fetched at once, each clone once however
+// many repos share it (each `git fetch` in the background, then `wait`; 60 s each when `timeout` exists); a failed fetch prints "note fetch failed in <name>" and the
 // worktree is made from the local origin/HEAD, else origin/main, else main. Prints "made <name>" or "reused <name>" and
 // "worktree <name>\t<path>" per repo, then "space <folder>" for space.new, "path <folder>", "branch <name>", and
 // "cli <path>" and "handoff <path>" as this machine spells them (the host path when it can't convert one). The folder is
@@ -400,11 +391,15 @@ w="$2"; x="$1"; shift 2; pick "$x" "$@" || f="$w"; b="$f"; first=""; par=""; sam
 if command -v timeout >/dev/null 2>&1; then cap="timeout 60"; else cap=""; fi
 tmp=$(mktemp -d 2>/dev/null) || tmp="\${TMPDIR:-/tmp}/wayfindr-launch-$$"; mkdir -p "$tmp" || exit 1
 trap 'rm -rf "$tmp"' EXIT
-fetchall() { i=0
+fetchall() { i=0; n=0
   while [ $# -ge 3 ]; do
     i=$((i + 1))
     if repo=$(loc "$1" 2>/dev/null) && [ -n "$repo" ] && place "$repo" "$2" "$3" "$f" 2>/dev/null && [ ! -e "$dest/.git" ]; then
-      { $cap git -C "$repo" fetch --quiet origin || : > "$tmp/$i"; } &
+      j=""; k=0; while [ "$k" -lt "$n" ]; do k=$((k + 1)); if [ "$(cat "$tmp/c$k")" = "$repo" ]; then j=$k; break; fi; done
+      if [ -z "$j" ]; then n=$((n + 1)); j=$n; printf '%s' "$repo" > "$tmp/c$j"
+        { $cap git -C "$repo" fetch --quiet origin || : > "$tmp/f$j"; } &
+      fi
+      printf '%s' "$j" > "$tmp/o$i"
     fi
     shift 3
   done
@@ -419,9 +414,9 @@ while [ $# -ge 3 ]; do
   if [ -e "$dest/.git" ]; then echo "reused $name"
   else
     mkdir -p "$up" || exit 1
-    if [ -e "$tmp/$i" ]; then echo "note fetch failed in $name"; fi
+    j=$(cat "$tmp/o$i" 2>/dev/null); bad=0; if [ -n "$j" ] && [ -e "$tmp/f$j" ]; then bad=1; echo "note fetch failed in $name"; fi
     def=$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || {
-      [ -e "$tmp/$i" ] || git -C "$repo" remote set-head origin -a >/dev/null 2>&1
+      [ "$bad" = 1 ] || git -C "$repo" remote set-head origin -a >/dev/null 2>&1
       def=$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || {
         if git -C "$repo" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then def=origin/main; else def=main; fi; }; }
     if git -C "$repo" show-ref --verify --quiet "refs/heads/$b"; then git -C "$repo" worktree add --quiet "$dest" "$b" || exit 1
