@@ -174,7 +174,7 @@ const ALL = {
   pr: [["up/down", "file"], ["home/end", "Overview / last file"], ["esc", "close"], ["j/k", "file"], ["g/G", "Overview / last file"], ["v", "viewed"], ["c", "checks"], ["p", "post review"],
     ["s", "review"], ["f", "fullscreen"], ["o", "browser"], ["y", "copy URL"], ["r", "refetch"], ["q", "close"]],
   review: [["up/down", "file"], ["esc", "back"], ["p", "post"], ["enter", "post"], ["j/k", "file"], ["r", "refetch"], ["q", "back"]],
-  confirm: [["esc", "no"], ["y", "yes, post"], ["n", "no"], ["q", "no"]],
+  confirm: [["esc", "no"], ["y", "yes"], ["n", "no"], ["q", "no"]],
   help: [["esc", "hide this list"], ["?", "hide this list"], ["q", "hide this list"]],
   settings: [["esc", "back"], ["q", "back"]],
 };
