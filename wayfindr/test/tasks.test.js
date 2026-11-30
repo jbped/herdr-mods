@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PHASES, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, prForTask, needsYou, orderForInbox, agentsIn, since, overlayLine } from "../mods/wayfindr/tasks.js";
+import { PHASES, DEFAULT_PHASES, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, prForTask, needsYou, orderForInbox, agentsIn, since, overlayLine,
+  pathKey, contains, addFolders, spaceFolders, resolveTask, spaceForCwd, applyRequest, requestError, nextPhase, canKickback, advanceTask, kickbackTask, phasesOf } from "../mods/wayfindr/tasks.js";
 
 const agent = (space, status, name = "Claude Code") => ({ space, status, app: "claude-code", program: { name } });
 const tickets = [{ profile: "work", board: "team", id: "8175", title: "Client retries on 502" }];
@@ -101,9 +102,12 @@ test("the PR is found by the Ticket's Launch branch, else the space's branch", (
   assert.equal(r.shown[0].pr.number, "412");
 });
 
-test("needsYou: blocked or done agents, or a Task at a gate", () => {
+test("needsYou: help set, a done agent, or a Task at a gate", () => {
   const t = (phase, status) => ({ ...newTask({ space: "s", title: "", phase, status, now: 1 }) });
-  assert.equal(needsYou(t("build", "blocked")), true);
+  assert.equal(needsYou({ ...t("build", "blocked"), help: { text: "waiting on a prompt", at: 1, from: "herdr" } }), true);
+  assert.equal(needsYou({ ...t("build", "working"), help: { text: "Which DB?", at: 1, from: "agent" } }), true);
+  assert.equal(needsYou(t("plan", "working")), false);
+  assert.equal(needsYou({ ...t("plan", "working"), phases: ["plan", "build"] }), true);
   assert.equal(needsYou(t("new", "done")), true);
   assert.equal(needsYou(t("review", "working")), true);
   assert.equal(needsYou(t("test", null)), true);
@@ -134,4 +138,160 @@ test("overlayLine says what the agent is doing, with the PR when there is one", 
   assert.deepEqual(overlayLine({ ...base, agent: { name: "Claude Code", status: "working" } }, 12 * 60_000), { tone: "working", text: "build · Claude Code · 12m" });
   assert.deepEqual(overlayLine({ ...base, agent: { name: "Claude Code", status: "idle" } }, 0), { tone: "idle", text: "idle · space open" });
   assert.deepEqual(overlayLine({ ...base, agent: null, pr: { number: "412", state: "open" } }, 0), { tone: "idle", text: "idle · space open · PR #412 open" });
+});
+
+// #56: folders, requests, the observed help flag, gates and kickback.
+
+const req = (command, args, extra = {}) => ({ version: 1, at: 500, cwd: "/w/x", task: null, command, args, ...extra });
+
+test("a new Task has the default phases, empty folders, no help and no kickback; parseTask keeps them", () => {
+  const t = newTask({ space: "s1", title: "x", folders: ["/a", "/A/", "/b"], now: 1 });
+  assert.deepEqual(t.phases, DEFAULT_PHASES);
+  assert.deepEqual(t.folders, ["/a", "/b"]);
+  assert.equal(t.help, null); assert.equal(t.kickback, null);
+  const back = parseTask(serializeTask({ ...t, help: { text: "q", at: 2, from: "agent" }, kickback: { from: "review", text: "k", at: 3 } }));
+  assert.deepEqual(back.help, { text: "q", at: 2, from: "agent" });
+  assert.deepEqual(back.kickback, { from: "review", text: "k", at: 3 });
+  const old = parseTask(JSON.stringify({ version: 1, key: "k", space: "s" }));
+  assert.deepEqual(old.phases, DEFAULT_PHASES); assert.deepEqual(old.folders, []); assert.equal(old.help, null);
+  assert.deepEqual(parseTask(JSON.stringify({ version: 1, key: "k", space: "s", phases: ["review", "plan", "build"] })).phases, ["plan", "build", "review"]);
+  assert.deepEqual(parseTask(JSON.stringify({ version: 1, key: "k", space: "s", phases: ["new"] })).phases, DEFAULT_PHASES);
+});
+
+test("paths compare case-insensitively with \\ as /, and a folder holds its children only", () => {
+  assert.equal(pathKey("C:\\Dev\\X\\"), "c:/dev/x");
+  assert.equal(contains("C:\\dev\\x", "c:/dev/x/sub"), true);
+  assert.equal(contains("/w/x", "/w/x"), true);
+  assert.equal(contains("/w/x", "/w/xy"), false);
+  assert.equal(contains("", "/w"), false);
+});
+
+test("addFolders de-duplicates and keeps the newest 20", () => {
+  const many = Array.from({ length: 25 }, (_, i) => `/f${i}`);
+  const list = addFolders([], many);
+  assert.equal(list.length, 20); assert.equal(list[0], "/f5");
+  const same = ["/a"];
+  assert.equal(addFolders(same, ["/A"]), same);
+});
+
+test("deriveTasks keeps every pane folder of the space in folders", () => {
+  const sp = [{ id: "s1", name: "x", tabs: [{ id: "t1" }, { id: "t2" }] }];
+  const panes = [{ tab: "t1", cwd: "/w/a" }, { tab: "t2", cwd: "/w/b" }, { tab: "t9", cwd: "/elsewhere" }, { tab: "t1", cwd: null }];
+  const r = deriveTasks({ tasks: [], spaces: sp, agents: [agent("s1", "working")], panes, prs: [], tickets, now: 1 });
+  assert.deepEqual(r.writes[0].folders, ["/w/a", "/w/b"]);
+  const again = deriveTasks({ tasks: r.tasks, spaces: sp, agents: [agent("s1", "working")], panes, prs: [], tickets, now: 2 });
+  assert.equal(again.writes.length, 0);
+  const more = deriveTasks({ tasks: r.tasks, spaces: sp, agents: [agent("s1", "working")], panes: [...panes, { tab: "t2", cwd: "/w/c" }], prs: [], tickets, now: 3 });
+  assert.deepEqual(more.writes[0].folders, ["/w/a", "/w/b", "/w/c"]);
+});
+
+test("resolveTask: by key, else the longest folder match among unarchived Tasks", () => {
+  const a = { ...newTask({ space: "a", title: "a", folders: ["/w"], now: 1 }) };
+  const b = { ...newTask({ space: "b", title: "b", folders: ["/w/x"], now: 1 }) };
+  const gone = { ...newTask({ space: "c", title: "c", folders: ["/w/x/y"], now: 1 }), archived: "2026-01-01T00:00:00Z" };
+  assert.equal(resolveTask([a, b, gone], { cwd: "/w/x/y/z", task: null }).key, "b");
+  assert.equal(resolveTask([a, b, gone], { cwd: "/w/q", task: null }).key, "a");
+  assert.equal(resolveTask([a, b, gone], { cwd: "/other", task: null }), null);
+  assert.equal(resolveTask([a, b, gone], { cwd: "/other", task: "c" }).key, "c");
+  assert.equal(resolveTask([a, b], { cwd: "/w", task: "nope" }), null);
+});
+
+test("spaceForCwd finds the space with a pane at or above the folder, longest wins", () => {
+  const sp = [{ id: "s1", tabs: [{ id: "t1" }] }, { id: "s2", tabs: [{ id: "t2" }] }];
+  const panes = [{ tab: "t1", cwd: "/w" }, { tab: "t2", cwd: "/w/x" }];
+  assert.equal(spaceForCwd(sp, panes, "/w/x/y").id, "s2");
+  assert.equal(spaceForCwd(sp, panes, "/w/z").id, "s1");
+  assert.equal(spaceForCwd(sp, panes, "/v"), null);
+});
+
+test("task new titles a New or untitled Task and links a loaded Ticket, moving it to its first phase", () => {
+  const t = newTask({ space: "s1", title: "scratch", now: 1 });
+  assert.equal(applyRequest(t, req("task new", { title: "Fix retries" }), 9).title, "Fix retries");
+  const linked = applyRequest(t, req("task new", { title: "Fix", ticket: "8175" }), 9, { tickets });
+  assert.deepEqual(linked.ticket, { profile: "work", board: "team", id: "8175" });
+  assert.equal(linked.phase, "build");
+  const plan = applyRequest({ ...t, phases: ["plan", "build"] }, req("task new", { title: "Fix", ticket: "8175" }), 9, { tickets });
+  assert.equal(plan.phase, "plan");
+  assert.equal(applyRequest(t, req("task new", { title: "Fix", ticket: "1" }), 9, { tickets }).phase, "new");
+  assert.equal(applyRequest({ ...t, phase: "build" }, req("task new", { title: "Other" }), 9), null);
+});
+
+test("phase sets the phase in the list or done, records the note and clears help", () => {
+  const t = { ...newTask({ space: "s1", title: "x", phase: "build", now: 1 }), help: { text: "q", at: 1, from: "agent" }, kickback: { from: "review", text: "k", at: 1 } };
+  const n = applyRequest(t, req("phase", { phase: "test", note: "tests pass" }), 9);
+  assert.equal(n.phase, "test"); assert.equal(n.help, null); assert.equal(n.kickback, null);
+  assert.deepEqual(n.reports.at(-1), { phase: "test", text: "tests pass", at: 500, from: "agent" });
+  assert.equal(applyRequest(t, req("phase", { phase: "done", note: "" }), 9).phase, "done");
+  assert.equal(applyRequest(t, req("phase", { phase: "plan", note: "" }), 9), null);
+  assert.match(requestError(t, req("phase", { phase: "plan" })), /plan isn't in the Task's phases/);
+  assert.equal(requestError(t, req("phase", { phase: "test" })), null);
+});
+
+test("ask sets the agent's help and records it; report records and clears help", () => {
+  const t = newTask({ space: "s1", title: "x", phase: "build", now: 1 });
+  const asked = applyRequest(t, req("ask", { text: "Which DB?" }), 9);
+  assert.deepEqual(asked.help, { text: "Which DB?", at: 500, from: "agent" });
+  assert.equal(asked.reports.at(-1).text, "Which DB?");
+  const said = applyRequest(asked, req("report", { text: "Using Postgres" }), 9);
+  assert.equal(said.help, null); assert.equal(said.reports.length, 2);
+  assert.equal(applyRequest(t, req("report", { text: "" }), 9), null);
+  assert.equal(applyRequest(t, req("nope", {}), 9), null);
+});
+
+test("finding appends with its reviewer; reports keep 50 and findings 200", () => {
+  const t = newTask({ space: "s1", title: "x", phase: "review", now: 1 });
+  const f = applyRequest(t, req("finding", { file: "a.js", line: 3, severity: "high", text: "SQL injection" }, { reviewer: "security" }), 9);
+  assert.deepEqual(f.findings[0], { reviewer: "security", file: "a.js", line: 3, severity: "high", text: "SQL injection", at: 500 });
+  assert.equal(applyRequest(t, req("finding", { file: "a", line: 1, severity: "low", text: "x" }), 9).findings[0].reviewer, "agent");
+  let u = t;
+  for (let i = 0; i < 60; i++) u = applyRequest(u, req("report", { text: `r${i}` }), 9);
+  assert.equal(u.reports.length, 50); assert.equal(u.reports[0].text, "r10");
+  for (let i = 0; i < 205; i++) u = applyRequest(u, req("finding", { file: "a", line: 1, severity: "low", text: `f${i}` }), 9);
+  assert.equal(u.findings.length, 200);
+});
+
+test("a blocked agent sets the herdr help; working clears it; the agent's newer help stays", () => {
+  const sp = [{ id: "s1", name: "x", tabs: [] }];
+  const t = newTask({ space: "s1", title: "x", phase: "build", status: "working", now: 1 });
+  const blocked = deriveTasks({ tasks: [t], spaces: sp, agents: [agent("s1", "blocked")], prs: [], tickets, now: 10 });
+  assert.deepEqual(blocked.writes[0].help, { text: "waiting on a prompt", at: 10, from: "herdr" });
+  assert.equal(needsYou(blocked.tasks[0]), true);
+  const back = deriveTasks({ tasks: blocked.tasks, spaces: sp, agents: [agent("s1", "working")], prs: [], tickets, now: 20 });
+  assert.equal(back.writes[0].help, null);
+  const asked = { ...blocked.tasks[0], help: { text: "Which DB?", at: 15, from: "agent" } };
+  const still = deriveTasks({ tasks: [asked], spaces: sp, agents: [agent("s1", "blocked")], prs: [], tickets, now: 16 });
+  assert.equal(still.writes.length, 0);
+  const work = deriveTasks({ tasks: [asked], spaces: sp, agents: [agent("s1", "working")], prs: [], tickets, now: 30 });
+  assert.deepEqual(work.tasks[0].help, asked.help);
+  const old = { ...t, help: { text: "old q", at: 0, from: "agent" } };
+  assert.equal(deriveTasks({ tasks: [old], spaces: sp, agents: [agent("s1", "blocked")], prs: [], tickets, now: 40 }).writes[0].help.from, "herdr");
+});
+
+test("overlayLine shows the help text on the blocked tone", () => {
+  const base = { ...newTask({ space: "s", title: "x", phase: "build", status: "working", now: 0 }), pr: null, agent: { name: "Claude Code", status: "idle" } };
+  assert.deepEqual(overlayLine({ ...base, help: { text: "Which DB?", at: 0, from: "agent" } }, 0), { tone: "blocked", text: "Which DB?" });
+});
+
+test("nextPhase follows the Task's phases; a does nothing on New, Build and Done", () => {
+  const t = (phase, phases) => ({ ...newTask({ space: "s", title: "", phase, now: 1 }), ...(phases ? { phases } : {}) });
+  assert.equal(nextPhase(t("plan", ["plan", "build", "test"])), "build");
+  assert.equal(nextPhase(t("test")), "review");
+  assert.equal(nextPhase(t("review")), "pr");
+  assert.equal(nextPhase(t("pr")), "done");
+  assert.equal(nextPhase(t("review", ["build", "test", "review"])), "done");
+  assert.equal(nextPhase(t("build")), null); assert.equal(nextPhase(t("new")), null); assert.equal(nextPhase(t("done")), null);
+  assert.deepEqual(phasesOf({}), DEFAULT_PHASES);
+});
+
+test("advanceTask and kickbackTask record the person's step", () => {
+  const t = { ...newTask({ space: "s", title: "", phase: "review", now: 1 }), kickback: { from: "test", text: "old", at: 1 } };
+  const a = advanceTask(t, 50);
+  assert.equal(a.phase, "pr"); assert.equal(a.kickback, null);
+  assert.deepEqual(a.reports.at(-1), { phase: "pr", text: "Review passed", at: 50, from: "person" });
+  assert.equal(advanceTask({ ...t, phase: "build" }, 50), null);
+  const k = kickbackTask(t, "  Handle 503 too ", 60);
+  assert.equal(k.phase, "build");
+  assert.deepEqual(k.kickback, { from: "review", text: "Handle 503 too", at: 60 });
+  assert.deepEqual(k.reports.at(-1), { phase: "build", text: "Handle 503 too", at: 60, from: "person" });
+  assert.equal(canKickback({ phase: "build" }), false); assert.equal(kickbackTask({ ...t, phase: "new" }, "x", 1), null);
 });

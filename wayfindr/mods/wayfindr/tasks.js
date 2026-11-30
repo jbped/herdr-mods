@@ -1,15 +1,29 @@
 // Tasks (#55): one unit of agent work, bound to one Herdr space, optionally linked to a Ticket. Pure: no
 // Herdr imports, so it runs under node for tests. Wayfindr derives Tasks from spaces() and agents() on its
 // 2 s timer and keeps one file per Task under data/wayfindr/tasks/<key>.json in Herdr's home:
-// { version: 1, key, space, title, ticket: { profile, board, id } | null, phase, last: { status, at }, archived, reports, findings }
+// { version: 1, key, space, title, ticket: { profile, board, id } | null, phase, phases, last: { status, at }, archived,
+//   folders, help, kickback, reports, findings }
 // `last` is the most urgent agent status Wayfindr last saw in the space (null: no agent) and when it changed.
-// The agents and the PR are derived, never stored.
+// `phases`: the Task's phase list (its template's, #56), without new and done. `folders`: every pane folder seen in
+// the space and the Launch worktrees, which the CLI (wayfindr.mjs) matches its working folder against.
+// `help`: { text, at, from: "agent" | "herdr" } or null. `kickback`: { from, text, at } or null.
+// Reports are { phase, text, at, from: "agent" | "person" }. Times are ms.
+// The agents and the PR are derived, never stored. Only Wayfindr writes Task files: the CLI queues requests in
+// data/wayfindr/tasks/inbox/ and Wayfindr applies them (applyRequest).
 import { ticketFolder } from "./launch.js";
 
 export const PHASES = ["new", "plan", "build", "test", "review", "pr", "done"];
 export const PHASE_LABELS = { new: "New", plan: "Plan", build: "Build", test: "Test", review: "Review", pr: "PR", done: "Done" };
 
 export const TASKS_DIR = "data/wayfindr/tasks";
+export const INBOX_DIR = `${TASKS_DIR}/inbox`;
+/** The phase list a Task gets when its template names none (#56). */
+export const DEFAULT_PHASES = ["build", "test", "review", "pr"];
+/** The phases a template may list, in order. */
+export const LISTABLE = PHASES.filter((p) => p !== "new" && p !== "done");
+const MAX_FOLDERS = 20, MAX_REPORTS = 50, MAX_FINDINGS = 200;
+/** How long a request no Task takes stays in the inbox (D1). */
+export const REQUEST_TTL_MS = 10 * 60_000;
 /** A space id as a file name: every character outside [A-Za-z0-9._-] becomes "_". */
 export const taskKey = (spaceId) => String(spaceId ?? "").replace(/[^A-Za-z0-9._-]/g, "_");
 export const taskFile = (home, key) => `${home}/${TASKS_DIR}/${key}.json`;
@@ -20,6 +34,9 @@ const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v) => typeof v === "string" && v.length > 0;
 
 const validTicket = (t) => isObj(t) && str(t.profile) && str(t.board) && str(t.id) ? { profile: t.profile, board: t.board, id: t.id } : null;
+const validPhases = (v) => Array.isArray(v) && v.length && v.every((p) => LISTABLE.includes(p)) ? LISTABLE.filter((p) => v.includes(p)) : [...DEFAULT_PHASES];
+const validHelp = (h) => isObj(h) && str(h.text) && typeof h.at === "number" && (h.from === "agent" || h.from === "herdr") ? { text: h.text, at: h.at, from: h.from } : null;
+const validKickback = (k) => isObj(k) && typeof k.text === "string" && typeof k.at === "number" && str(k.from) ? { from: k.from, text: k.text, at: k.at } : null;
 const validLast = (l) => isObj(l) && (l.status === null || l.status in RANK) && typeof l.at === "number" ? { status: l.status, at: l.at } : null;
 
 /** A Task file's text as a Task, or null when it isn't one (unreadable, another version, no key or space). */
@@ -29,22 +46,70 @@ export function parseTask(text) {
   if (!isObj(raw) || raw.version !== 1 || !str(raw.key) || !str(raw.space)) return null;
   return {
     version: 1, key: raw.key, space: raw.space, title: typeof raw.title === "string" ? raw.title : "",
-    ticket: validTicket(raw.ticket), phase: PHASES.includes(raw.phase) ? raw.phase : "new",
+    ticket: validTicket(raw.ticket), phase: PHASES.includes(raw.phase) ? raw.phase : "new", phases: validPhases(raw.phases),
     last: validLast(raw.last) ?? { status: null, at: 0 },
     archived: typeof raw.archived === "string" ? raw.archived : null,
+    folders: Array.isArray(raw.folders) ? raw.folders.filter(str).slice(-MAX_FOLDERS) : [],
+    help: validHelp(raw.help), kickback: validKickback(raw.kickback),
     reports: Array.isArray(raw.reports) ? raw.reports : [], findings: Array.isArray(raw.findings) ? raw.findings : [],
   };
 }
 
 /** The stored fields only: what deriveTasks adds for showing (agent, pr) stays out. */
 export function serializeTask(t) {
-  const { version, key, space, title, ticket, phase, last, archived, reports, findings } = { version: 1, ...t };
-  return JSON.stringify({ version, key, space, title, ticket: ticket ?? null, phase, last, archived: archived ?? null, reports: reports ?? [], findings: findings ?? [] }, null, 2) + "\n";
+  const { version, key, space, title, ticket, phase, phases, last, archived, folders, help, kickback, reports, findings } = { version: 1, ...t };
+  return JSON.stringify({ version, key, space, title, ticket: ticket ?? null, phase, phases: phases ?? [...DEFAULT_PHASES], last, archived: archived ?? null,
+    folders: folders ?? [], help: help ?? null, kickback: kickback ?? null, reports: reports ?? [], findings: findings ?? [] }, null, 2) + "\n";
 }
 
 /** A new Task for a space. */
-export function newTask({ space, title, ticket = null, phase = "new", status = null, now }) {
-  return { version: 1, key: taskKey(space), space, title: String(title ?? ""), ticket, phase, last: { status, at: now }, archived: null, reports: [], findings: [] };
+export function newTask({ space, title, ticket = null, phase = "new", phases = DEFAULT_PHASES, status = null, folders = [], now }) {
+  return { version: 1, key: taskKey(space), space, title: String(title ?? ""), ticket, phase, phases: [...phases], last: { status, at: now }, archived: null,
+    folders: addFolders([], folders), help: null, kickback: null, reports: [], findings: [] };
+}
+
+/** A path for comparing (D3): "\\" as "/", no trailing "/", lower case. */
+export const pathKey = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+/** Whether `folder` is `cwd` or one of its ancestors, compared as pathKey does. */
+export function contains(folder, cwd) {
+  const f = pathKey(folder), c = pathKey(cwd);
+  return f.length > 0 && (c === f || c.startsWith(`${f}/`));
+}
+
+/** `list` with `more` added, de-duplicated as pathKey compares, the newest MAX_FOLDERS kept. The same array when nothing is new. */
+export function addFolders(list, more) {
+  const seen = new Set((list ?? []).map(pathKey));
+  const add = (more ?? []).filter((f) => str(f) && !seen.has(pathKey(f)) && seen.add(pathKey(f)));
+  if (!add.length) return list ?? [];
+  return [...(list ?? []), ...add].slice(-MAX_FOLDERS);
+}
+
+/** The pane folders of a space (D4): every pane in its tabs with a cwd. */
+export function spaceFolders(space, paneList) {
+  const tabs = new Set((space?.tabs ?? []).map((x) => x.id));
+  return (paneList ?? []).filter((p) => tabs.has(p.tab) && str(p.cwd)).map((p) => p.cwd);
+}
+
+/**
+ * The Task a request is for (D3): by its `task` key; else the non-archived Task whose `folders` hold the request's
+ * cwd or an ancestor, the longest match. Returns the Task or null. (The space fallback for `task new` is
+ * spaceForCwd.)
+ */
+export function resolveTask(tasks, request) {
+  if (str(request?.task)) return (tasks ?? []).find((t) => t.key === request.task) ?? null;
+  let best = null, len = -1;
+  for (const t of tasks ?? []) {
+    if (t.archived) continue;
+    for (const f of t.folders ?? []) if (contains(f, request?.cwd) && pathKey(f).length > len) { best = t; len = pathKey(f).length; }
+  }
+  return best;
+}
+
+/** The space with a pane whose cwd is the request's cwd or holds it, the longest match (D3), or null. */
+export function spaceForCwd(spaceList, paneList, cwd) {
+  let best = null, len = -1;
+  for (const s of spaceList ?? []) for (const f of spaceFolders(s, paneList)) if (contains(f, cwd) && pathKey(f).length > len) { best = s; len = pathKey(f).length; }
+  return best;
 }
 
 /** The space's agents, the most urgent first (blocked > done > working > idle). */
@@ -76,16 +141,19 @@ export function prForTask(task, { prs, tickets, space } = {}) {
 }
 
 /**
- * One derivation pass (D4). tasks: the Tasks read from their files (an array). spaces, agents: Herdr's.
+ * One derivation pass (D4). tasks: the Tasks read from their files (an array). spaces, agents, panes: Herdr's.
  * tickets: [{ profile, board, id, title }] from the loaded Boards. prs: PrSummary[]. now: ms.
  * - A space with an agent and no Task gets one: New, titled by the space; Build and linked when the space's name
  *   starts with a Ticket's "<id> ". A New Task with no Ticket is linked the same way once its Ticket is loaded.
  * - A Task whose space is gone is archived (an ISO time); one whose space is back is un-archived.
  * - last changes only when the space's most urgent agent status changes.
+ * - folders gains every pane folder in the space (#56).
+ * - help is observed (D7): a blocked agent sets { text: "waiting on a prompt", from: "herdr" } unless the agent's
+ *   own help is newer than the status change; a change to working clears a "herdr" help only.
  * Returns { tasks: every Task, stored fields only; shown: the unarchived ones with `agent` ({ name, status } or
  * null) and `pr` (prForTask) added; writes: the Tasks whose file must be written }.
  */
-export function deriveTasks({ tasks, spaces, agents, prs, tickets, now }) {
+export function deriveTasks({ tasks, spaces, agents, panes, prs, tickets, now }) {
   const byKey = new Map((tasks ?? []).map((t) => [t.key, t]));
   const spaceById = new Map((spaces ?? []).map((s) => [s.id, s]));
   const writes = [];
@@ -94,7 +162,8 @@ export function deriveTasks({ tasks, spaces, agents, prs, tickets, now }) {
     const key = taskKey(s.id);
     if (byKey.has(key) || !agentsIn(agents, s.id).length) continue;
     const tk = ticketForSpace(s, tickets);
-    const t = newTask({ space: s.id, title: s.name, ticket: tk ? ticketRef(tk) : null, phase: tk ? "build" : "new", status: agentsIn(agents, s.id)[0].status, now });
+    const t = observeHelp(newTask({ space: s.id, title: s.name, ticket: tk ? ticketRef(tk) : null, phase: tk ? "build" : "new", status: agentsIn(agents, s.id)[0].status,
+      folders: spaceFolders(s, panes), now }), null);
     byKey.set(key, t); writes.push(t);
   }
   const out = [];
@@ -110,10 +179,12 @@ export function deriveTasks({ tasks, spaces, agents, prs, tickets, now }) {
         if (status !== t.last.status) next.last = { status, at: now };
         if (!t.ticket && t.phase === "new") {
           const tk = ticketForSpace(s, tickets);
-          if (tk) { next.ticket = ticketRef(tk); next.phase = "build"; }
+          if (tk) { next.ticket = ticketRef(tk); next.phase = t.phases?.[0] ?? "build"; }
         }
+        next.folders = addFolders(t.folders, spaceFolders(s, panes));
+        next.help = observeHelp(next, t.last).help;
       }
-      if (next.archived !== t.archived || next.last !== t.last || next.ticket !== t.ticket) { t = next; writes.push(t); }
+      if (["archived", "last", "ticket", "folders", "help"].some((k) => next[k] !== t[k])) { t = next; writes.push(t); }
     }
     out.push(t);
   }
@@ -124,21 +195,112 @@ export function deriveTasks({ tasks, spaces, agents, prs, tickets, now }) {
   return { tasks: out, shown, writes };
 }
 
-/** Whether a Task waits on the person (D11): its agent is blocked or done, or it sits at a gate. */
-export function needsYou(task) {
-  if (!task || task.archived) return false;
-  const s = task.last?.status;
-  return s === "blocked" || s === "done" || task.phase === "review" || task.phase === "test" || task.phase === "pr";
+const PROMPT_HELP = "waiting on a prompt";
+// D7 on one Task: `t.last` is the status now, `was` the one before (null: none seen). Returns t, or a copy with help changed.
+function observeHelp(t, was) {
+  const status = t.last?.status, h = t.help ?? null;
+  if (status === "blocked" && h?.from !== "herdr" && !(h?.from === "agent" && h.at >= t.last.at)) return { ...t, help: { text: PROMPT_HELP, at: t.last.at, from: "herdr" } };
+  if (status === "working" && was && was.status !== "working" && h?.from === "herdr") return { ...t, help: null };
+  return t;
 }
 
-// The inbox order: blocked, done, review, test, pr, working, idle.
+/** The Task's phase list (D9). */
+export const phasesOf = (task) => (Array.isArray(task?.phases) && task.phases.length ? task.phases : DEFAULT_PHASES);
+
+/** The gates (D7): phases that wait on the person. */
+const isGate = (task) => ["test", "review", "pr"].includes(task.phase) || (task.phase === "plan" && phasesOf(task).includes("plan"));
+
+/** Where `a` takes a Task (D10): the next phase in its list after a gate, "done" after the last, null on New, Build and Done. */
+export function nextPhase(task) {
+  if (!task || ["new", "build", "done"].includes(task.phase)) return null;
+  const list = phasesOf(task), i = list.indexOf(task.phase);
+  if (i < 0) return task.phase === "pr" ? "done" : null;
+  return list[i + 1] ?? "done";
+}
+
+/** Whether `b` can kick a Task back (D10): it is past Build. */
+export const canKickback = (task) => Boolean(task) && !["new", "build"].includes(task.phase);
+
+const keep = (list, item, max) => [...(list ?? []), item].slice(-max);
+
+/** `a` (D10): the Task moved to its next phase by the person, or null when `a` does nothing there. */
+export function advanceTask(task, now) {
+  const to = nextPhase(task);
+  if (!to) return null;
+  return { ...task, phase: to, kickback: null, reports: keep(task.reports, { phase: to, text: `${PHASE_LABELS[task.phase]} passed`, at: now, from: "person" }, MAX_REPORTS) };
+}
+
+/** `b` (D10): the Task back in Build with the person's text, or null when it can't go back. */
+export function kickbackTask(task, text, now) {
+  if (!canKickback(task)) return null;
+  const body = String(text ?? "").trim();
+  return { ...task, phase: "build", kickback: { from: task.phase, text: body, at: now },
+    reports: keep(task.reports, { phase: "build", text: body, at: now, from: "person" }, MAX_REPORTS) };
+}
+
+/** Why a request can't be applied to its Task, or null (D1 logging). */
+export function requestError(task, request) {
+  if (request?.command === "phase") {
+    const p = request.args?.phase;
+    if (p !== "done" && !phasesOf(task).includes(p)) return `phase ${p} isn't in the Task's phases (${phasesOf(task).join(", ")})`;
+  }
+  return null;
+}
+
+/**
+ * One CLI request applied to its Task (D6): the changed Task, or null when nothing changes (or it can't apply:
+ * see requestError). tickets: [{ profile, board, id }] from the loaded Boards, for `task new --ticket`.
+ * request: { version: 1, at, cwd, task, command, args, reviewer? }. Commands and their args:
+ * task new { title, ticket? }, phase { phase, note }, ask { text }, report { text }, finding { file, line, severity, text }.
+ */
+export function applyRequest(task, request, now, { tickets } = {}) {
+  if (!task || !isObj(request)) return null;
+  const a = isObj(request.args) ? request.args : {}, at = typeof request.at === "number" ? request.at : now;
+  const report = (phase, text) => keep(task.reports, { phase, text: String(text ?? ""), at, from: "agent" }, MAX_REPORTS);
+  switch (request.command) {
+    case "task new": {
+      const next = { ...task };
+      if (str(a.title) && (task.phase === "new" || !task.title)) next.title = a.title;
+      if (str(a.ticket) && !task.ticket) {
+        const tk = (tickets ?? []).find((x) => String(x.id) === a.ticket);
+        if (tk) { next.ticket = ticketRef(tk); if (task.phase === "new") next.phase = phasesOf(task)[0]; }
+      }
+      return next.title !== task.title || next.ticket !== task.ticket ? next : null;
+    }
+    case "phase": {
+      if (requestError(task, request)) return null;
+      return { ...task, phase: a.phase, help: null, kickback: a.phase === "build" ? task.kickback : null, reports: report(a.phase, a.note) };
+    }
+    case "ask":
+      if (!str(a.text)) return null;
+      return { ...task, help: { text: a.text, at, from: "agent" }, reports: report(task.phase, a.text) };
+    case "report":
+      if (!str(a.text)) return null;
+      return { ...task, help: null, reports: report(task.phase, a.text) };
+    case "finding": {
+      if (!str(a.text)) return null;
+      const f = { reviewer: str(request.reviewer) ? request.reviewer : "agent", file: String(a.file ?? ""), line: Number(a.line) || 0, severity: a.severity, text: a.text, at };
+      return { ...task, findings: keep(task.findings, f, MAX_FINDINGS) };
+    }
+    default:
+      return null;
+  }
+}
+
+/** Whether a Task waits on the person (D7): help is set, its agent is done, or it sits at a gate. */
+export function needsYou(task) {
+  if (!task || task.archived) return false;
+  return Boolean(task.help) || task.last?.status === "done" || isGate(task);
+}
+
+// The inbox order: help (or blocked), done, review, test, pr, plan, working, idle.
 function inboxRank(t) {
   const s = t.last?.status;
-  if (s === "blocked") return 0;
+  if (t.help || s === "blocked") return 0;
   if (s === "done") return 1;
-  const gate = ["review", "test", "pr"].indexOf(t.phase);
-  if (gate >= 0) return 2 + gate;
-  return s === "working" ? 5 : 6;
+  const gate = ["review", "test", "pr", "plan"].indexOf(t.phase);
+  if (gate >= 0 && isGate(t)) return 2 + gate;
+  return s === "working" ? 6 : 7;
 }
 
 /** Tasks in inbox order, then by last.at newest first. A new array. */
@@ -154,11 +316,13 @@ export function since(ms) {
 }
 
 /**
- * The card's agent line (D7) for a shown Task (deriveTasks' shown: `agent` and `pr` set): { tone, text }.
+ * The card's agent line (D7, #56 D8) for a shown Task (deriveTasks' shown: `agent` and `pr` set): { tone, text }.
+ * With help set, the help text on the blocked tone.
  * tone: "blocked" | "done" | "working" | "idle", which the view colors.
  */
 export function overlayLine(task, now) {
   const a = task.agent, pr = task.pr ? ` · PR #${task.pr.number} ${task.pr.state}` : "";
+  if (task.help) return { tone: "blocked", text: `${task.help.text}${pr}` };
   if (a?.status === "blocked") return { tone: "blocked", text: `waiting on a prompt${pr}` };
   if (a?.status === "done") return { tone: "done", text: `finished · ${a.name}${pr}` };
   if (a?.status === "working") return { tone: "working", text: `${task.phase} · ${a.name} · ${since(now - (task.last?.at ?? now))}${pr}` };
