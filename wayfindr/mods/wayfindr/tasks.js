@@ -153,8 +153,8 @@ export function prForTask(task, { prs, tickets, space } = {}) {
  * - A Task whose space is gone is archived (an ISO time); one whose space is back is un-archived.
  * - last changes only when the space's most urgent agent status changes.
  * - folders gains every pane folder in the space (#56).
- * - help is observed (D7): a blocked agent sets { text: "waiting on a prompt", from: "herdr" } unless the agent's
- *   own help is newer than the status change; a change to working clears a "herdr" help only.
+ * - help is observed (D7): a blocked agent sets { text: "waiting on a prompt", from: "herdr" } only when help is null
+ *   (#57 D0: it never replaces the agent's own `ask`); a change to working clears a "herdr" help only.
  * Returns { tasks: every Task, stored fields only; shown: the unarchived ones with `agent` ({ name, status } or
  * null) and `pr` (prForTask) added; writes: the Tasks whose file must be written }.
  */
