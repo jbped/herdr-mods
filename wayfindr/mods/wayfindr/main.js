@@ -25,7 +25,8 @@ import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, r
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, isShown, due, POLL_MS } from "./cache.js";
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
-import { TASKS_DIR, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox } from "./tasks.js";
+import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox,
+  resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -51,6 +52,9 @@ const prCacheDir = () => `${appHome()}/${PR_CACHE_DIR}`.replace(/\\/g, "/"); // 
 const commentsDir = () => `${appHome()}/${COMMENTS_DIR}`.replace(/\\/g, "/");
 // Tasks (#55): one file per Task, data/wayfindr/tasks/<key>.json under Herdr's home (tasks.js).
 const tasksDir = () => `${appHome()}/${TASKS_DIR}`.replace(/\\/g, "/");
+// The CLI's requests (#56 D1): data/wayfindr/tasks/inbox/<ms>-<random>.json, applied and deleted by the main copy.
+const inboxDir = () => `${appHome()}/${INBOX_DIR}`.replace(/\\/g, "/");
+const REQUEST_FILE = /^(\d+)-[A-Za-z0-9]+\.json$/;
 const REVIEW_SCREEN = "__review__"; // prShown's value for the Post review screen (#27): not a file, not in the rail order
 const DIFF_LINES = 500; // a patch's rows shown before "Show N more lines"
 const DIFF_CHAR_W = 7, DIFF_GUTTER = 80; // about one terminal-font character at 11.5 px; number, mark and gaps
@@ -383,6 +387,8 @@ export default class Wayfindr extends View {
     // taskText: key -> the file's text last read or written, for writeTextFile's compare.
     this.taskList = null;
     this.taskText = {};
+    this.taskChain = {}; // key -> the Task's last file write, so writes land in order
+    this.draining = false; // an inbox pass is running
     this.taskCursor = null; // the Tasks view's selected Task key
     this.needsFilter = false; // the Tasks view shows only the Tasks that need you (D11)
     if (this.paneFor) return this.initPane(cx);
@@ -397,6 +403,7 @@ export default class Wayfindr extends View {
     cx.timer.every(2_000, (cx) => {
       if (this.paneFor) return; // became a Review pane late (lookForOrphans)
       this.deriveTick(cx);
+      this.drainInbox(cx);
       const was = this.hidden;
       this.takeRequest(cx);
       this.remakeIfAsked(cx);
@@ -715,7 +722,7 @@ export default class Wayfindr extends View {
   // The Tasks to show now, from live spaces() and agents(): nothing is written here (render calls it).
   tasksNow() {
     if (this.taskList == null) return [];
-    return deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), ...this.taskInputs(), now: Date.now() }).shown;
+    return deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), panes: panes(), ...this.taskInputs(), now: Date.now() }).shown;
   }
 
   // The shown Task linked to a Ticket on this Profile's Board, or null.
@@ -734,7 +741,7 @@ export default class Wayfindr extends View {
   // One derivation (D4), on reload and on the 2 s timer, main copy only: the changed Tasks are written.
   deriveTick(cx) {
     if (this.paneFor || this.taskList == null) return;
-    const r = deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), ...this.taskInputs(), now: Date.now() });
+    const r = deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), panes: panes(), ...this.taskInputs(), now: Date.now() });
     this.taskList = r.tasks;
     if (!r.writes.length) return;
     cx.spawn(async (cx) => { for (const t of r.writes) await this.writeTask(t); });
@@ -742,9 +749,18 @@ export default class Wayfindr extends View {
   }
 
   // Best effort: a failed write is tried again with the file's current text; the next change writes again.
-  async writeTask(t) {
+  // Writes of one Task run in order, and each writes the Task as it is then (taskList), not as it was asked.
+  writeTask(t) {
+    const key = t.key;
+    const run = (this.taskChain[key] ?? Promise.resolve()).then(() => this.writeTaskNow(this.taskList?.find((x) => x.key === key) ?? t));
+    this.taskChain[key] = run;
+    return run;
+  }
+
+  async writeTaskNow(t) {
     if (checking()) return;
     const path = taskFile(appHome().replace(/\\/g, "/"), t.key), text = serializeTask(t);
+    if (this.taskText[t.key] === text) return;
     try {
       await fs.mkdir(tasksDir(), { recursive: true });
       try { await writeTextFile(path, text, this.taskText[t.key] ?? null); } catch {
@@ -753,6 +769,55 @@ export default class Wayfindr extends View {
       }
       this.taskText[t.key] = text;
     } catch { /* the next change writes again */ }
+  }
+
+  // A Task changed here (a request, a gate key): kept in taskList and written.
+  putTask(t) {
+    this.taskList = [...(this.taskList ?? []).filter((x) => x.key !== t.key), t];
+    return this.writeTask(t);
+  }
+
+  // The CLI's requests (#56 D1, D3), oldest first, on the 2 s timer in the main copy. Each is applied to its Task
+  // and deleted. One no Task takes stays REQUEST_TTL_MS (its Task may appear late), then is dropped and logged.
+  drainInbox(cx) {
+    if (this.paneFor || this.taskList == null || this.draining || checking()) return;
+    this.draining = true;
+    cx.spawn(async (cx) => {
+      let changed = false;
+      try {
+        let names = [];
+        try { names = (await fs.readdir(inboxDir())).map((e) => (typeof e === "string" ? e : e?.name)); } catch { return; }
+        const list = names.map((n) => [n, REQUEST_FILE.exec(String(n))]).filter(([, m]) => m).sort((x, y) => Number(x[1][1]) - Number(y[1][1]) || (x[0] < y[0] ? -1 : 1));
+        for (const [name, m] of list) {
+          const path = `${inboxDir()}/${name}`, drop = async () => { try { await fs.unlink(path); } catch { /* gone already */ } };
+          let req = null;
+          try { req = JSON.parse((await readTextFile(path)) ?? ""); } catch { /* not a request */ }
+          if (!req || req.version !== 1 || typeof req.command !== "string") { console.log(`wayfindr: ${name} isn't a request; dropped`); await drop(); continue; }
+          const now = Date.now();
+          let task = resolveTask(this.taskList, req);
+          if (!task && req.command === "task new" && !req.task) {
+            const sp = spaceForCwd(spaces(), panes(), req.cwd);
+            if (sp) {
+              const had = this.taskList.find((x) => x.key === taskKey(sp.id));
+              task = had ? { ...had, folders: addFolders(had.folders, [req.cwd]) } : newTask({ space: sp.id, title: sp.name, folders: [...spaceFolders(sp, panes()), req.cwd], now });
+            }
+          }
+          if (!task) {
+            if (now - (typeof req.at === "number" ? req.at : Number(m[1])) > REQUEST_TTL_MS) { console.log(`wayfindr: no Task for ${req.command} from ${req.task ?? req.cwd}; dropped`); await drop(); }
+            continue;
+          }
+          const err = requestError(task, req);
+          if (err) console.log(`wayfindr: ${req.command} for Task ${task.key}: ${err}; ignored`);
+          const before = this.taskList.find((x) => x.key === task.key);
+          const next = applyRequest(task, req, now, { tickets: this.taskInputs().tickets }) ?? (task !== before ? task : null);
+          if (next) { await this.putTask(next); changed = true; }
+          await drop();
+        }
+      } finally {
+        this.draining = false;
+        if (changed && !this.hidden) cx.notify();
+      }
+    });
   }
 
   // Launch's Task (D5): once the space it opened shows in spaces(), a Build Task linked to the Ticket. A Task the
