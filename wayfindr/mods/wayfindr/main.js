@@ -7,7 +7,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
 import * as fs from "fs/promises";
-import { run, layout, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, machines, pickFolder, window as herdrWindow } from "herdr";
+import { run, layout, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
 import { parseConfig, defaultRunner } from "./config.js";
 import { parseWranglr } from "./wranglr.js";
 import { createRunner } from "./runner.js";
@@ -25,6 +25,7 @@ import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, r
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, isShown, due, POLL_MS } from "./cache.js";
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
+import { TASKS_DIR, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -48,6 +49,8 @@ const prCacheDir = () => `${appHome()}/${PR_CACHE_DIR}`.replace(/\\/g, "/"); // 
 // Line comments (#27), one file per Pull Request: [{ id, path, line, side, startLine?, startSide?, text, code }].
 // The save path is data/wayfindr/comments/<viewedKey>.json under Herdr's home (COMMENTS_DIR).
 const commentsDir = () => `${appHome()}/${COMMENTS_DIR}`.replace(/\\/g, "/");
+// Tasks (#55): one file per Task, data/wayfindr/tasks/<key>.json under Herdr's home (tasks.js).
+const tasksDir = () => `${appHome()}/${TASKS_DIR}`.replace(/\\/g, "/");
 const REVIEW_SCREEN = "__review__"; // prShown's value for the Post review screen (#27): not a file, not in the rail order
 const DIFF_LINES = 500; // a patch's rows shown before "Show N more lines"
 const DIFF_CHAR_W = 7, DIFF_GUTTER = 80; // about one terminal-font character at 11.5 px; number, mark and gaps
@@ -366,6 +369,10 @@ export default class Wayfindr extends View {
     this.signInToasted = new Set(); // account ids already toasted for sign-in this session
     this.lastBackground = null;
     this.pendingView = null; // { view, boardId, until }: where the last toast's click lands
+    // Tasks (#55). taskList: every Task read from its file or derived since (null until the files are read);
+    // taskText: key -> the file's text last read or written, for writeTextFile's compare.
+    this.taskList = null;
+    this.taskText = {};
     if (this.paneFor) return this.initPane(cx);
     this.orphanSeen = null; // the last wayfindr.orphan this copy looked at
     this.registerCopy();
@@ -377,6 +384,7 @@ export default class Wayfindr extends View {
     let drawn = 0;
     cx.timer.every(2_000, (cx) => {
       if (this.paneFor) return; // became a Review pane late (lookForOrphans)
+      this.deriveTick(cx);
       const was = this.hidden;
       this.takeRequest(cx);
       this.remakeIfAsked(cx);
@@ -621,6 +629,7 @@ export default class Wayfindr extends View {
     if (this.selected) this.fetchTicketLater = true;
     if (this.selectedPr) this.fetchPrLater = true;
     cx.spawn(async (cx) => {
+      if (!this.paneFor) { await this.loadTasks(); this.deriveTick(cx); } // Tasks need no configuration
       await this.readWranglr();
       const path = configPath();
       let text = null;
@@ -660,8 +669,83 @@ export default class Wayfindr extends View {
         const cp = cachedPrs(cache, prsKey(parsed.profile.accounts));
         if (cp) this.prs = { status: "cached", ...cp };
       }
+      this.deriveTick(cx);
       cx.notify();
       if (this.state.status === "ok") { this.ensureInputs(); this.watch(cx); }
+    });
+  }
+
+  // Every Task file (#55). An unreadable one, or one whose key isn't its file name, is skipped.
+  async loadTasks() {
+    const list = [];
+    let names = [];
+    try { names = (await fs.readdir(tasksDir())).map((e) => (typeof e === "string" ? e : e?.name)); } catch { /* no folder yet */ }
+    for (const name of names) {
+      if (!/\.json$/.test(String(name))) continue;
+      let text = null;
+      try { text = await readTextFile(`${tasksDir()}/${name}`); } catch { continue; }
+      const task = parseTask(text);
+      if (!task || `${task.key}.json` !== name) continue;
+      this.taskText[task.key] = text;
+      list.push(task);
+    }
+    this.taskList = list;
+  }
+
+  // The Tickets on the loaded Boards and the listed Pull Requests, as deriveTasks takes them.
+  taskInputs() {
+    const p = this.profile, tickets = [], prs = [];
+    for (const b of p?.boards ?? []) for (const tk of this.boards[b.id]?.data?.tickets ?? []) tickets.push({ profile: p.name, board: b.id, id: tk.id, title: tk.title, key: tk.key });
+    for (const l of this.prs?.data ?? []) if (!l?.error) prs.push(...(l.mine ?? []), ...(l.needsReview ?? []));
+    return { tickets, prs };
+  }
+
+  // The Tasks to show now, from live spaces() and agents(): nothing is written here (render calls it).
+  tasksNow() {
+    if (this.taskList == null) return [];
+    return deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), ...this.taskInputs(), now: Date.now() }).shown;
+  }
+
+  // One derivation (D4), on reload and on the 2 s timer, main copy only: the changed Tasks are written.
+  deriveTick(cx) {
+    if (this.paneFor || this.taskList == null) return;
+    const r = deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), ...this.taskInputs(), now: Date.now() });
+    this.taskList = r.tasks;
+    if (!r.writes.length) return;
+    cx.spawn(async (cx) => { for (const t of r.writes) await this.writeTask(t); });
+    if (!this.hidden) cx.notify();
+  }
+
+  // Best effort: a failed write is tried again with the file's current text; the next change writes again.
+  async writeTask(t) {
+    if (checking()) return;
+    const path = taskFile(appHome().replace(/\\/g, "/"), t.key), text = serializeTask(t);
+    try {
+      await fs.mkdir(tasksDir(), { recursive: true });
+      try { await writeTextFile(path, text, this.taskText[t.key] ?? null); } catch {
+        const cur = await readTextFile(path);
+        await writeTextFile(path, text, cur ?? null);
+      }
+      this.taskText[t.key] = text;
+    } catch { /* the next change writes again */ }
+  }
+
+  // Launch's Task (D5): once the space it opened shows in spaces(), a Build Task linked to the Ticket. A Task the
+  // space has already (derived meanwhile with its Ticket, or an earlier one) is kept.
+  recordLaunchTask(name, ticket, cx) {
+    cx.spawn(async (cx) => {
+      for (const end = Date.now() + 15_000; Date.now() < end; await cx.sleep(250)) {
+        const sp = spaces().find((x) => x.name === name);
+        if (!sp) continue;
+        if (this.taskList == null) await this.loadTasks();
+        const key = taskKey(sp.id), had = this.taskList.find((x) => x.key === key);
+        if (had?.ticket) return;
+        const t = newTask({ space: sp.id, title: name, ticket, phase: "build", now: Date.now() });
+        this.taskList = [...this.taskList.filter((x) => x.key !== key), t];
+        await this.writeTask(t);
+        cx.notify();
+        return;
+      }
     });
   }
 
@@ -2235,7 +2319,7 @@ export default class Wayfindr extends View {
     let argv;
     const tpl = this.launchTemplate();
     try { argv = agentArgv(tpl); } catch (e) { L.status = "error"; L.error = String(e.message ?? e); return; }
-    const prefix = ticketPrefix(tk), folder = ticketFolder(tk);
+    const prefix = ticketPrefix(tk), folder = ticketFolder(tk), boardId = this.selected?.boardId;
     L.status = "busy"; L.message = repos.length ? "Making worktrees…" : "Starting…"; L.error = null;
     const io = this.io(), runner = p.runner;
     cx.spawn(async (cx) => {
@@ -2247,6 +2331,7 @@ export default class Wayfindr extends View {
         // On the runner's machine when Herdr has it (the agent runs there directly), else this computer.
         const target = spaceTarget(runner, herdrWindow().platform, p.machine, machines().map((m) => m.name), made.path, made.space, argv);
         run("space.new", { name, ...target, task: launchPrompt(tk, info, tpl) });
+        this.recordLaunchTask(name, { profile: p.name, board: boardId, id: String(tk.id) }, cx);
         if (this.launch === L) this.launch = null;
         this.close_(cx); // the space is what you came for
       } catch (e) {
