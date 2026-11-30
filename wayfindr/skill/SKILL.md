@@ -19,6 +19,8 @@ When it isn't there, Wayfindr isn't installed. Say nothing about it and go on wi
 
 Run each command with `node <path>` from your working folder. When your first message gave you these commands, use them as written.
 
+When your first message names a handoff file, read it first, and again after a kickback or when the person says so.
+
 1. When your first message did not name a Task, run `task new "<title>"` once, with a short title for the work. Add `--ticket <id>` when you work on a Ticket.
 2. `show` prints this Task: its phase, phases and history.
 3. When a phase is finished: `phase <next> "<note>"`. The phases are plan, build, test, review, pr and done. `show` lists this Task's own.

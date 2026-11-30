@@ -10,7 +10,7 @@ Your Boards and Pull Requests from GitHub, Azure DevOps and ClickUp inside Herdr
 - **Ticket detail.** A panel with the description, acceptance criteria, comments and linked Pull Requests. Edit the title, post a comment, or move the Ticket to another Column.
 - **Pull Requests.** Your open Pull Requests and the ones that ask for your review, across every repo, with their checks.
 - **Pull Request detail.** The files with their diffs, review threads and checks. Mark files viewed, comment on lines, reply to threads and post a review.
-- **Launch.** Start a space from a Ticket: a worktree for each repo it touches, and an agent that gets the Ticket as its first message.
+- **Launch.** Start a space from a Ticket: a worktree for each repo it touches, and an agent that reads a handoff file Wayfindr keeps current with the Ticket, the rules and where the Task stands.
 - **Tasks.** Every space with an agent becomes a Task, linked to its Ticket when Launch opened it. Board cards show what the agent is doing, a Tasks view lists them by phase, and the header counts the ones that need you. With the Board's columns mapped to phases, Wayfindr says when the card is behind, kicks a Task back when its card moves back, follows its Pull Request, and asks before it moves a card or, on Done, removes the worktrees and closes the space.
 - **Agent reporting.** Agents report their phase, questions and progress with a small command, and you pass each Task through Test, Review and PR or kick it back to Build with a note. Launch again tells a new agent where the Task stands.
 - **Review.** Start a space on a Pull Request's branch in its own worktree, with an agent and a pane that shows the Pull Request beside it.
