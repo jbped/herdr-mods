@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PHASES, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, prForTask, needsYou, orderForInbox, agentsIn } from "../mods/wayfindr/tasks.js";
+import { PHASES, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, prForTask, needsYou, orderForInbox, agentsIn, since, overlayLine } from "../mods/wayfindr/tasks.js";
 
 const agent = (space, status, name = "Claude Code") => ({ space, status, app: "claude-code", program: { name } });
 const tickets = [{ profile: "work", board: "team", id: "8175", title: "Client retries on 502" }];
@@ -118,4 +118,20 @@ test("orderForInbox: blocked, done, review, test, pr, working, idle, then newest
   const list = [t("idle", "build", "idle", 9), t("work1", "build", "working", 1), t("work2", "build", "working", 5), t("pr", "pr", "working", 1),
     t("test", "test", null, 1), t("review", "review", "idle", 1), t("done", "build", "done", 1), t("blocked", "new", "blocked", 1)];
   assert.deepEqual(orderForInbox(list).map((x) => x.title), ["blocked", "done", "review", "test", "pr", "work2", "work1", "idle"]);
+});
+
+test("since gives a short age", () => {
+  assert.equal(since(30_000), "now");
+  assert.equal(since(12 * 60_000), "12m");
+  assert.equal(since(3 * 3600_000), "3h");
+  assert.equal(since(50 * 3600_000), "2d");
+});
+
+test("overlayLine says what the agent is doing, with the PR when there is one", () => {
+  const base = { ...newTask({ space: "s", title: "x", phase: "build", status: "working", now: 0 }), pr: null };
+  assert.deepEqual(overlayLine({ ...base, agent: { name: "Claude Code", status: "blocked" } }, 0), { tone: "blocked", text: "waiting on a prompt" });
+  assert.deepEqual(overlayLine({ ...base, agent: { name: "Claude Code", status: "done" } }, 0), { tone: "done", text: "finished · Claude Code" });
+  assert.deepEqual(overlayLine({ ...base, agent: { name: "Claude Code", status: "working" } }, 12 * 60_000), { tone: "working", text: "build · Claude Code · 12m" });
+  assert.deepEqual(overlayLine({ ...base, agent: { name: "Claude Code", status: "idle" } }, 0), { tone: "idle", text: "idle · space open" });
+  assert.deepEqual(overlayLine({ ...base, agent: null, pr: { number: "412", state: "open" } }, 0), { tone: "idle", text: "idle · space open · PR #412 open" });
 });

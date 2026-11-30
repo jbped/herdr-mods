@@ -143,3 +143,24 @@ function inboxRank(t) {
 
 /** Tasks in inbox order, then by last.at newest first. A new array. */
 export const orderForInbox = (tasks) => [...(tasks ?? [])].sort((x, y) => inboxRank(x) - inboxRank(y) || (y.last?.at ?? 0) - (x.last?.at ?? 0));
+
+/** A short age: "now", "12m", "3h", "2d". */
+export function since(ms) {
+  const m = Math.floor(Math.max(0, ms) / 60000);
+  if (m < 1) return "now";
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
+}
+
+/**
+ * The card's agent line (D7) for a shown Task (deriveTasks' shown: `agent` and `pr` set): { tone, text }.
+ * tone: "blocked" | "done" | "working" | "idle", which the view colors.
+ */
+export function overlayLine(task, now) {
+  const a = task.agent, pr = task.pr ? ` · PR #${task.pr.number} ${task.pr.state}` : "";
+  if (a?.status === "blocked") return { tone: "blocked", text: `waiting on a prompt${pr}` };
+  if (a?.status === "done") return { tone: "done", text: `finished · ${a.name}${pr}` };
+  if (a?.status === "working") return { tone: "working", text: `${task.phase} · ${a.name} · ${since(now - (task.last?.at ?? now))}${pr}` };
+  return { tone: "idle", text: `idle · space open${pr}` };
+}

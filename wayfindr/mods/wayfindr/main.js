@@ -25,7 +25,7 @@ import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, r
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, isShown, due, POLL_MS } from "./cache.js";
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
-import { TASKS_DIR, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks } from "./tasks.js";
+import { TASKS_DIR, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -142,14 +142,24 @@ const SAFE_URL = /^(https?:\/\/|mailto:)/i;
 const linkUrl = (url) => String(url).replace(/[<>\s]/g, (c) => encodeURIComponent(c));
 const link = (label, url) => url && SAFE_URL.test(String(url)) ? `[${linkText(label)}](<${linkUrl(url)}>)` : linkText(label);
 
-// `cursor`: the card the arrow keys are on (#20).
-function card(tk, t, selected, onClick, cursor = false) {
+// A Task's agent line (D7, #55): a dot in the agent's color, then what it is doing.
+const toneColor = (tone, t) => tone === "blocked" ? t.blocked : tone === "done" ? t.done : tone === "working" ? t.accent : t.muted;
+function taskLine(task, t) {
+  const o = overlayLine(task, Date.now());
+  return h_flex().gap(6).items_center().text_size(11)
+    .child(div().flex_none().text_color(toneColor(o.tone, t)).child("●"))
+    .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(o.text));
+}
+
+// `cursor`: the card the arrow keys are on (#20). `task`: the Ticket's Task, shown as its agent line (#55).
+function card(tk, t, selected, onClick, cursor = false, task = null) {
   return v_flex().id(`wf-card-${tk.key}`).gap(6).p(10).rounded(8).bg(cursor ? t.hover : t.surface).border_1().border_color(selected ? t.accent : cursor ? t.foreground : t.border)
     .cursor_pointer().hover((s) => s.border_color(selected ? t.accent : t.input))
     .on_mouse_down("left", stop).on_click((_e, cx) => onClick(cx))
     .child(h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
       .child(div().child(tk.id)).child(div().child("·")).child(div().truncate().child(tk.type)))
     .child(div().text_size(13).text_color(t.foreground).child(tk.title))
+    .when(Boolean(task), (el) => el.child(taskLine(task, t)))
     .when(Boolean(tk.priority) || tk.assignees.length > 0, (el) => el.child(h_flex().gap(4).items_center()
       .when(Boolean(tk.priority), (r) => r.child(h_flex().h(18).px(6).items_center().rounded(9).bg(t.selected).text_size(11).text_color(t.muted).child(tk.priority)))
       .child(div().flex_1())
@@ -704,6 +714,19 @@ export default class Wayfindr extends View {
   tasksNow() {
     if (this.taskList == null) return [];
     return deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), ...this.taskInputs(), now: Date.now() }).shown;
+  }
+
+  // The shown Task linked to a Ticket on this Profile's Board, or null.
+  taskForTicket(boardId, id) {
+    const p = this.profile;
+    if (!p) return null;
+    return (this.shownTasks ?? []).find((x) => x.ticket && x.ticket.profile === p.name && x.ticket.board === boardId && x.ticket.id === String(id)) ?? null;
+  }
+
+  // Shows a Task's space and hides Wayfindr, as Launch does when the space is open.
+  goToSpace(spaceId, cx) {
+    run("space.select", { id: spaceId });
+    this.close_(cx);
   }
 
   // One derivation (D4), on reload and on the 2 s timer, main copy only: the changed Tasks are written.
@@ -2116,7 +2139,7 @@ export default class Wayfindr extends View {
               .child(div().text_size(11).text_color(t.dim).child(String(tickets.length))))
             .child(v_flex().id(`wf-col-body-${column.id}`).px(8).pb(8).gap(8).overflow_y_scrollbar()
               .children(tickets.map((tk, ri) => card(tk, t, this.selected?.summary.key === tk.key, (cx) => { this.cursor = { board: b.id, col: ci, row: ri }; this.openTicket(b, tk, cx); },
-                this.cursor?.board === b.id && this.cursor.col === ci && this.cursor.row === ri))))));
+                this.cursor?.board === b.id && this.cursor.col === ci && this.cursor.row === ri, this.taskForTicket(b.id, tk.id)))))));
     }
     const panel = this.selected?.boardId === b.id && !(si && !si.ok) ? this.ticketPanel(t) : null;
     // The detail panel takes the full height under the header, beside the Board's bar and Columns.
@@ -2667,6 +2690,7 @@ export default class Wayfindr extends View {
       .when(entry.status === "error", (el) => el.child(div().text_size(12).text_color(t.blocked).child(entry.error)))
       .when(!tk && entry.status === "loading", (el) => el.child(skeletonTicket(t)));
     const ub = this.profile.boards.find((x) => x.id === this.selected.boardId);
+    const task = this.taskForTicket(this.selected.boardId, sum.id);
     if (tk && this.launch?.key === k) body.child(this.launchCard(t, tk));
     const mb = this.profile.boards.find((x) => x.id === this.selected.boardId);
     // Below "Open in browser" once the Ticket is here (the skeleton's bar holds its place), else after the error.
@@ -2690,6 +2714,7 @@ export default class Wayfindr extends View {
         .child(section(`Pull requests (${tk.pullRequests.length})`))
         .when(tk.pullRequests.length > 0, (el) => el.child(md("prs", tk.pullRequests
           .map((pr) => `- ${link(`${pr.id} ${pr.title}`, pr.url)}${pr.draft || pr.state ? ` · ${pr.draft ? "draft" : pr.state}` : ""}`).join("\n"))))
+        .when(Boolean(task), (el) => el.child(section("Task")).child(this.taskSection(t, task, row)))
         .child(section(`Comments (${tk.comments.length + tk.moreComments})`))
         .when(Boolean(ub) && this.canUpdate(ub), (el) => el.child(this.commentForm(t, k)))
         .when(tk.moreComments > 0, (el) => el.child(md("more", link(tk.moreComments === 1 ? "1 older comment" : `${tk.moreComments} older comments`, tk.url))))
@@ -2700,6 +2725,18 @@ export default class Wayfindr extends View {
     // Wheel events end here: the panel's own scroll area has had them, the Board under it must not.
     return v_flex().id("wf-ticket").w(PANEL_W).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border).on_scroll_wheel(stop)
       .child(head).child(body);
+  }
+
+  // The detail panel's Task section (D8): phase, agent, space, branch and PR, and a way to the space.
+  taskSection(t, task, row) {
+    const sp = spaces().find((x) => x.id === task.space), a = task.agent;
+    return v_flex().gap(6)
+      .child(row("Phase", PHASE_LABELS[task.phase]))
+      .child(row("Agent", a ? `${a.name} · ${a.status}` : "none in the space"))
+      .child(row("Space", sp ? `${sp.name}${sp.machine ? ` · ${sp.machine}` : ""}` : null))
+      .child(row("Branch", sp?.branch))
+      .when(Boolean(task.pr), (el) => el.child(row("PR", `#${task.pr.number} ${task.pr.state}`)))
+      .child(h_flex().child(button("wf-task-space", "Go to space", t, (cx) => this.goToSpace(task.space, cx))));
   }
 
   body(t) {
@@ -3192,6 +3229,7 @@ export default class Wayfindr extends View {
       .on_key_down((e, cx) => this.onKey(e, cx))
       // A press outside: the keyboard has gone, so no letters, legend or accent border (not in the pane copy).
       .when(!pane, (el) => el.on_mouse_down_out((_e, cx) => { if (!this.gone) { this.gone = true; this.help = false; this.typed = ""; cx.notify(); } }));
+    this.shownTasks = pane ? [] : this.tasksNow(); // the Tasks for this render (#55)
     const footer = this.kb ? this.keysFooter(t) : null;
     // The pane copy (#30): only the Pull Request, at full size. A config that won't load says so instead.
     if (pane) {
