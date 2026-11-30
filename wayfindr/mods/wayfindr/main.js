@@ -13,7 +13,7 @@ import { parseWranglr } from "./wranglr.js";
 import { createRunner } from "./runner.js";
 import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, renameProfileData } from "./flow.js";
 import * as edits from "./settings.js";
-import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, spaceArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot } from "./launch.js";
+import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, localAgentArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot } from "./launch.js";
 import { shellInvocation } from "./command.js";
 import { sameRepo, scanRoots } from "./clones.js";
 import { diffRows, longestLine, loadBranchDiff, firstWorktree, branchScope } from "./prdiff.js";
@@ -3301,7 +3301,9 @@ export default class Wayfindr extends View {
           const tpl = resolveTemplate({ agent: "claude" }, r);
           let argv;
           try { argv = agentArgv(tpl); } catch (e) { say(`Reviewer ${r.name}: ${e.message ?? e}`); continue; }
-          if (local) argv = spaceArgv(this.profile.runner, herdrWindow().platform, at, argv);
+          if (local) {
+            try { argv = localAgentArgv(this.profile.runner, herdrWindow().platform, at, argv); } catch (e) { say(`Reviewer ${r.name}: ${e.message ?? e}`); continue; }
+          }
           const prompt = reviewerPrompt(r, task, { folder: at, base: scope.base, branch: scope.branch }, cli, r.name === "spec" ? ticket : null);
           try {
             await this.herdrDo("tab.new", { name: reviewerTab(r.name), space: task.space, folder, argv, task: prompt, focus: false });

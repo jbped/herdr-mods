@@ -412,3 +412,11 @@ test("taskPaneSpot: the space's most urgent agent's pane, else its first termina
   assert.deepEqual(taskPaneSpot(spaces, [...panes, { pane: "w", terminal: null, mod: "wayfindr", tab: "t2" }], agents, "s1"), { pane: "p2", wayfindr: "w" });
   assert.equal(taskPaneSpot(spaces, panes, agents, "gone"), null);
 });
+
+test("localAgentArgv: a login shell in the distro with single-quoted words, none the Windows shell would change (#57)", async () => {
+  const { localAgentArgv } = await import("../mods/wayfindr/launch.js");
+  assert.deepEqual(localAgentArgv("wsl:Ubuntu", "windows", "/mnt/c/w/api", ["claude", "--model", "opus"]),
+    ["wsl.exe", "-d", "Ubuntu", "--cd", "/mnt/c/w/api", "--exec", "bash", "-lc", "exec 'claude' '--model' 'opus'"]);
+  for (const bad of ["it's", 'a"b', "$HOME", "a`b", "a\\b"]) assert.throws(() => localAgentArgv("wsl:Ubuntu", "windows", "/w", ["claude", bad]), /Windows shell/);
+  assert.deepEqual(localAgentArgv("native", "linux", "/w", ["claude", "$x"]), ["claude", "$x"]);
+});

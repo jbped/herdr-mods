@@ -354,6 +354,18 @@ export function spaceArgv(runner, platform, folder, argv) {
   return [inv.command, ...inv.args];
 }
 
+// A reviewer's argv in a tab on this computer (#57 D3): with a wsl runner, a login shell in the distro at `folder` (the
+// runner's path), so the user's PATH applies. Herdr runs a tab's argv through the local shell (PowerShell on Windows),
+// which expands $ and drops quotes, so the command is single-quoted words with none of ' " $ ` \ (else an error). A
+// native runner: the argv as it is (the tab opens at the folder).
+export function localAgentArgv(runner, platform, folder, argv) {
+  if (!/^wsl:/.test(String(runner))) return [...argv];
+  const bad = argv.find((a) => /['"$`\\]/.test(a));
+  if (bad != null) throw new Error(`"${bad}" has a quote, $, \` or \\, which the Windows shell can't pass on`);
+  const inv = invocation(runner, platform, "bash", ["-lc", `exec ${argv.map((a) => `'${a}'`).join(" ")}`], { cwd: folder });
+  return [inv.command, ...inv.args];
+}
+
 // Where a Launch or Review space opens and what it runs: { machine, folder, argv } for space.new.
 // machine: the Profile's, else (a wsl runner) the Herdr machine named after its distro or "wsl" when
 // there is one, else "" (this computer). On a machine, the space is at the runner-local path and runs the
