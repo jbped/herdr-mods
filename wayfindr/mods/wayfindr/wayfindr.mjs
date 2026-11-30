@@ -6,7 +6,7 @@
 //   node wayfindr.mjs phase <plan|build|test|review|pr|done> "<note>"   a phase is finished; the Task moves to <phase>
 //   node wayfindr.mjs ask "<question>"                      you need an answer before you can go on (then stop)
 //   node wayfindr.mjs report "<text>"                       progress worth recording
-//   node wayfindr.mjs finding --file <path> --line <n> --severity <low|medium|high> "<text>"
+//   node wayfindr.mjs finding --file <path> --line <n> --severity <low|medium|high> [--reviewer <name>] "<text>"
 //
 // Every command takes --task <key> (the Task's key, from the Launch message) and --json (machine output).
 // Without --task, the Task is the one whose folders hold the working folder (the longest match).
@@ -29,7 +29,7 @@ const USAGE = `usage:
   wayfindr.mjs phase <plan|build|test|review|pr|done> "<note>"
   wayfindr.mjs ask "<question>"
   wayfindr.mjs report "<text>"
-  wayfindr.mjs finding --file <path> --line <n> --severity <low|medium|high> "<text>"
+  wayfindr.mjs finding --file <path> --line <n> --severity <low|medium|high> [--reviewer <name>] "<text>"
 every command takes --task <key> and --json`;
 
 class Problem extends Error {
@@ -52,10 +52,10 @@ const tasksDir = () => join(appHome(), "data", "wayfindr", "tasks");
 const pathKey = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 const contains = (folder, cwd) => { const f = pathKey(folder), c = pathKey(cwd); return f.length > 0 && (c === f || c.startsWith(`${f}/`)); };
 
-/** argv as { words, flags }. Flags with a value: --task, --ticket, --file, --line, --severity. */
+/** argv as { words, flags }. Flags with a value: --task, --ticket, --file, --line, --severity, --reviewer. */
 function parse(argv) {
   const words = [], flags = {};
-  const valued = new Set(["--task", "--ticket", "--file", "--line", "--severity"]);
+  const valued = new Set(["--task", "--ticket", "--file", "--line", "--severity", "--reviewer"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--json") flags.json = true;
@@ -89,9 +89,11 @@ function requestFor(words, flags) {
     if (!flags.file) throw new Problem("finding needs --file <path>.");
     if (!Number.isInteger(line) || line < 1) throw new Problem("finding needs --line <n>, a line number from 1.");
     if (!SEVERITIES.includes(flags.severity)) throw new Problem(`finding needs --severity ${SEVERITIES.join("|")}.`);
+    if (flags.reviewer != null && !/^[A-Za-z0-9._-]{1,32}$/.test(flags.reviewer)) throw new Problem("--reviewer takes a short name: letters, digits, . _ or -.");
     args = { file: flags.file, line, severity: flags.severity, text: text('text: finding ... "<text>"') };
   } else throw new Problem(cmd ? `Unknown command ${cmd}.` : "No command.");
-  return { version: 1, at: Date.now(), cwd: process.cwd(), task: flags.task ?? null, command, args };
+  if (flags.reviewer != null && cmd !== "finding") throw new Problem("--reviewer goes with finding only.");
+  return { version: 1, at: Date.now(), cwd: process.cwd(), task: flags.task ?? null, command, args, ...(flags.reviewer ? { reviewer: flags.reviewer } : {}) };
 }
 
 /** Writes the request into the inbox: a dot-named draft, then renamed, so Wayfindr never reads half a file. */

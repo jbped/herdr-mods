@@ -1,6 +1,6 @@
 // Loads and checks wayfindr.json. Pure: no Herdr imports, so it runs under node for tests.
 import { validOrg, ENV_NAME } from "./providers/azure.js";
-import { templateErrors } from "./launch.js";
+import { templateErrors, reviewerErrors } from "./launch.js";
 
 export const PROVIDERS = ["github", "azure", "clickup"];
 // A Repo's Checkout mode for a Review: a detached worktree (the default) or the branch in the clone itself.
@@ -133,6 +133,9 @@ export function parseConfig(text, platform) {
   const active = raw.activeProfile ?? Object.keys(raw.profiles)[0];
   if (!profiles[active]) errors.push(`activeProfile: no profile "${active}"`);
   if (raw.templates != null && !isObj(raw.templates)) errors.push("templates: must be an object");
-  else for (const k of ["launch", "review"]) errors.push(...templateErrors(raw.templates?.[k], `templates.${k}`));
+  else {
+    for (const k of ["launch", "review"]) errors.push(...templateErrors(raw.templates?.[k], `templates.${k}`));
+    errors.push(...reviewerErrors(raw.templates?.reviewers, "templates.reviewers")); // the review board (#57 D4)
+  }
   return { config: raw, profile: errors.length ? null : profiles[active], profileNames: Object.keys(profiles), templates: isObj(raw.templates) ? raw.templates : {}, vimKeys: raw.vimKeys === true, errors };
 }

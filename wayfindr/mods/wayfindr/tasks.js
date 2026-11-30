@@ -2,15 +2,16 @@
 // Herdr imports, so it runs under node for tests. Wayfindr derives Tasks from spaces() and agents() on its
 // 2 s timer and keeps one file per Task under data/wayfindr/tasks/<key>.json in Herdr's home:
 // { version: 1, key, space, title, ticket: { profile, board, id } | null, phase, phases, last: { status, at }, archived,
-//   folders, help, kickback, reports, findings }
+//   folders, help, kickback, reports, findings, reviewRuns }
 // `last` is the most urgent agent status Wayfindr last saw in the space (null: no agent) and when it changed.
 // `phases`: the Task's phase list (its template's, #56), without new and done. `folders`: every pane folder seen in
 // the space and the Launch worktrees, which the CLI (wayfindr.mjs) matches its working folder against.
 // `help`: { text, at, from: "agent" | "herdr" } or null. `kickback`: { from, text, at } or null.
-// Reports are { phase, text, at, from: "agent" | "person" }. Times are ms.
+// Reports are { phase, text, at, from: "agent" | "person" }. Findings are { reviewer, file, line, severity, text, at }.
+// `reviewRuns`: the review board's runs (#57 D3), { at, reviewers: [names] }, the newest 10. Times are ms.
 // The agents and the PR are derived, never stored. Only Wayfindr writes Task files: the CLI queues requests in
 // data/wayfindr/tasks/inbox/ and Wayfindr applies them (applyRequest).
-import { ticketFolder, since, TEMPLATE_PHASES, DEFAULT_TEMPLATE_PHASES } from "./launch.js";
+import { ticketFolder, since, TEMPLATE_PHASES, DEFAULT_TEMPLATE_PHASES, ticketDataLines, oneLine } from "./launch.js";
 
 export { since };
 
@@ -23,7 +24,7 @@ export const INBOX_DIR = `${TASKS_DIR}/inbox`;
 export const DEFAULT_PHASES = DEFAULT_TEMPLATE_PHASES;
 /** The phases a template may list, in order. */
 export const LISTABLE = TEMPLATE_PHASES;
-const MAX_FOLDERS = 20, MAX_REPORTS = 50, MAX_FINDINGS = 200;
+const MAX_FOLDERS = 20, MAX_REPORTS = 50, MAX_FINDINGS = 200, MAX_RUNS = 10;
 /** How long a request no Task takes stays in the inbox (D1). */
 export const REQUEST_TTL_MS = 10 * 60_000;
 /** A space id as a file name: every character outside [A-Za-z0-9._-] becomes "_". */
@@ -39,6 +40,7 @@ const validTicket = (t) => isObj(t) && str(t.profile) && str(t.board) && str(t.i
 const validPhases = (v) => Array.isArray(v) && v.length && v.every((p) => LISTABLE.includes(p)) ? LISTABLE.filter((p) => v.includes(p)) : [...DEFAULT_PHASES];
 const validHelp = (h) => isObj(h) && str(h.text) && typeof h.at === "number" && (h.from === "agent" || h.from === "herdr") ? { text: h.text, at: h.at, from: h.from } : null;
 const validKickback = (k) => isObj(k) && typeof k.text === "string" && typeof k.at === "number" && str(k.from) ? { from: k.from, text: k.text, at: k.at } : null;
+const validRun = (r) => isObj(r) && typeof r.at === "number" && Array.isArray(r.reviewers) ? { at: r.at, reviewers: r.reviewers.filter(str) } : null;
 const validLast = (l) => isObj(l) && (l.status === null || l.status in RANK) && typeof l.at === "number" ? { status: l.status, at: l.at } : null;
 
 /** A Task file's text as a Task, or null when it isn't one (unreadable, another version, no key or space). */
@@ -54,20 +56,21 @@ export function parseTask(text) {
     folders: Array.isArray(raw.folders) ? raw.folders.filter(str).slice(-MAX_FOLDERS) : [],
     help: validHelp(raw.help), kickback: validKickback(raw.kickback),
     reports: Array.isArray(raw.reports) ? raw.reports : [], findings: Array.isArray(raw.findings) ? raw.findings : [],
+    reviewRuns: Array.isArray(raw.reviewRuns) ? raw.reviewRuns.map(validRun).filter(Boolean).slice(-MAX_RUNS) : [],
   };
 }
 
 /** The stored fields only: what deriveTasks adds for showing (agent, pr) stays out. */
 export function serializeTask(t) {
-  const { version, key, space, title, ticket, phase, phases, last, archived, folders, help, kickback, reports, findings } = { version: 1, ...t };
+  const { version, key, space, title, ticket, phase, phases, last, archived, folders, help, kickback, reports, findings, reviewRuns } = { version: 1, ...t };
   return JSON.stringify({ version, key, space, title, ticket: ticket ?? null, phase, phases: phases ?? [...DEFAULT_PHASES], last, archived: archived ?? null,
-    folders: folders ?? [], help: help ?? null, kickback: kickback ?? null, reports: reports ?? [], findings: findings ?? [] }, null, 2) + "\n";
+    folders: folders ?? [], help: help ?? null, kickback: kickback ?? null, reports: reports ?? [], findings: findings ?? [], reviewRuns: reviewRuns ?? [] }, null, 2) + "\n";
 }
 
 /** A new Task for a space. */
 export function newTask({ space, title, ticket = null, phase = "new", phases = DEFAULT_PHASES, status = null, folders = [], now }) {
   return { version: 1, key: taskKey(space), space, title: String(title ?? ""), ticket, phase, phases: [...phases], last: { status, at: now }, archived: null,
-    folders: addFolders([], folders), help: null, kickback: null, reports: [], findings: [] };
+    folders: addFolders([], folders), help: null, kickback: null, reports: [], findings: [], reviewRuns: [] };
 }
 
 /** A path for comparing (D3): "\\" as "/", no trailing "/", lower case. */
@@ -324,4 +327,91 @@ export function overlayLine(task, now) {
   if (a?.status === "done") return { tone: "done", text: `finished · ${a.name}${pr}` };
   if (a?.status === "working") return { tone: "working", text: `${task.phase} · ${a.name} · ${since(now - (task.last?.at ?? now))}${pr}` };
   return { tone: "idle", text: `idle · space open${pr}` };
+}
+
+// Review (#57): the findings table, the review board, the Tour and the diff's base. Pure.
+
+const SEVERITY_RANK = { high: 0, medium: 1, low: 2 };
+/** A finding's identity for the table's selection (not stored): its time, reviewer, file, line and text. */
+export const findingId = (f) => JSON.stringify([f?.at ?? 0, f?.reviewer ?? "", f?.file ?? "", f?.line ?? 0, f?.text ?? ""]);
+/** The findings table's order (D2): high, medium, low (anything else last), then oldest first. A new array. */
+export const orderFindings = (findings) => [...(findings ?? [])].sort((x, y) =>
+  (SEVERITY_RANK[x?.severity] ?? 3) - (SEVERITY_RANK[y?.severity] ?? 3) || (x?.at ?? 0) - (y?.at ?? 0));
+
+/** The kickback box's text for the selected findings (D2): one "- <file>:<line> <text>" line each, then an empty line for the person's words. */
+export function kickbackLines(findings) {
+  const lines = (findings ?? []).map((f) => `- ${oneLine(f.file)}:${Number(f.line) || 0} ${oneLine(f.text)}`);
+  return lines.length ? `${lines.join("\n")}\n` : "";
+}
+
+/** The phases the review keys work in (D3): `d` and `v` in test and review; `t` there and in pr. */
+export const canDiff = (task) => Boolean(task) && ["test", "review"].includes(task.phase);
+export const canTour = (task) => Boolean(task) && ["test", "review", "pr"].includes(task.phase);
+export const canReviewBoard = canDiff;
+
+/** A review board run recorded on the Task (D3): the newest MAX_RUNS kept. */
+export const recordReviewRun = (task, reviewers, now) => ({ ...task, reviewRuns: keep(task.reviewRuns, { at: now, reviewers: [...reviewers] }, MAX_RUNS) });
+
+/** A reviewer's tab name (D3). */
+export const reviewerTab = (name) => `Review: ${name}`;
+/** The reviewer tabs open in a space now: the names of its tabs that are reviewerTab(name) for one of `names`. */
+export function openReviewerTabs(space, names) {
+  const want = new Set((names ?? []).map(reviewerTab));
+  return (space?.tabs ?? []).map((x) => x.name).filter((n) => want.has(n));
+}
+
+/**
+ * The diff's base (D3) from git's answers as text: `originHead` is `git symbolic-ref --short refs/remotes/origin/HEAD`'s
+ * stdout ("origin/main", or "" when there is none), `branches` is `git branch --list main master --format=%(refname:short)`'s.
+ * origin/HEAD, else main, else master, else null.
+ */
+export function diffBase(originHead, branches) {
+  const head = String(originHead ?? "").trim();
+  if (/^[A-Za-z0-9._/-]+$/.test(head) && !head.startsWith("-")) return head;
+  const list = String(branches ?? "").split(/\r?\n/).map((l) => l.trim());
+  return list.includes("main") ? "main" : list.includes("master") ? "master" : null;
+}
+
+/** Whether the Task's PR is a GitHub one (its id "repo#n"; Azure's are "repo!n"). */
+export const isGithubPr = (pr) => Boolean(pr) && /#\d+$/.test(String(pr.id ?? ""));
+export const AZURE_TOUR_NOTE = "Tourist reviews GitHub Pull Requests only; touring the branch";
+export const TOURIST_INSTALL = "Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/CodeyPacker/herdr-mods/tree/main/tourist";
+
+/**
+ * What `t` opens (D3): Tourist's props for the Task's worktree `folder`, and a note to show (or null). A Task in PR on a
+ * GitHub PR gets that PR's review ({ folder, pr }); every other Task, and an Azure PR (with AZURE_TOUR_NOTE), the branch tour.
+ */
+export function tourFor(task, folder) {
+  if (task?.phase === "pr" && task.pr) {
+    if (isGithubPr(task.pr)) return { props: { folder, pr: Number(task.pr.number) }, note: null };
+    return { props: { folder, scope: "branch" }, note: AZURE_TOUR_NOTE };
+  }
+  return { props: { folder, scope: "branch" }, note: null };
+}
+/** The Tour tab's name (D3). */
+export const tourTab = (task) => `Tour ${oneLine(task?.title ?? "")}`.slice(0, 40).trim();
+
+/**
+ * A reviewer's first message (D3, D4): its prompt; for "spec", the Ticket as Launch sends it (or a line saying it isn't
+ * loaded) and the Task's reports; then the diff scope, the Reporting lines and the rule.
+ * reviewer: { name, prompt }. task: the Task. scope: { folder, base, branch }. cli: wayfindr.mjs's path as the space's
+ * machine spells it. ticket: the linked Ticket's full data, or null when not loaded.
+ */
+export function reviewerPrompt(reviewer, task, { folder, base, branch = null }, cli, ticket = null) {
+  const lines = [reviewer.prompt, ""];
+  if (reviewer.name === "spec") {
+    if (ticket) lines.push(...ticketDataLines(ticket), "");
+    else if (task.ticket) lines.push(`The Task is for Ticket ${task.ticket.id}, which Wayfindr hasn't loaded: read its acceptance criteria from the tracker yourself.`, "");
+    else lines.push("The Task has no Ticket: use the Task's reports as the criteria.", "");
+    const reports = (task.reports ?? []).slice(-10);
+    lines.push("## The Task's reports", ...(reports.length ? reports.map((r) => `- ${r.phase} · ${r.from}: ${oneLine(r.text)}`) : ["None."]), "");
+  }
+  const node = `node "${cli}"`;
+  lines.push("## What to review",
+    `The branch${branch ? ` ${oneLine(branch)}` : ""} in ${folder}, against ${base}: \`git diff --merge-base ${base}\` there, and the untracked files \`git status\` lists.`, "",
+    "## Reporting", "Run these from that folder. A file path is relative to the repository's root.",
+    `- For each finding: ${node} finding --task ${task.key} --reviewer ${reviewer.name} --file <path> --line <n> --severity <low|medium|high> "<text>"`,
+    `- Once, at the end: ${node} report --task ${task.key} "${reviewer.name} review: <summary>"`, "",
+    "Do not change any file. Do not post anything anywhere.");
+  return lines.join("\n");
 }

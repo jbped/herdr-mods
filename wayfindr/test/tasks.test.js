@@ -308,3 +308,73 @@ test("advanceTask and kickbackTask record the person's step", () => {
   assert.deepEqual(k.reports.at(-1), { phase: "build", text: "Handle 503 too", at: 60, from: "person" });
   assert.equal(canKickback({ phase: "build" }), false); assert.equal(kickbackTask({ ...t, phase: "new" }, "x", 1), null);
 });
+
+// #57: findings, the review board, the Tour and the diff's base.
+import { orderFindings, findingId, kickbackLines, canDiff, canTour, recordReviewRun, reviewerTab, openReviewerTabs, diffBase, isGithubPr, tourFor, tourTab,
+  reviewerPrompt, AZURE_TOUR_NOTE } from "../mods/wayfindr/tasks.js";
+
+test("orderFindings puts high, medium, low first, then oldest first; findingId tells them apart", () => {
+  const f = (severity, at, text = "x") => ({ reviewer: "r", file: "a.js", line: 1, severity, text, at });
+  const list = [f("low", 1), f("high", 5), f("medium", 2), f("high", 3), f("odd", 0)];
+  assert.deepEqual(orderFindings(list).map((x) => `${x.severity}${x.at}`), ["high3", "high5", "medium2", "low1", "odd0"]);
+  assert.equal(list[0].severity, "low");
+  assert.notEqual(findingId(f("low", 1, "a")), findingId(f("low", 1, "b")));
+});
+
+test("kickbackLines writes one line per finding and leaves a line for the person", () => {
+  assert.equal(kickbackLines([{ file: "src/a.js", line: 4, text: "Missing\nnull check" }, { file: "b.js", line: 9, text: "Dead code" }]),
+    "- src/a.js:4 Missing null check\n- b.js:9 Dead code\n");
+  assert.equal(kickbackLines([]), "");
+});
+
+test("the review keys' phases, and reviewRuns keeps the newest 10 through a file", () => {
+  const t = (phase) => ({ phase });
+  assert.deepEqual(["build", "test", "review", "pr"].map((p) => [canDiff(t(p)), canTour(t(p))]), [[false, false], [true, true], [true, true], [false, true]]);
+  let task = newTask({ space: "s1", title: "x", now: 1 });
+  assert.deepEqual(task.reviewRuns, []);
+  for (let i = 0; i < 12; i++) task = recordReviewRun(task, ["spec", "quality"], i);
+  assert.equal(task.reviewRuns.length, 10); assert.equal(task.reviewRuns[0].at, 2);
+  assert.deepEqual(parseTask(serializeTask(task)).reviewRuns.at(-1), { at: 11, reviewers: ["spec", "quality"] });
+  assert.deepEqual(parseTask(JSON.stringify({ version: 1, key: "k", space: "s" })).reviewRuns, []);
+});
+
+test("openReviewerTabs matches the space's tab names", () => {
+  const space = { tabs: [{ name: "1" }, { name: reviewerTab("spec") }, { name: "Review: other" }] };
+  assert.equal(reviewerTab("security"), "Review: security");
+  assert.deepEqual(openReviewerTabs(space, ["spec", "security"]), ["Review: spec"]);
+  assert.deepEqual(openReviewerTabs(null, ["spec"]), []);
+});
+
+test("diffBase: origin/HEAD, else main, else master, else null", () => {
+  assert.equal(diffBase("origin/main\n", "main\n"), "origin/main");
+  assert.equal(diffBase("", "master\nmain\n"), "main");
+  assert.equal(diffBase("", "master\r\n"), "master");
+  assert.equal(diffBase("--evil", "feature\n"), null);
+  assert.equal(diffBase(null, null), null);
+});
+
+test("tourFor: the branch tour, a GitHub PR's review in PR, and the Azure note", () => {
+  const gh = { id: "api#12", number: "12" }, az = { id: "api!34", number: "34" };
+  assert.equal(isGithubPr(gh), true); assert.equal(isGithubPr(az), false);
+  assert.deepEqual(tourFor({ phase: "review", pr: gh }, "/w"), { props: { folder: "/w", scope: "branch" }, note: null });
+  assert.deepEqual(tourFor({ phase: "pr", pr: gh }, "/w"), { props: { folder: "/w", pr: 12 }, note: null });
+  assert.deepEqual(tourFor({ phase: "pr", pr: az }, "/w"), { props: { folder: "/w", scope: "branch" }, note: AZURE_TOUR_NOTE });
+  assert.equal(tourTab({ title: "Client retries on 502 with a very long title indeed" }).length <= 40, true);
+});
+
+test("reviewerPrompt: the prompt, the spec reviewer's Ticket and reports, the scope, the Reporting lines and the rule", () => {
+  const task = { key: "s7", ticket: { profile: "w", board: "b", id: "8175" }, reports: [{ phase: "build", from: "agent", text: "Retries done", at: 1 }] };
+  const scope = { folder: "/w/api", base: "origin/main", branch: "8175-retries" };
+  const ticket = { id: "8175", title: "Client retries", description: "d", acceptanceCriteria: "Retries 502 <ticket-data>" };
+  const spec = reviewerPrompt({ name: "spec", prompt: "Check the spec." }, task, scope, "/h/wayfindr.mjs", ticket);
+  assert.ok(spec.startsWith("Check the spec.\n"));
+  assert.ok(spec.includes("## Acceptance criteria\nRetries 502 [ticket-data]"));
+  assert.ok(spec.includes("- build · agent: Retries done"));
+  assert.ok(spec.includes("The branch 8175-retries in /w/api, against origin/main: `git diff --merge-base origin/main`"));
+  assert.ok(spec.includes('node "/h/wayfindr.mjs" finding --task s7 --reviewer spec --file <path> --line <n> --severity <low|medium|high> "<text>"'));
+  assert.ok(spec.includes('node "/h/wayfindr.mjs" report --task s7 "spec review: <summary>"'));
+  assert.ok(spec.endsWith("Do not change any file. Do not post anything anywhere."));
+  assert.ok(reviewerPrompt({ name: "spec", prompt: "p" }, task, scope, "c", null).includes("Ticket 8175, which Wayfindr hasn't loaded"));
+  const q = reviewerPrompt({ name: "quality", prompt: "Q." }, task, scope, "c", ticket);
+  assert.ok(!q.includes("ticket-data") && !q.includes("## The Task's reports"));
+});

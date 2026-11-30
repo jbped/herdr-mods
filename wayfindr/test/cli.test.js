@@ -65,6 +65,20 @@ test("every write takes --task, task new takes --ticket, finding its flags", () 
   rmSync(h, { recursive: true });
 });
 
+test("finding takes --reviewer; without --file or --line it is a usage error", () => {
+  const h = home();
+  const r = run(h, ["finding", "--reviewer", "security", "--file", "a.js", "--line", "9", "--severity", "medium", "Token", "logged"]);
+  assert.equal(r.status, 0);
+  const [req] = readdirSync(inbox(h)).map((n) => JSON.parse(readFileSync(join(inbox(h), n), "utf8")));
+  assert.equal(req.reviewer, "security"); assert.deepEqual(req.args, { file: "a.js", line: 9, severity: "medium", text: "Token logged" });
+  for (const bad of [["finding", "--line", "2", "--severity", "low", "x"], ["finding", "--file", "a.js", "--severity", "low", "x"],
+    ["finding", "--reviewer", "two words", "--file", "a.js", "--line", "2", "--severity", "low", "x"], ["report", "--reviewer", "spec", "x"]]) {
+    const b = run(h, bad);
+    assert.equal(b.status, 1, bad.join(" ")); assert.equal(b.stdout, "");
+  }
+  rmSync(h, { recursive: true });
+});
+
 test("show prints the Task as text, and --json clips findings longer than 200 characters", () => {
   const h = home();
   writeTask(h, { key: "inner", space: "s2", title: "Inner", folders: [join(h, "repo")], reports: [{ phase: "build", text: "started", at: 1, from: "agent" }],

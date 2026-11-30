@@ -149,3 +149,19 @@ test("parseConfig checks templates.launch.phases and a Board's launch.phases (#5
   assert.ok(cfg({ launch: { phases: ["review", "build"] } }).errors.some((e) => /^templates\.launch\.phases: /.test(e)));
   assert.ok(cfg(undefined, { phases: ["done"] }).errors.some((e) => /boards\[0\]\.launch\.phases: /.test(e)));
 });
+
+test("templates.reviewers: a list of named reviewers with prompts and agent fields (#57 D4)", async () => {
+  const { reviewersOf, DEFAULT_REVIEWERS } = await import("../mods/wayfindr/launch.js");
+  const cfg = (reviewers) => JSON.stringify({ profiles: { w: {} }, templates: { reviewers } });
+  assert.deepEqual(parseConfig(cfg([{ name: "spec", prompt: "p" }, { name: "perf", prompt: "q", agent: "codex", model: "o3", args: ["--x"] }]), "linux").errors, []);
+  const errs = parseConfig(cfg([{ name: "two words", prompt: "p" }, { name: "a", prompt: "" }, { name: "a", prompt: "p", agent: "rm -rf" }, 3]), "linux").errors;
+  assert.ok(errs.some((e) => e.startsWith("templates.reviewers[0].name")));
+  assert.ok(errs.some((e) => e.startsWith("templates.reviewers[1].prompt")));
+  assert.ok(errs.some((e) => e.startsWith("templates.reviewers[2].name") && e.includes("twice")));
+  assert.ok(errs.some((e) => e.startsWith("templates.reviewers[2].agent")));
+  assert.ok(errs.some((e) => e.startsWith("templates.reviewers[3]")));
+  assert.ok(parseConfig(cfg([]), "linux").errors.some((e) => e.startsWith("templates.reviewers")));
+  assert.deepEqual(reviewersOf({}).map((r) => r.name), ["spec", "quality", "security"]);
+  assert.equal(reviewersOf({ reviewers: [{ name: "x", prompt: "y" }] })[0].name, "x");
+  assert.equal(DEFAULT_REVIEWERS.length, 3);
+});
