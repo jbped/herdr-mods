@@ -6,14 +6,14 @@
 // "findings" (the Task panel's Findings table has the keys, #57), "move" (the Move list open), "launch" (the Launch
 // card open), "prs" (the Pull Request list), "pr" (the overlay or the pane copy), "review" (the Post review
 // screen), "confirm" (the Post confirm), "help" (the "?" list), "settings".
-// Facts, all booleans: url, canLaunch, canReview, canUpdate, canMove, canComment, canPost, pane, full,
+// Facts, all booleans: hasRows (in "launch": the card has repos), url, canLaunch, canReview, canUpdate, canMove, canComment, canPost, pane, full,
 // hasFile (a file is shown, not the Overview), hasRows, hasTask (the open Ticket has a Task), canAdvance and canKickback
 // (the open Ticket's Task, or the Task under the Tasks cursor, sits at a gate: `a` and `b`, #56), vim.
 // The review keys (#57 D3), for the Task under the cursor: canDiff (`d`), canTour (`t`), canBoard (`v`); and in the Task
 // panel hasFindings (enter gives the Findings table the keys), hasTicket (`t` opens the Ticket where it isn't a Tour) and
 // hasMove (#58 D3: `m` asks the Task's pending card move, or the move when the Board is behind). In "pr", f is "full" (the overlay) or "zoom" (the pane copy). In "review", canPost means the review is ready to post.
 // `nextProfile` is a string, the Profile that P switches to, or null with one Profile. `vim` is the "vimKeys" setting (D13). Off, only the keys Wayfindr had before work: arrows, home, end, enter,
-// esc, shift-left/right, ctrl-n/ctrl-p, and v/p/f in the overlay. No letters, q, g/G, ? or letter jumps.
+// esc, shift-left/right, ctrl-n/ctrl-p, space (the Launch card's toggle, #59) and v/p/f in the overlay. No letters, q, g/G, ? or letter jumps.
 
 /** The letters the "prs" layer's own keys use, so no Pull Request row gets one as its hint. */
 export const RESERVED = "jkghlsoyrqnv";
@@ -25,7 +25,7 @@ const NAV = {
   "shift-g": "last", end: "last",
 };
 const HELP = new Set(["?", "shift-/"]);
-const PLAIN = new Set(["up", "down", "left", "right", "home", "end", "enter", "escape", "shift-left", "shift-right", "ctrl-n", "ctrl-p"]);
+const PLAIN = new Set(["up", "down", "left", "right", "home", "end", "enter", "escape", "shift-left", "shift-right", "ctrl-n", "ctrl-p", "space"]);
 const LAYERS = ["board", "ticket", "tasks", "task", "findings", "move", "launch", "prs", "pr", "review", "confirm", "help", "settings"];
 
 const act = (action, arg) => (arg === undefined ? { action } : { action, arg });
@@ -51,7 +51,9 @@ export function keyAction(layer, k, facts = {}) {
     if (k === "n" || k === "q" || k === "escape") return act("no");
     return null;
   }
-  if (layer === "launch") {
+  if (layer === "launch") { // the Launch card (#59 D4): a row cursor over its repos
+    if (NAV[k]) return when(f.hasRows, NAV[k]);
+    if (k === "space" || k === "x") return when(f.hasRows, "toggle");
     if (k === "enter") return act("start");
     if (k === "q" || k === "escape") return act("close");
     return null;
@@ -170,7 +172,8 @@ const ALL = {
   findings: [["up/down", "finding"], ["home/end", "first / last"], ["esc", "back"], ["j/k", "finding"], ["g/G", "first / last"], ["x", "select"],
     ["b", "kick back with them"], ["q", "back"]],
   move: [["up/down", "column"], ["esc", "close"], ["j/k", "column"], ["g/G", "first / last"], ["enter", "move here"], ["q", "close"]],
-  launch: [["enter", "launch"], ["esc", "close"], ["q", "close"]],
+  launch: [["up/down", "repo"], ["home/end", "first / last"], ["esc", "close"], ["j/k", "repo"], ["g/G", "first / last"], ["space", "toggle"], ["x", "toggle"],
+    ["enter", "launch"], ["q", "close"]],
   prs: [["up/down", "move"], ["home/end", "first / last"], ["esc", "close"], ["j/k", "move"], ["a letter", "open that row"], ["g/G", "first / last"], ["enter", "open"], ["s", "review"],
     ["o", "browser"], ["y", "copy URL"], ["tab", "Board"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
   pr: [["up/down", "file"], ["home/end", "Overview / last file"], ["esc", "close"], ["j/k", "file"], ["g/G", "Overview / last file"], ["v", "viewed"], ["c", "checks"], ["p", "post review"],
@@ -189,7 +192,7 @@ const CORE_PLAIN = {
   task: ["up/down", "enter", "esc"],
   findings: ["up/down", "esc"],
   move: ["up/down", "enter", "esc"],
-  launch: ["enter", "esc"],
+  launch: ["up/down", "space", "enter", "esc"],
   prs: ["up/down", "enter", "esc"],
   pr: ["up/down", "v", "p", "esc"],
   review: ["enter", "esc"],
@@ -206,7 +209,7 @@ const CORE = {
   task: ["j/k", "enter", "o", "a", "b", "d", "t", "v", "m", "q"],
   findings: ["j/k", "x", "b", "q"],
   move: ["j/k", "enter", "q"],
-  launch: ["enter", "q"],
+  launch: ["j/k", "space", "enter", "q"],
   prs: ["j/k", "a letter", "enter", "s", "P", "q"],
   pr: ["j/k", "v", "p", "s", "q"],
   review: ["p", "q"],

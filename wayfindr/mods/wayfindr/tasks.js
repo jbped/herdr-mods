@@ -2,7 +2,7 @@
 // Herdr imports, so it runs under node for tests. Wayfindr derives Tasks from spaces() and agents() on its
 // 2 s timer and keeps one file per Task under data/wayfindr/tasks/<key>.json in Herdr's home:
 // { version: 1, key, space, title, ticket: { profile, board, id } | null, phase, phases, last: { status, at }, archived,
-//   folders, help, kickback, reports, findings, reviewRuns, seenColumn, askedMove, pendingMove, seenPr }
+//   folders, help, kickback, reports, findings, reviewRuns, seenColumn, askedMove, pendingMove, seenPr, handoff }
 // `last` is the most urgent agent status Wayfindr last saw in the space (null: no agent) and when it changed.
 // `phases`: the Task's phase list (its template's, #56), without new and done. `folders`: every pane folder seen in
 // the space and the Launch worktrees, which the CLI (wayfindr.mjs) matches its working folder against.
@@ -12,7 +12,7 @@
 // Kanban alignment (#58): `seenColumn` the linked Ticket's column name when Wayfindr last saw it (null: not yet),
 // `askedMove` { phase, at } the phase whose move ask was answered (not asked again until the phase changes),
 // `pendingMove` { phase, at } an agent's phase change waiting for its move ask, `seenPr` { id, updatedAt } the PR
-// state the PR rules last acted on.
+// state the PR rules last acted on. `handoff` (#59 D8): the host path of the handoff file Launch wrote for the Task, or null.
 // The agents and the PR are derived, never stored. Only Wayfindr writes Task files: the CLI queues requests in
 // data/wayfindr/tasks/inbox/ and Wayfindr applies them (applyRequest).
 import { ticketFolder, ticketPrefix, since, TEMPLATE_PHASES, DEFAULT_TEMPLATE_PHASES, ticketDataLines, oneLine } from "./launch.js";
@@ -64,21 +64,22 @@ export function parseTask(text) {
     reports: Array.isArray(raw.reports) ? raw.reports : [], findings: Array.isArray(raw.findings) ? raw.findings : [],
     reviewRuns: Array.isArray(raw.reviewRuns) ? raw.reviewRuns.map(validRun).filter(Boolean).slice(-MAX_RUNS) : [],
     seenColumn: str(raw.seenColumn) ? raw.seenColumn : null, askedMove: validAsk(raw.askedMove), pendingMove: validAsk(raw.pendingMove), seenPr: validSeenPr(raw.seenPr),
+    handoff: str(raw.handoff) ? raw.handoff : null,
   };
 }
 
 /** The stored fields only: what deriveTasks adds for showing (agent, pr) stays out. */
 export function serializeTask(t) {
-  const { version, key, space, title, ticket, phase, phases, last, archived, folders, help, kickback, reports, findings, reviewRuns, seenColumn, askedMove, pendingMove, seenPr } = { version: 1, ...t };
+  const { version, key, space, title, ticket, phase, phases, last, archived, folders, help, kickback, reports, findings, reviewRuns, seenColumn, askedMove, pendingMove, seenPr, handoff } = { version: 1, ...t };
   return JSON.stringify({ version, key, space, title, ticket: ticket ?? null, phase, phases: phases ?? [...DEFAULT_PHASES], last, archived: archived ?? null,
     folders: folders ?? [], help: help ?? null, kickback: kickback ?? null, reports: reports ?? [], findings: findings ?? [], reviewRuns: reviewRuns ?? [],
-    seenColumn: seenColumn ?? null, askedMove: askedMove ?? null, pendingMove: pendingMove ?? null, seenPr: seenPr ?? null }, null, 2) + "\n";
+    seenColumn: seenColumn ?? null, askedMove: askedMove ?? null, pendingMove: pendingMove ?? null, seenPr: seenPr ?? null, handoff: handoff ?? null }, null, 2) + "\n";
 }
 
 /** A new Task for a space. */
 export function newTask({ space, title, ticket = null, phase = "new", phases = DEFAULT_PHASES, status = null, folders = [], now }) {
   return { version: 1, key: taskKey(space), space, title: String(title ?? ""), ticket, phase, phases: [...phases], last: { status, at: now }, archived: null,
-    folders: addFolders([], folders), help: null, kickback: null, reports: [], findings: [], reviewRuns: [], seenColumn: null, askedMove: null, pendingMove: null, seenPr: null };
+    folders: addFolders([], folders), help: null, kickback: null, reports: [], findings: [], reviewRuns: [], seenColumn: null, askedMove: null, pendingMove: null, seenPr: null, handoff: null };
 }
 
 /** A path for comparing (D3): "\\" as "/", no trailing "/", lower case. */
@@ -234,6 +235,9 @@ export function nextPhase(task) {
 /** Whether a relaunch must tell the agent where the Task is (#56 D12): kickback, help, reports, a PR, or a phase past the first. */
 export const hasHistory = (task, pr = null) => Boolean(task) && Boolean(task.kickback || task.help || (task.reports ?? []).length || pr
   || (task.phase !== "new" && task.phase !== phasesOf(task)[0]));
+
+/** What the handoff file shows of a Task (#59 D8): a rewrite is due when this changes. */
+export const handoffShape = (t) => JSON.stringify([t?.phase, t?.phases, t?.kickback, t?.help, t?.findings, t?.reports, t?.key]);
 
 /** Whether `b` can kick a Task back (D10): it is past Build. */
 export const canKickback = (task) => Boolean(task) && !["new", "build"].includes(task.phase);

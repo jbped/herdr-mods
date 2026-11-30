@@ -11,9 +11,9 @@ import { run, exec, layout, props, panes, focused, closeOverlay, shared, setShar
 import { parseConfig, defaultRunner } from "./config.js";
 import { parseWranglr } from "./wranglr.js";
 import { createRunner } from "./runner.js";
-import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, taskWorktrees, renameProfileData } from "./flow.js";
+import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, readOrigins, originsToRead, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, taskWorktrees, renameProfileData } from "./flow.js";
 import * as edits from "./settings.js";
-import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, localAgentArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot, diffPaneName, newModPane } from "./launch.js";
+import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, localAgentArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot, diffPaneName, newModPane, handoffText, parseHandoff, handoffOf, handoffFile } from "./launch.js";
 import { shellInvocation } from "./command.js";
 import { sameRepo, scanRoots } from "./clones.js";
 import { diffRows, longestLine, loadBranchDiff, firstWorktree, branchScope } from "./prdiff.js";
@@ -26,9 +26,9 @@ import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPr
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox,
-  resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
+  resolveTask, spaceForCwd, spaceFolders, addFolders, pathKey, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
   orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard, tourFor, tourTab, TOURIST_INSTALL, reviewerTab, openReviewerTabs, reviewerPrompt, recordReviewRun,
-  boardBehind, boardKickback, seeColumn, moveAsk, answerMove, columnName, unknownColumns, prSignal, prStep, tasksForView, launchWorktrees } from "./tasks.js";
+  boardBehind, boardKickback, seeColumn, moveAsk, answerMove, columnName, unknownColumns, prSignal, prStep, tasksForView, launchWorktrees, handoffShape } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -206,6 +206,8 @@ function checksBadge(checks) {
 }
 
 // Where a Repo's worktrees go, as the Launch card says it. wr: Wranglr's parsed config, or null.
+// A path's last part, for Add repo's list (#59 D4).
+const baseOf = (p) => String(p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 const placementText = (w, wr) => w === "wranglr" ? (wr ? `Wranglr's rule (${wr.worktrees})` : "Herdr's worktrees folder (Wranglr isn't set up)")
   : w === "herdr" ? "Herdr's worktrees folder" : w === "beside" ? "beside the clone" : w;
 
@@ -333,7 +335,9 @@ export default class Wayfindr extends View {
     this.selected = null; // { boardId, summary }: the Ticket in the detail panel
     this.tickets = {}; // ticket key -> { status, data, error }
     this.images = {}; // image url -> { status, file, error }: saved files stay across reloads
-    this.launch = null; // the Launch dialog: { key, selected: repo ids, exists: names | null, status, error, message }
+    this.launch = null; // the Launch card: { key, selected: repo ids, cursor, adding, repos: CARD_SH's rows | null, folder, status, error, message, confirm }
+    this.origins = {}; // clone path -> origin url ("" none), read once per session for Wranglr's rule (#59 D1)
+    this.handoffDue = {}; // Task key -> true: its handoff file is rewritten on the next 2 s pass (#59 D8)
     this.reviews = {}; // pr key -> { status: "busy" | "error" | "choose", message, error, hits }
     this.clones = null; // the clone index, scanned once per session: { status: "loading" | "ok" | "error", list, error, at }
     this.wranglr = null; // Wranglr's worktree rule (parseWranglr), read on reload and before each Launch and Review; null when Wranglr isn't set up
@@ -433,6 +437,7 @@ export default class Wayfindr extends View {
       this.deriveTick(cx);
       this.alignTick(cx);
       this.drainInbox(cx);
+      this.handoffTick(cx);
       const was = this.hidden;
       this.takeRequest(cx);
       this.remakeIfAsked(cx);
@@ -673,6 +678,7 @@ export default class Wayfindr extends View {
     this.prs = null;
     this.found = {};
     this.clones = null;
+    this.origins = {};
     this.cloneFind = {};
     this.statusLists = {};
     this.signIn = null; // account id -> { ok } | { ok: false, reason, command }; null until checked
@@ -720,6 +726,7 @@ export default class Wayfindr extends View {
         }
         const cp = cachedPrs(cache, prsKey(parsed.profile.accounts));
         if (cp) this.prs = { status: "cached", ...cp };
+        if (this.launch?.stale) this.loadLaunchCard(this.launch.ticket, cx); // Add repo saved a Repo (#59 D4)
       }
       this.deriveTick(cx);
       cx.notify();
@@ -874,7 +881,7 @@ export default class Wayfindr extends View {
         }
         const n = found.length;
         if (n) this.asks.push({ id: `worktrees:${key}`, key, text: `Remove ${n} worktree${n === 1 ? "" : "s"}?`, detail: found.join(", "),
-          yes: (cx) => this.removeWorktrees(found, io, cx), no: () => {} });
+          yes: (cx) => this.removeWorktrees(found, io, cx, key), no: () => {} });
         const sp = spaces().find((x) => x.id === task.space);
         if (sp) this.asks.push({ id: `close:${key}`, key, text: "Close the space?", detail: sp.name,
           yes: () => run("space.close", { id: sp.id, confirmed: true }), no: () => {} });
@@ -888,10 +895,13 @@ export default class Wayfindr extends View {
     });
   }
 
-  removeWorktrees(paths, io, cx) {
+  // key: the Task's, whose handoff file goes after the worktrees (#59 D10).
+  removeWorktrees(paths, io, cx, key = null) {
     cx.spawn(async (cx) => {
       try {
         const r = await taskWorktrees(paths, io, true), n = r.removed.length;
+        const handoff = key && this.taskList?.find((x) => x.key === key)?.handoff;
+        if (handoff) { try { await fs.unlink(handoff); } catch { /* gone already */ } }
         this.flash(r.failed.length ? `Removed ${n}; couldn't remove ${r.failed.join(", ")}` : `Removed ${n} ${n === 1 ? "worktree" : "worktrees"}`, cx);
       } catch (e) { this.flash(`Couldn't remove the worktrees: ${String(e.message ?? e).split("\n")[0]}`, cx); }
       cx.notify();
@@ -964,10 +974,80 @@ export default class Wayfindr extends View {
     } catch { /* the next change writes again */ }
   }
 
-  // A Task changed here (a request, a gate key): kept in taskList and written.
+  // A Task changed here (a request, a gate key): kept in taskList and written. A Task with a handoff file whose phase,
+  // kickback, help, findings or reports changed gets the file rewritten on the next 2 s pass (#59 D8).
   putTask(t) {
+    const before = this.taskList?.find((x) => x.key === t.key);
+    if (t.handoff && (!before || before.handoff !== t.handoff || handoffShape(before) !== handoffShape(t))) this.handoffDue[t.key] = true;
     this.taskList = [...(this.taskList ?? []).filter((x) => x.key !== t.key), t];
     return this.writeTask(t);
+  }
+
+  // The due handoff rewrites (#59 D8), main copy only: at most one per Task per pass, in order with the Task's writes.
+  handoffTick(cx) {
+    if (this.paneFor || this.taskList == null || checking()) return;
+    const keys = Object.keys(this.handoffDue);
+    if (!keys.length) return;
+    this.handoffDue = {};
+    for (const key of keys) {
+      const run = (this.taskChain[key] ?? Promise.resolve()).then(() => {
+        const t = this.taskList?.find((x) => x.key === key);
+        return t?.handoff ? this.rewriteHandoff(t) : null;
+      });
+      this.taskChain[key] = run;
+    }
+  }
+
+  // The Ticket's detail when Wayfindr has it loaded (#59 D8), else null.
+  cachedTicket(ref) {
+    const p = this.profile;
+    if (!ref || !p || ref.profile !== p.name) return null;
+    const sum = (this.boards[ref.board]?.data?.tickets ?? []).find((x) => String(x.id) === ref.id);
+    return (sum && this.tickets[sum.key]?.data) || null;
+  }
+
+  // The Launch template for a Task's Ticket's Board: the Board's launch over templates.launch (#59 D7).
+  taskTemplate(task) {
+    const p = this.profile, b = task?.ticket && p?.name === task.ticket.profile ? p.boards.find((x) => x.id === task.ticket.board) : null;
+    return resolveTemplate(DEFAULT_LAUNCH, this.state.templates?.launch, b?.launch);
+  }
+
+  // What the handoff's "Where this Task is" says (S2 D12, #59 D5), or null when the Task has no history.
+  handoffResume(task, phase, branch) {
+    const pr = prForTask(task, this.taskInputs());
+    if (!hasHistory(task, pr)) return null;
+    return { phase, branch, pr, kickback: task.kickback, help: task.help, reports: task.reports ?? [], findings: task.findings ?? [] };
+  }
+
+  // Rewrites a Task's handoff file outside Launch (#59 D8): the Ticket block, the repos and the CLI path come from the
+  // file on disk unless the Ticket's detail is cached; everything else is regenerated. A file that is gone is written
+  // again without the Ticket block.
+  async rewriteHandoff(task) {
+    const path = task.handoff;
+    let cur = null;
+    try { cur = await readTextFile(path); } catch { cur = null; }
+    const kept = parseHandoff(cur), ticket = this.cachedTicket(task.ticket), tpl = this.taskTemplate(task);
+    const branch = /\(branch ([^)]+)\)/.exec((kept.reposLines ?? []).join("\n"))?.[1] ?? null;
+    const text = handoffText({
+      heading: ticket ? { id: ticket.id, title: ticket.title } : kept.heading ?? { id: task.ticket?.id ?? "", title: task.title },
+      ticket, ticketBlock: ticket ? null : kept.ticketBlock, template: tpl,
+      reposLines: kept.reposLines ?? ["Not recorded: the handoff file was gone. Work in the folders this space opened in."],
+      key: task.key, phase: task.phase, phases: phasesOf(task), resume: this.handoffResume(task, task.phase, branch),
+      cli: kept.cli ?? `${appHome()}/mods/wayfindr/wayfindr.mjs`, board: handoffOf(tpl), now: Date.now(),
+    });
+    if (text === cur) return;
+    await this.writeHandoff(path, text, cur);
+  }
+
+  // Atomic as writeTaskNow: compare-and-swap with the text last read, once more with the file's current text.
+  async writeHandoff(path, text, cur) {
+    try {
+      await fs.mkdir(path.replace(/[\\/][^\\/]*$/, ""), { recursive: true });
+      try { await writeTextFile(path, text, cur ?? null); } catch {
+        const now = await readTextFile(path).catch(() => null);
+        await writeTextFile(path, text, now ?? null);
+      }
+    } catch { /* the next change writes again */ }
   }
 
   // The CLI's requests (#56 D1, D3), oldest first, on the 2 s timer in the main copy. Each is applied to its Task
@@ -1017,7 +1097,8 @@ export default class Wayfindr extends View {
   // name), a Task linked to the Ticket with the template's phases (#56 D9) and the Launch worktrees as folders (D4).
   // A relaunch (prior: the Ticket's earlier Task) carries its phase, reports, findings and kickback over (D12).
   // A Task the space has already (derived meanwhile) keeps what it has and gains the rest.
-  recordLaunchTask(name, ticket, cx, { spaceId = null, phases = DEFAULT_LAUNCH.phases, folders = [], prior = null } = {}) {
+  // handoff: the handoff file's host path (#59 D8); notes: the Launch script's notes, recorded as reports from herdr.
+  recordLaunchTask(name, ticket, cx, { spaceId = null, phases = DEFAULT_LAUNCH.phases, folders = [], prior = null, handoff = null, notes = [] } = {}) {
     cx.spawn(async (cx) => {
       for (const end = Date.now() + 15_000; Date.now() < end; await cx.sleep(250)) {
         const sp = spaces().find((x) => (spaceId ? x.id === spaceId : x.name === name));
@@ -1030,6 +1111,9 @@ export default class Wayfindr extends View {
           if (prior) Object.assign(t, { phase: phases.includes(prior.phase) ? prior.phase : phases[0], reports: prior.reports ?? [], findings: prior.findings ?? [], kickback: prior.kickback ?? null });
           else if (t.phase === "new" || !phases.includes(t.phase)) t.phase = phases[0];
         }
+        if (handoff) t.handoff = handoff;
+        const at = Date.now();
+        if (notes.length) t.reports = [...(t.reports ?? []), ...notes.map((text) => ({ phase: t.phase, text, at, from: "herdr" }))].slice(-50);
         await this.putTask(t);
         cx.notify();
         return;
@@ -1669,6 +1753,7 @@ export default class Wayfindr extends View {
           return { hasTask: Boolean(task), canAdvance: Boolean(nextPhase(task)), canKickback: canKickback(task) };
         })() };
     }
+    if (layer === "launch") return { hasRows: this.launchRepos().length > 0 }; // the card's row cursor (#59 D4)
     if (layer === "prs") {
       const rows = this.prListRows(), cur = rows.find((r) => r.pr.key === this.prCursor);
       return { hasRows: rows.length > 0, url: Boolean(cur?.pr.url), canReview: Boolean(cur) };
@@ -1733,7 +1818,7 @@ export default class Wayfindr extends View {
     if (layer === "help") this.help = false;
     else if (layer === "settings") this.showView(this.lastView === "settings" ? "board" : this.lastView, cx);
     else if (layer === "move") this.moveOpen = null;
-    else if (layer === "launch") this.launch = null;
+    else if (layer === "launch") { if (this.launch?.adding) this.launch.adding = false; else this.launch = null; } // Add repo's list first (#59 D4)
     else if (layer === "confirm" && this.askShown()) this.answerAsk(false, cx);
     else if (layer === "confirm") { if (this.reviewConfirm) this.reviewConfirm = null; else if (this.launch?.confirm) this.launch.confirm = false; else this.prConfirm = null; }
     else if (layer === "findings") this.findFocus = false;
@@ -1841,8 +1926,16 @@ export default class Wayfindr extends View {
       return;
     }
     if (layer === "launch") {
-      const key = this.launch?.key, tk = key && this.tickets[key]?.data;
+      const L = this.launch, key = L?.key, tk = key && this.tickets[key]?.data, repos = this.launchRepos(), n = repos.length;
       if (action === "start" && tk) this.startLaunch(tk, cx);
+      else if (L && n) { // the row cursor (#59 D4)
+        const at = Math.min(L.cursor ?? 0, n - 1);
+        if (action === "next") L.cursor = Math.min(n - 1, at + 1);
+        else if (action === "prev") L.cursor = Math.max(0, at - 1);
+        else if (action === "first") L.cursor = 0;
+        else if (action === "last") L.cursor = n - 1;
+        else if (action === "toggle") { const id = repos[at].id; L.selected = L.selected.includes(id) ? L.selected.filter((x) => x !== id) : [...L.selected, id]; }
+      }
       return;
     }
     if (layer === "prs") {
@@ -2696,35 +2789,72 @@ export default class Wayfindr extends View {
     return resolveTemplate(DEFAULT_LAUNCH, this.state.templates?.launch, b?.launch);
   }
 
+  // The Launch card (#59 D2, D4): Wranglr's rule, the origins it needs that this session hasn't read (one call, the first
+  // time), then the card script (one call). The clone scan starts for Add repo's list.
   openLaunch(tk, cx) {
     const repos = this.launchRepos();
     const key = this.selected.summary.key;
-    this.launch = { key, selected: repos.map((r) => r.id), exists: null, folder: null, status: "idle" };
-    const io = this.io();
+    this.launch = { key, ticket: { id: tk.id, title: tk.title }, selected: repos.map((r) => r.id), cursor: 0, adding: false, repos: null, folder: null, status: "idle" };
+    this.scanClones(cx);
+    this.loadLaunchCard(tk, cx);
+  }
+
+  // The card's rows from its script; again after Add repo saved a Repo (stale, once the reload has the new Profile).
+  loadLaunchCard(tk, cx) {
+    const repos = this.launchRepos(), key = this.launch.key, io = this.io();
+    this.launch.stale = false;
     cx.spawn(async (cx) => {
-      let exists = [];
-      let folder = null;
       const wr = await this.readWranglr();
-      try { ({ names: exists, folder } = await existingWorktrees(ticketPrefix(tk), ticketFolder(tk), repos.map((r) => ({ path: r.path, name: repoName(r), worktrees: r.worktrees })), io, wr)); } catch { /* shown as not made */ }
+      let card = null;
+      try { card = await existingWorktrees(ticketPrefix(tk), ticketFolder(tk), this.scriptRepos(repos), io, wr, await this.originsFor(repos, wr, io)); } catch { /* shown without paths */ }
       if (this.launch?.key !== key) return;
-      this.launch.exists = exists; this.launch.folder = folder;
+      this.launch.repos = card?.repos ?? []; this.launch.folder = card?.folder ?? null;
       cx.notify();
     });
   }
 
-  addLaunchRepo(cx) {
-    const boardId = this.selected?.boardId, name = this.profile.name;
+  // The Repos as the scripts take them.
+  scriptRepos(repos) { return repos.map((r) => ({ path: r.path, name: repoName(r), worktrees: r.worktrees })); }
+
+  // this.origins with the clones Wranglr's rule needs read in one call when any is missing (#59 D1). A failed read
+  // leaves them unread: the placement falls back to the clone's name.
+  async originsFor(repos, wr, io) {
+    const want = originsToRead(repos, wr, this.origins);
+    if (!want.length) return this.origins;
+    try {
+      const got = await readOrigins(want, io);
+      for (const path of want) this.origins[path] = got[path] ?? "";
+    } catch { /* read again next time */ }
+    return this.origins;
+  }
+
+  // Adds a clone to the Profile and the Board, and selects it on the card. folder: a scanned clone, else (null) the
+  // folder picker's choice.
+  addLaunchRepo(cx, folder = null) {
+    const boardId = this.selected?.boardId, name = this.profile.name, tk = this.launch?.ticket;
+    if (this.launch) this.launch.adding = false;
     cx.spawn(async (cx) => {
-      const folder = await pickFolder({ prompt: "Pick a local clone for this Board" });
-      if (!folder || this.profile?.name !== name) return; // none picked, or a reload replaced the Profile meanwhile
+      const path = folder ?? await pickFolder({ prompt: "Pick a local clone for this Board" });
+      if (!path || this.profile?.name !== name) return; // none picked, or a reload replaced the Profile meanwhile
       let id = null;
-      this.saveConfig((raw) => { const r = edits.addRepo(raw, name, { path: folder, boardId }); id = r.id; return r.raw; }, cx, {
-        after: () => { if (this.launch && id && !this.launch.selected.includes(id)) this.launch.selected.push(id); },
+      this.saveConfig((raw) => { const r = edits.addRepo(raw, name, { path, boardId }); id = r.id; return r.raw; }, cx, {
+        after: () => {
+          if (this.launch && id && !this.launch.selected.includes(id)) this.launch.selected.push(id);
+          if (this.launch && tk) this.launch.stale = true; // its worktree row, once the reload has the Repo
+        },
       });
     });
   }
 
+  // Add repo's list (#59 D4): the scanned clones that are not Repos of the Profile yet.
+  addableClones() {
+    const have = new Set((this.profile?.repos ?? []).map((r) => pathKey(r.path)));
+    return (this.clones?.list ?? []).filter((c) => c.kind !== "worktree" && !have.has(pathKey(c.path)));
+  }
+
   // `confirmed`: Yes on "This Task is Done. Launch again?" (#56 D12).
+  // One runner call before space.new (#59 D3): the Launch script makes the worktrees and spells the CLI's and the handoff
+  // file's paths for the space's machine. The handoff file is written before the space opens; the first message names it.
   startLaunch(tk, cx, { confirmed = false } = {}) {
     const L = this.launch, p = this.profile;
     if (!L || L.status === "busy") return;
@@ -2742,25 +2872,32 @@ export default class Wayfindr extends View {
     try { argv = agentArgv(tpl); } catch (e) { L.status = "error"; L.error = String(e.message ?? e); return; }
     const prefix = ticketPrefix(tk), folder = ticketFolder(tk), phases = phasesOf({ phases: tpl.phases });
     L.status = "busy"; L.message = repos.length ? "Making worktrees…" : "Starting…"; L.error = null;
-    const io = this.io(), runner = p.runner;
+    const io = this.io(), runner = p.runner, home = appHome().replace(/\\/g, "/");
+    // The handoff file: the earlier Task's, else named after the Launch folder (the card's, an earlier Launch's by prefix).
+    const handoff = prior?.handoff ?? handoffFile(home, L.folder ?? folder);
+    const cli = `${home}/mods/wayfindr/wayfindr.mjs`;
     cx.spawn(async (cx) => {
       try {
         // An earlier Launch's folder and branch are reused when the title has changed since.
         const wr = await this.readWranglr();
-        const made = await makeLaunchWorktrees(prefix, folder, repos.map((r) => ({ path: r.path, name: repoName(r), worktrees: r.worktrees })), io, wr);
+        const origins = await this.originsFor(repos, wr, io);
+        const made = await makeLaunchWorktrees(prefix, folder, this.scriptRepos(repos), io, wr, { origins, cli, handoff });
         const info = repos.map((r) => ({ id: r.id, branch: made.branch, worktree: made.worktrees?.[repoName(r)] ?? `${made.path}/${repoName(r)}` }));
         // On the runner's machine when Herdr has it (the agent runs there directly), else this computer.
         const target = spaceTarget(runner, herdrWindow().platform, p.machine, machines().map((m) => m.name), made.path, made.space, argv);
         // A relaunch tells the agent where the Task is (D12); a Done one starts over at its first phase.
-        const pr = prior ? prForTask(prior, this.taskInputs()) : null;
-        const resume = prior && hasHistory(prior, pr) ? { phase: phases.includes(prior.phase) ? prior.phase : phases[0], branch: made.branch, pr,
-          kickback: prior.kickback, help: prior.help, last: (prior.reports ?? []).at(-1) ?? null } : null;
-        // The Task's key is its space's id, which space.new gives only after the message is sent: the agent's
-        // commands find the Task by the worktree folders, which recordLaunchTask stores.
-        const report = { cli: await this.cliPath(io), key: null, phases };
-        const spaceId = await this.newSpace({ name, ...target, task: launchPrompt(tk, info, tpl, { report, resume }) });
+        const phase = prior && phases.includes(prior.phase) ? prior.phase : phases[0];
+        const resume = prior ? this.handoffResume(prior, phase, made.branch) : null;
+        // The Task's key is its space's id, which space.new gives only after the message is sent: the file is written
+        // again with the key once recordLaunchTask stores the Task.
+        const text = handoffText({ heading: tk, ticket: tk, template: tpl, repos: info, key: null, phase, phases, resume,
+          cli: made.cli ?? cli, board: handoffOf(tpl), now: Date.now() });
+        let cur = null;
+        try { cur = await readTextFile(handoff); } catch { cur = null; }
+        await this.writeHandoff(handoff, text, cur);
+        const spaceId = await this.newSpace({ name, ...target, task: launchPrompt(tk, tpl, made.handoff ?? handoff) });
         const folders = [...info.map((r) => r.worktree), made.path].filter(Boolean);
-        this.recordLaunchTask(name, ref, cx, { spaceId, phases, folders, prior: resume ? prior : null });
+        this.recordLaunchTask(name, ref, cx, { spaceId, phases, folders, prior: resume ? prior : null, handoff, notes: made.notes });
         if (this.launch === L) this.launch = null;
         this.close_(cx); // the space is what you came for
       } catch (e) {
@@ -2770,24 +2907,42 @@ export default class Wayfindr extends View {
     });
   }
 
+  // The machine the Launch space opens on, for the card's note: Herdr's name for it, or "this computer".
+  launchMachine() {
+    const p = this.profile;
+    try { return spaceTarget(p.runner, herdrWindow().platform, p.machine, machines().map((m) => m.name), "", "", ["x"]).machine || "this computer"; } catch { return p.machine ?? "this computer"; }
+  }
+
+  // The card (#59 D4): the note line, one row per repo (checkbox, name, its worktree, exists or new), Add repo's list.
   launchCard(t, tk) {
     const L = this.launch, repos = this.launchRepos(), tpl = this.launchTemplate();
     const note = (text, color = t.dim) => div().text_size(12).text_color(color).child(text);
-    const exists = (r) => L.exists?.includes(repoName(r));
     const open = spaces().find((x) => x.name?.startsWith(`${tk.id} `) || x.name === launchSpaceName(tk));
+    const row = (r) => L.repos?.find((x) => x.name === repoName(r)) ?? null;
+    const toggle = (r) => { L.selected = L.selected.includes(r.id) ? L.selected.filter((x) => x !== r.id) : [...L.selected, r.id]; };
+    const cursor = Math.min(L.cursor ?? 0, Math.max(0, repos.length - 1));
+    const adds = this.addableClones(), scanning = this.clones?.status === "loading";
+    const pickRow = (id, label, onClick) => h_flex().id(id).px(10).h(26).items_center().rounded(4).text_size(12).text_color(t.muted).cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click((_e, cx) => { onClick(cx); cx.notify(); })
+      .child(div().flex_1().min_w(0).truncate().text_ellipsis_start().child(label));
+    const addList = v_flex().id("wf-launch-add-list").min_w(320).max_w(560).p(4).rounded(6).bg(t.popover).border_1().border_color(t.border).on_mouse_down("left", stop).on_scroll_wheel(stop)
+      .when(scanning, (el) => el.child(h_flex().px(10).h(26).items_center().text_size(12).text_color(t.dim).child("Scanning…")))
+      .children(adds.map((c, i) => pickRow(`wf-launch-add-${i}`, `${baseOf(c.path)} · ${c.path}`, (cx) => this.addLaunchRepo(cx, c.path))))
+      .child(pickRow("wf-launch-add-pick", "Pick folder…", (cx) => this.addLaunchRepo(cx)));
+    const addButton = button("wf-launch-add", "Add repo…", t, (cx) => { L.adding = !L.adding; if (L.adding) this.scanClones(cx); cx.notify(); }, { on: Boolean(L.adding) });
     return v_flex().id("wf-launch-card").p(12).gap(8).rounded(8).bg(t.surface).border_1().border_color(t.accent)
       .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Launch"))
       .child(note(open ? `The space "${open.name}" is open. Launch selects it.`
-        : `A space with ${tpl.agent}${tpl.model ? ` (${tpl.model})` : ""} on branch ${L.folder ?? ticketFolder(tk)}.`))
-      .children(repos.length ? repos.map((r) => h_flex().gap(8).items_center()
-        .child(checkRow(`wf-launch-r-${r.id}`, L.selected.includes(r.id), r.id, t, (cx) => {
-          L.selected = L.selected.includes(r.id) ? L.selected.filter((x) => x !== r.id) : [...L.selected, r.id]; cx.notify();
-        }))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(r.path))
-        .child(div().flex_none().max_w(220).truncate().text_size(11).text_color(t.dim).child(placementText(r.worktrees, this.wranglr)))
-        .child(note(L.exists == null ? "" : exists(r) ? "worktree exists" : ""))) : [note("No repos for this Board yet. Add a local clone, or launch without one.")])
+        : `Branch ${L.folder ?? ticketFolder(tk)} · ${tpl.agent}${tpl.model ? ` (${tpl.model})` : ""} · ${this.launchMachine()}`))
+      .children(repos.length ? repos.map((r, i) => {
+        const w = row(r), keyed = this.kb && i === cursor;
+        return h_flex().id(`wf-launch-row-${r.id}`).gap(8).items_center().rounded(6).border_1().border_color(keyed ? t.accent : t.surface)
+          .child(div().w(200).flex_none().child(checkRow(`wf-launch-r-${r.id}`, L.selected.includes(r.id), r.id, t, (cx) => { L.cursor = i; toggle(r); cx.notify(); })))
+          .child(div().flex_1().min_w(0).truncate().text_ellipsis_start().text_size(11).text_color(t.dim).child(w?.path || (L.repos ? "" : "…")))
+          .child(div().flex_none().pr(8).text_size(11).text_color(w?.exists ? t.foreground : t.dim).child(w ? (w.exists ? "exists" : "new") : ""));
+      }) : [note("No repos for this Board yet. Add a local clone, or launch without one.")])
       .child(h_flex().gap(8).items_center()
-        .child(button("wf-launch-add", "Add repo…", t, (cx) => this.addLaunchRepo(cx)))
+        .child(Popup.new("wf-launch-add-pop", addButton).anchor("bottom_left").when(Boolean(L.adding), (el) => el.content(addList)))
         .child(div().flex_1())
         .when(L.status === "busy", (el) => el.child(note(L.message ?? "Working…")))
         .when(!L.confirm, (el) => el.child(button("wf-launch-go", open ? "Show space" : "Launch", t, (cx) => { this.startLaunch(tk, cx); cx.notify(); }, { on: true }))))

@@ -161,3 +161,13 @@ test("launch.handoff: a string or a list of strings, on templates.launch and a B
   assert.equal(handoffOf(resolveTemplate(DEFAULT_LAUNCH, { handoff: "global" }, {})), "global");
   assert.equal(handoffOf(DEFAULT_LAUNCH), null);
 });
+
+test("a Task file keeps its handoff path; handoffShape changes with what the file shows (#59 D8)", async () => {
+  const { newTask, parseTask, serializeTask, handoffShape, kickbackTask } = await import("../mods/wayfindr/tasks.js");
+  const t = { ...newTask({ space: "s1", title: "8175 x", phase: "test", phases: ["build", "test"], now: 1 }), handoff: "C:/h/data/wayfindr/handoffs/8175-x.md" };
+  assert.equal(parseTask(serializeTask(t)).handoff, "C:/h/data/wayfindr/handoffs/8175-x.md");
+  assert.equal(parseTask(serializeTask({ ...t, handoff: null })).handoff, null);
+  assert.equal(handoffShape(t), handoffShape({ ...t, last: { status: "working", at: 9 }, folders: ["/x"] }));
+  assert.notEqual(handoffShape(t), handoffShape(kickbackTask(t, "redo", 5)));
+  assert.notEqual(handoffShape(t), handoffShape({ ...t, findings: [{ reviewer: "q", file: "a", line: 1, severity: "low", text: "x", at: 2 }] }));
+});

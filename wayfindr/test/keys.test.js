@@ -73,11 +73,21 @@ test("move: j/k move in the list, enter picks, q and esc close it", () => {
   assert.equal(a("move", "s"), null);
 });
 
-test("launch: enter starts, q and esc close the card", () => {
+test("launch: j/k move the row cursor, space and x toggle, enter starts, q and esc close the card (#59 D4)", () => {
   assert.equal(a("launch", "enter"), "start");
   assert.equal(a("launch", "q"), "close");
   assert.equal(a("launch", "escape"), "close");
-  assert.equal(a("launch", "j"), null);
+  assert.deepEqual(["j", "k", "down", "up", "g", "shift-g"].map((k) => a("launch", k)), ["next", "prev", "next", "prev", "first", "last"]);
+  assert.equal(a("launch", "space"), "toggle");
+  assert.equal(a("launch", "x"), "toggle");
+  assert.equal(a("launch", "j", { ...ALL_FACTS, hasRows: false }), null); // no repos: nothing to move over
+  assert.equal(a("launch", "space", { ...ALL_FACTS, hasRows: false }), null);
+  // vim off: arrows and space work, j and x don't
+  assert.deepEqual(["down", "space", "j", "x"].map((k) => a("launch", k, PLAIN)), ["next", "toggle", null, null]);
+  assert.deepEqual(coreHints("launch", ALL_FACTS), [["j/k", "repo"], ["space", "toggle"], ["enter", "launch"], ["q", "close"], ["?", "all keys"]]);
+  assert.deepEqual(coreHints("launch", PLAIN), [["up/down", "repo"], ["space", "toggle"], ["enter", "launch"], ["esc", "close"]]);
+  assert.deepEqual(keyHints("launch", ALL_FACTS).map(([l]) => l), ["j/k", "g/G", "space", "x", "enter", "q", "?"]);
+  assert.deepEqual(keyHints("launch", { ...ALL_FACTS, hasRows: false }).map(([l]) => l), ["enter", "q", "?"]);
 });
 
 test("prs: browser, copy, review, views and a letter per row", () => {

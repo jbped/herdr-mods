@@ -139,6 +139,7 @@ function show(task) {
   if (task.ticket) lines.push(`Ticket: ${task.ticket.id} (${task.ticket.board})`);
   const phases = Array.isArray(task.phases) ? task.phases : [];
   lines.push(`Phase: ${task.phase}${phases.length ? `  (phases: ${phases.join(", ")})` : ""}`);
+  if (typeof task.handoff === "string" && task.handoff) lines.push(`handoff ${task.handoff}`); // the handoff file (#59 D9), as the host spells it
   if (task.kickback) lines.push(`Kicked back from ${task.kickback.from} ${age(task.kickback.at)}: ${task.kickback.text}`);
   if (task.help) lines.push(`Waiting on: ${task.help.text} (${task.help.from}, ${age(task.help.at)})`);
   const reports = Array.isArray(task.reports) ? task.reports.slice(-10) : [];

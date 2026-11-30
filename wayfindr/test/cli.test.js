@@ -93,6 +93,15 @@ test("show prints the Task as text, and --json clips findings longer than 200 ch
   rmSync(h, { recursive: true });
 });
 
+test("show prints handoff <path> when the Task has a handoff file (#59 D9)", () => {
+  const h = home();
+  writeTask(h, { key: "k1", space: "s1", title: "T", folders: [], handoff: "C:/h/data/wayfindr/handoffs/8175-x.md" });
+  writeTask(h, { key: "k2", space: "s2", title: "U", folders: [] });
+  assert.match(run(h, ["show", "--task", "k1"]).stdout, /^Phase: build {2}\(phases: build, test\)\nhandoff C:\/h\/data\/wayfindr\/handoffs\/8175-x\.md$/m);
+  assert.doesNotMatch(run(h, ["show", "--task", "k2"]).stdout, /handoff/);
+  rmSync(h, { recursive: true });
+});
+
 test("show by folder: the longest folder wins, case-insensitively with \\ as /", () => {
   const h = home(), deep = join(h, "repo", "sub");
   mkdirSync(deep, { recursive: true });
