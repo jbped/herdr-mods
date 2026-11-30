@@ -6,7 +6,8 @@
 // card open), "prs" (the Pull Request list), "pr" (the overlay or the pane copy), "review" (the Post review
 // screen), "confirm" (the Post confirm), "help" (the "?" list), "settings".
 // Facts, all booleans: url, canLaunch, canReview, canUpdate, canMove, canComment, canPost, pane, full,
-// hasFile (a file is shown, not the Overview), hasRows, hasTask (the open Ticket has a Task), vim. In "pr", f is "full" (the overlay) or "zoom" (the pane copy). In "review", canPost means the review is ready to post.
+// hasFile (a file is shown, not the Overview), hasRows, hasTask (the open Ticket has a Task), canAdvance and canKickback
+// (the open Ticket's Task, or the Task under the Tasks cursor, sits at a gate: `a` and `b`, #56), vim. In "pr", f is "full" (the overlay) or "zoom" (the pane copy). In "review", canPost means the review is ready to post.
 // `nextProfile` is a string, the Profile that P switches to, or null with one Profile. `vim` is the "vimKeys" setting (D13). Off, only the keys Wayfindr had before work: arrows, home, end, enter,
 // esc, shift-left/right, ctrl-n/ctrl-p, and v/p/f in the overlay. No letters, q, g/G, ? or letter jumps.
 
@@ -95,6 +96,8 @@ export function keyAction(layer, k, facts = {}) {
     if (k === "h" || k === "left") return when(f.hasRows, "colPrev");
     if (k === "l" || k === "right") return when(f.hasRows, "colNext");
     if (k === "o") return when(f.hasRows, "space");
+    if (k === "a") return when(f.canAdvance, "advance"); // the gates (#56 D10)
+    if (k === "b") return when(f.canKickback, "kickback");
     if (k === "f") return act("filter");
     if (k === "tab") return act("toggleView");
     if (k === "q" || k === "escape") return act("close");
@@ -103,6 +106,8 @@ export function keyAction(layer, k, facts = {}) {
   if (layer === "board" || layer === "ticket") {
     if (NAV[k] || k === "enter") return when(f.hasRows, NAV[k] ?? "open");
     if (layer === "ticket" && k === "o" && f.hasTask) return act("space"); // the Task's space (D8)
+    if (layer === "ticket" && k === "a") return when(f.hasTask && f.canAdvance, "advance"); // the gates (#56 D10)
+    if (layer === "ticket" && k === "b") return when(f.hasTask && f.canKickback, "kickback");
     if (k === "h" || k === "left") return when(f.hasRows, "colPrev");
     if (k === "l" || k === "right") return when(f.hasRows, "colNext");
     if (k === "shift-h" || k === "shift-left") return when(f.canMove, "moveLeft");
@@ -138,10 +143,10 @@ const ALL = {
     ["s", "launch"], ["o", "browser"], ["y", "copy URL"], ["tab", "Tasks"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
   ticket: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["shift-left/right", "move card"], ["esc", "close"],
     ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["H/L", "move card"],
-    ["c", "comment"], ["e", "edit title"], ["m", "move to"], ["s", "launch"], ["o", "browser"], ["y", "copy URL"],
+    ["c", "comment"], ["e", "edit title"], ["m", "move to"], ["a", "advance Task"], ["b", "kick back"], ["s", "launch"], ["o", "browser"], ["y", "copy URL"],
     ["tab", "Tasks"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
   tasks: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["esc", "close"],
-    ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["o", "go to space"], ["f", "Needs you"],
+    ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["o", "go to space"], ["a", "advance"], ["b", "kick back"], ["f", "Needs you"],
     ["tab", "Pull Requests"], ["q", "close"]],
   move: [["up/down", "column"], ["esc", "close"], ["j/k", "column"], ["g/G", "first / last"], ["enter", "move here"], ["q", "close"]],
   launch: [["enter", "launch"], ["esc", "close"], ["q", "close"]],
@@ -173,8 +178,8 @@ const CORE_PLAIN = {
 // The few each layer's legend shows with vim on.
 const CORE = {
   board: ["h/l", "j/k", "enter", "s", "P", "q"],
-  ticket: ["j/k", "c", "s", "m", "q"],
-  tasks: ["h/l", "j/k", "enter", "o", "f", "q"],
+  ticket: ["j/k", "c", "s", "m", "a", "b", "q"],
+  tasks: ["h/l", "j/k", "enter", "o", "a", "b", "f", "q"],
   move: ["j/k", "enter", "q"],
   launch: ["enter", "q"],
   prs: ["j/k", "a letter", "enter", "s", "P", "q"],

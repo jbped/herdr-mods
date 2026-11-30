@@ -26,7 +26,7 @@ import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPr
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox,
-  resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError } from "./tasks.js";
+  resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -391,6 +391,12 @@ export default class Wayfindr extends View {
     this.draining = false; // an inbox pass is running
     this.taskCursor = null; // the Tasks view's selected Task key
     this.needsFilter = false; // the Tasks view shows only the Tasks that need you (D11)
+    // Kickback (#56 D10): the text box `b` opens, for the Task `kicking` names ({ key }), else null.
+    this.kicking = null;
+    this.kickBox = TextareaState.new({ placeholder: "What to change. Ctrl+Enter sends the Task back to Build.", rows: 3 });
+    this.kickBox.set_auto_grow(3, 8);
+    this.kickBox.on("focus", () => { this.typing = "kickback"; });
+    this.kickBox.on("blur", () => { if (this.typing === "kickback") this.typing = false; });
     if (this.paneFor) return this.initPane(cx);
     this.orphanSeen = null; // the last wayfindr.orphan this copy looked at
     this.registerCopy();
@@ -1391,7 +1397,10 @@ export default class Wayfindr extends View {
   }
 
   layerFacts(layer) {
-    if (layer === "tasks") return { hasRows: this.taskColumns().some((c) => c.tasks.length > 0) }; // Tasks need no Profile
+    if (layer === "tasks") { // Tasks need no Profile
+      const cur = this.cursorTask();
+      return { hasRows: this.taskColumns().some((c) => c.tasks.length > 0), canAdvance: Boolean(nextPhase(cur)), canKickback: canKickback(cur) };
+    }
     const p = this.profile;
     if (!p) return {};
     if (layer === "board" || layer === "ticket") {
@@ -1401,7 +1410,10 @@ export default class Wayfindr extends View {
       const open = layer === "ticket" && Boolean(full);
       return { hasRows, url: Boolean(full?.url ?? tk?.url), canLaunch: Boolean(tk), canMove: Boolean(tk) && this.canMove(b),
         canUpdate: open && this.canUpdate(b), canComment: open && this.canUpdate(b),
-        hasTask: layer === "ticket" && Boolean(this.selected && this.taskForTicket(this.selected.boardId, this.selected.summary.id)) };
+        ...(() => {
+          const task = layer === "ticket" && this.selected ? this.taskForTicket(this.selected.boardId, this.selected.summary.id) : null;
+          return { hasTask: Boolean(task), canAdvance: Boolean(nextPhase(task)), canKickback: canKickback(task) };
+        })() };
     }
     if (layer === "prs") {
       const rows = this.prListRows(), cur = rows.find((r) => r.pr.key === this.prCursor);
@@ -1433,8 +1445,9 @@ export default class Wayfindr extends View {
       if (this.typing === "pr" || (prOn && pk && this.prOpen[pk])) {
         if (pk) this.closePrBox(pk); // the comment box: cancelled, before anything else (D5)
         this.typing = false; this.handle.focus();
-      } else if (this.typing) {
+      } else if (this.typing || this.kicking) {
         if (this.typing === "title") this.editing = null;
+        if (this.typing === "kickback" || this.kicking) this.kicking = null; // the kickback box: cancelled
         this.typing = false;
         this.handle.focus();
       } else this.closeStep(cx);
@@ -1489,6 +1502,11 @@ export default class Wayfindr extends View {
     if (action === "close" || action === "back" || action === "no") return this.closeStep(cx);
     if (action === "refresh") return layer === "pr" || layer === "review" ? this.fetchPr(cx, { force: true }) : this.reload(cx);
     if (action === "toggleView") { this.showView({ board: "tasks", tasks: "prs", prs: "board" }[this.view] ?? "board", cx); return; } // D9
+    if (action === "advance" || action === "kickback") {
+      const shown = layer === "tasks" ? this.cursorTask() : this.selected && this.taskForTicket(this.selected.boardId, this.selected.summary.id);
+      if (shown) this.gate(action, shown.key, cx);
+      return;
+    }
     if (layer === "tasks") {
       if (action === "filter") { this.needsFilter = !this.needsFilter; return; }
       const task = this.tasksAct(action, cx);
@@ -2858,13 +2876,59 @@ export default class Wayfindr extends View {
     this.openTicket(b, summary, cx);
   }
 
+  // The shown Task under the Tasks view's cursor, or null.
+  cursorTask() {
+    return this.taskCursor ? this.taskColumns().flatMap((c) => c.tasks).find((x) => x.key === this.taskCursor) ?? null : null;
+  }
+
+  // The gates (#56 D10): `a` moves the Task to its next phase; `b` opens the kickback box for it.
+  gate(action, key, cx) {
+    const task = this.taskList?.find((x) => x.key === key);
+    if (!task) return;
+    if (action === "advance") {
+      const next = advanceTask(task, Date.now());
+      if (next) { this.putTask(next); this.flash(`${PHASE_LABELS[task.phase]} passed: ${PHASE_LABELS[next.phase]}`, cx); }
+      return;
+    }
+    if (!canKickback(task)) return;
+    this.kicking = { key };
+    this.kickBox.set_value("");
+    this.kickBox.focus();
+  }
+
+  // Ctrl+Enter or Send in the kickback box: the Task goes back to Build with the text. Empty text does nothing.
+  saveKickback(cx) {
+    const k = this.kicking, text = this.kickBox.value().trim(), task = k && this.taskList?.find((x) => x.key === k.key);
+    if (!task || !text) return;
+    const next = kickbackTask(task, text, Date.now());
+    if (next) this.putTask(next);
+    this.kicking = null; this.typing = false; this.kickBox.set_value("");
+    this.handle.focus();
+    this.flash(`Back to Build from ${PHASE_LABELS[task.phase]}`, cx);
+  }
+
+  // The kickback box (D10): the comment box pattern, Ctrl+Enter sends, Esc or Cancel closes.
+  kickboxEl(t, task) {
+    return v_flex().id(`wf-kick-${task.key}`).gap(6).p(10).rounded(8).bg(t.surface).border_1().border_color(t.accent)
+      .child(div().text_size(12).text_color(t.foreground).child(`Kick back "${task.title}" from ${PHASE_LABELS[task.phase]} to Build`))
+      .child(div().on_mouse_down("left", stop).rounded(6).border(1).border_color(t.input).bg(t.background).p(6).text_size(12).text_color(t.foreground)
+        .on_key_down((e, cx) => { if (e.keystroke === "ctrl-enter" || e.keystroke === "cmd-enter") { cx.stop_propagation(); this.saveKickback(cx); cx.notify(); } })
+        .child(Textarea.new(this.kickBox).w_full()))
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1())
+        .child(button("wf-kick-cancel", "Cancel", t, (cx) => { this.kicking = null; this.typing = false; this.handle.focus(); cx.notify(); }))
+        .child(button("wf-kick-send", "Send back", t, (cx) => { this.saveKickback(cx); cx.notify(); }, { on: true })));
+  }
+
   taskCard(task, t, cursor) {
     return v_flex().id(`wf-task-${task.key}`).gap(6).p(10).rounded(8).bg(cursor ? t.hover : t.surface).border_1().border_color(cursor ? t.foreground : t.border)
       .cursor_pointer().hover((s) => s.border_color(t.input))
       .on_mouse_down("left", stop).on_click((_e, cx) => { this.taskCursor = task.key; this.handle.focus(); this.openTask(task, cx); cx.notify(); })
       .when(Boolean(task.ticket), (el) => el.child(div().text_size(11).text_color(t.dim).child(task.ticket?.id ?? "")))
       .child(div().text_size(13).text_color(t.foreground).child(task.title))
-      .child(taskLine(task, t));
+      .child(taskLine(task, t))
+      .when(Boolean(task.kickback) && task.phase === "build", (el) => el.child(div().text_size(11).text_color(t.blocked).truncate()
+        .child(`↩ from ${PHASE_LABELS[task.kickback.from] ?? task.kickback.from}: ${task.kickback.text}`)));
   }
 
   // The Tasks view (D9): one column per phase, a card per Task; the Needs you filter in the bar.
@@ -2884,19 +2948,35 @@ export default class Wayfindr extends View {
             .child(div().text_size(11).text_color(t.dim).child(String(tasks.length))))
           .child(v_flex().id(`wf-tcol-body-${phase}`).px(8).pb(8).gap(8).overflow_y_scrollbar()
             .children(tasks.map((x) => this.taskCard(x, t, this.taskCursor === x.key))))));
-    return v_flex().size_full().child(bar).child(content);
+    const kick = this.kicking && all.find((x) => x.key === this.kicking.key);
+    return v_flex().size_full().child(bar)
+      .when(Boolean(kick), (el) => el.child(div().px(16).pb(12).flex_none().max_w(640).child(this.kickboxEl(t, kick))))
+      .child(content);
   }
 
-  // The detail panel's Task section (D8): phase, agent, space, branch and PR, and a way to the space.
+  // The detail panel's Task section (D8, #56 D8): the phases with the current one marked, agent, space, branch and
+  // PR, the help text, the kickback, the last report and the findings count; a way to the space and the gates.
   taskSection(t, task, row) {
-    const sp = spaces().find((x) => x.id === task.space), a = task.agent;
+    const sp = spaces().find((x) => x.id === task.space), a = task.agent, now = Date.now();
+    const last = (task.reports ?? []).at(-1), next = nextPhase(task);
+    const phases = ["new", ...phasesOf(task), "done"].filter((p) => p !== "new" || task.phase === "new");
+    const chips = h_flex().gap(4).flex_wrap().children(phases.map((p) => h_flex().h(20).px(8).items_center().rounded(10).text_size(11)
+      .bg(p === task.phase ? t.accent : t.surface).text_color(p === task.phase ? t.accent_foreground : t.muted).child(PHASE_LABELS[p])));
     return v_flex().gap(6)
-      .child(row("Phase", PHASE_LABELS[task.phase]))
+      .child(h_flex().gap(8).items_center().text_size(12).child(div().w(84).flex_none().text_color(t.dim).child("Phase")).child(chips))
       .child(row("Agent", a ? `${a.name} · ${a.status}` : "none in the space"))
       .child(row("Space", sp ? `${sp.name}${sp.machine ? ` · ${sp.machine}` : ""}` : null))
       .child(row("Branch", sp?.branch))
       .when(Boolean(task.pr), (el) => el.child(row("PR", `#${task.pr.number} ${task.pr.state}`)))
-      .child(h_flex().child(button("wf-task-space", "Go to space", t, (cx) => this.goToSpace(task.space, cx))));
+      .when(Boolean(task.help), (el) => el.child(row("Needs you", `${task.help.text} (${task.help.from === "agent" ? "the agent asks" : "Herdr"}, ${since(now - task.help.at)})`)))
+      .when(Boolean(task.kickback), (el) => el.child(row("Kickback", `from ${PHASE_LABELS[task.kickback.from] ?? task.kickback.from}, ${since(now - task.kickback.at)}: ${task.kickback.text}`)))
+      .when(Boolean(last), (el) => el.child(row("Last report", `${PHASE_LABELS[last.phase] ?? last.phase} · ${since(now - (last.at ?? now))} · ${last.text}`)))
+      .when((task.findings ?? []).length > 0, (el) => el.child(row("Findings", String(task.findings.length))))
+      .when(this.kicking?.key === task.key, (el) => el.child(this.kickboxEl(t, task)))
+      .child(h_flex().gap(8)
+        .child(button("wf-task-space", "Go to space", t, (cx) => this.goToSpace(task.space, cx)))
+        .when(Boolean(next), (el) => el.child(button("wf-task-advance", `Pass to ${PHASE_LABELS[next] ?? next}`, t, (cx) => { this.gate("advance", task.key, cx); cx.notify(); })))
+        .when(canKickback(task) && this.kicking?.key !== task.key, (el) => el.child(button("wf-task-kick", "Kick back…", t, (cx) => { this.gate("kickback", task.key, cx); cx.notify(); }))));
   }
 
   body(t) {

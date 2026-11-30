@@ -272,3 +272,20 @@ test("ticket: o goes to the Task's space when the Ticket has one, else opens the
   assert.deepEqual(keyHints("ticket", { ...ALL_FACTS, hasTask: true }).find(([k]) => k === "o"), ["o", "go to space"]);
   assert.deepEqual(keyHints("ticket", ALL_FACTS).find(([k]) => k === "o"), ["o", "browser"]);
 });
+
+test("gates: a advances and b kicks back in tasks and in ticket with a Task, only where they apply (#56)", () => {
+  const gate = { ...ALL_FACTS, canAdvance: true, canKickback: true };
+  assert.equal(a("tasks", "a", gate), "advance");
+  assert.equal(a("tasks", "b", gate), "kickback");
+  assert.equal(a("tasks", "a", { ...gate, canAdvance: false }), null); // Build or New
+  assert.equal(a("tasks", "b", { ...gate, canKickback: false }), null);
+  assert.equal(a("ticket", "a", { ...gate, hasTask: true }), "advance");
+  assert.equal(a("ticket", "b", { ...gate, hasTask: true }), "kickback");
+  assert.equal(a("ticket", "a", gate), null); // no Task
+  assert.equal(a("board", "a", { ...gate, hasTask: true }), null);
+  assert.equal(a("tasks", "a", { canAdvance: true, canKickback: true, hasRows: true }), null); // vim off
+  assert.deepEqual(keyHints("tasks", gate).filter(([k]) => k === "a" || k === "b"), [["a", "advance"], ["b", "kick back"]]);
+  assert.deepEqual(keyHints("ticket", { ...gate, hasTask: true }).filter(([k]) => k === "a" || k === "b"), [["a", "advance Task"], ["b", "kick back"]]);
+  assert.deepEqual(coreHints("tasks", gate).map(([k]) => k), ["j/k", "h/l", "enter", "o", "a", "b", "f", "q", "?"]);
+  assert.deepEqual(coreHints("ticket", { ...gate, hasTask: true }).map(([k]) => k), ["j/k", "c", "m", "a", "b", "s", "q", "?"]);
+});
