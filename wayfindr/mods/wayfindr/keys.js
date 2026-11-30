@@ -2,11 +2,11 @@
 // what the legend and the "?" list say. One function decides both, so the legend never names a key
 // that does nothing. No Herdr calls here.
 //
-// Layers: "board", "ticket" (the detail panel open), "move" (the Move list open), "launch" (the Launch
+// Layers: "board", "ticket" (the detail panel open), "tasks" (the Tasks view, #55), "move" (the Move list open), "launch" (the Launch
 // card open), "prs" (the Pull Request list), "pr" (the overlay or the pane copy), "review" (the Post review
 // screen), "confirm" (the Post confirm), "help" (the "?" list), "settings".
 // Facts, all booleans: url, canLaunch, canReview, canUpdate, canMove, canComment, canPost, pane, full,
-// hasFile (a file is shown, not the Overview), hasRows, vim. In "pr", f is "full" (the overlay) or "zoom" (the pane copy). In "review", canPost means the review is ready to post.
+// hasFile (a file is shown, not the Overview), hasRows, hasTask (the open Ticket has a Task), vim. In "pr", f is "full" (the overlay) or "zoom" (the pane copy). In "review", canPost means the review is ready to post.
 // `nextProfile` is a string, the Profile that P switches to, or null with one Profile. `vim` is the "vimKeys" setting (D13). Off, only the keys Wayfindr had before work: arrows, home, end, enter,
 // esc, shift-left/right, ctrl-n/ctrl-p, and v/p/f in the overlay. No letters, q, g/G, ? or letter jumps.
 
@@ -21,7 +21,7 @@ const NAV = {
 };
 const HELP = new Set(["?", "shift-/"]);
 const PLAIN = new Set(["up", "down", "left", "right", "home", "end", "enter", "escape", "shift-left", "shift-right", "ctrl-n", "ctrl-p"]);
-const LAYERS = ["board", "ticket", "move", "launch", "prs", "pr", "review", "confirm", "help", "settings"];
+const LAYERS = ["board", "ticket", "tasks", "move", "launch", "prs", "pr", "review", "confirm", "help", "settings"];
 
 const act = (action, arg) => (arg === undefined ? { action } : { action, arg });
 const when = (ok, action) => (ok ? act(action) : null);
@@ -90,8 +90,19 @@ export function keyAction(layer, k, facts = {}) {
     if (/^[a-z]$/.test(k) && !RESERVED.includes(k)) return when(f.hasRows, "letter");
     return null;
   }
+  if (layer === "tasks") {
+    if (NAV[k] || k === "enter") return when(f.hasRows, NAV[k] ?? "open");
+    if (k === "h" || k === "left") return when(f.hasRows, "colPrev");
+    if (k === "l" || k === "right") return when(f.hasRows, "colNext");
+    if (k === "o") return when(f.hasRows, "space");
+    if (k === "f") return act("filter");
+    if (k === "tab") return act("toggleView");
+    if (k === "q" || k === "escape") return act("close");
+    return null;
+  }
   if (layer === "board" || layer === "ticket") {
     if (NAV[k] || k === "enter") return when(f.hasRows, NAV[k] ?? "open");
+    if (layer === "ticket" && k === "o" && f.hasTask) return act("space"); // the Task's space (D8)
     if (k === "h" || k === "left") return when(f.hasRows, "colPrev");
     if (k === "l" || k === "right") return when(f.hasRows, "colNext");
     if (k === "shift-h" || k === "shift-left") return when(f.canMove, "moveLeft");
@@ -124,11 +135,14 @@ const PLAIN_LABELS = new Set(["up/down", "left/right", "home/end", "shift-left/r
 const ALL = {
   board: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["shift-left/right", "move card"], ["esc", "close"],
     ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["H/L", "move card"],
-    ["s", "launch"], ["o", "browser"], ["y", "copy URL"], ["tab", "Pull Requests"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
+    ["s", "launch"], ["o", "browser"], ["y", "copy URL"], ["tab", "Tasks"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
   ticket: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["shift-left/right", "move card"], ["esc", "close"],
     ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["H/L", "move card"],
     ["c", "comment"], ["e", "edit title"], ["m", "move to"], ["s", "launch"], ["o", "browser"], ["y", "copy URL"],
-    ["tab", "Pull Requests"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
+    ["tab", "Tasks"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
+  tasks: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["esc", "close"],
+    ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["o", "go to space"], ["f", "Needs you"],
+    ["tab", "Pull Requests"], ["q", "close"]],
   move: [["up/down", "column"], ["esc", "close"], ["j/k", "column"], ["g/G", "first / last"], ["enter", "move here"], ["q", "close"]],
   launch: [["enter", "launch"], ["esc", "close"], ["q", "close"]],
   prs: [["up/down", "move"], ["home/end", "first / last"], ["esc", "close"], ["j/k", "move"], ["a letter", "open that row"], ["g/G", "first / last"], ["enter", "open"], ["s", "review"],
@@ -145,6 +159,7 @@ const ALL = {
 const CORE_PLAIN = {
   board: ["left/right", "up/down", "enter", "esc"],
   ticket: ["up/down", "enter", "esc"],
+  tasks: ["left/right", "up/down", "enter", "esc"],
   move: ["up/down", "enter", "esc"],
   launch: ["enter", "esc"],
   prs: ["up/down", "enter", "esc"],
@@ -159,6 +174,7 @@ const CORE_PLAIN = {
 const CORE = {
   board: ["h/l", "j/k", "enter", "s", "P", "q"],
   ticket: ["j/k", "c", "s", "m", "q"],
+  tasks: ["h/l", "j/k", "enter", "o", "f", "q"],
   move: ["j/k", "enter", "q"],
   launch: ["enter", "q"],
   prs: ["j/k", "a letter", "enter", "s", "P", "q"],
@@ -180,7 +196,8 @@ const works = (layer, label, facts) => keyAction(layer, HINT_KEYS[label] ?? labe
 export function keyHints(layer, facts = {}) {
   const vim = Boolean(facts?.vim);
   const out = (ALL[layer] ?? []).filter(([label]) => (vim ? !PLAIN_LABELS.has(label) : true) && works(layer, label, facts))
-    .map(([label, what]) => (label === "P" && typeof facts?.nextProfile === "string" ? [label, facts.nextProfile] : [label, what]));
+    .map(([label, what]) => (label === "P" && typeof facts?.nextProfile === "string" ? [label, facts.nextProfile]
+      : layer === "ticket" && label === "o" && facts?.hasTask ? [label, "go to space"] : [label, what]));
   // esc closes, so it goes last, as q does.
   out.sort((x, y) => (x[0] === "esc") - (y[0] === "esc"));
   if (layer !== "help" && works(layer, "?", facts)) out.push(["?", "all keys"]);

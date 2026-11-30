@@ -5,7 +5,7 @@ import { keyAction, keyHints, coreHints, HINT_KEYS, RESERVED } from "../mods/way
 const ALL_FACTS = { nextProfile: "work", url: true, canLaunch: true, canReview: true, canUpdate: true, canMove: true, canComment: true, canPost: true, hasFile: true, hasRows: true, pane: false, full: false, vim: true };
 const PLAIN = { ...ALL_FACTS, vim: false };
 const NONE = {};
-const LAYERS = ["board", "ticket", "move", "launch", "prs", "pr", "review", "confirm", "help", "settings"];
+const LAYERS = ["board", "ticket", "tasks", "move", "launch", "prs", "pr", "review", "confirm", "help", "settings"];
 const a = (layer, k, facts = ALL_FACTS) => keyAction(layer, k, facts)?.action ?? null;
 
 test("shared movement: j/k, arrows, ctrl-n/ctrl-p, g/G, enter, r, q, ?", () => {
@@ -240,5 +240,35 @@ test("the legend names the Profile P switches to, and drops P with one Profile",
   assert.deepEqual(keyHints("board", ALL_FACTS).find(([k]) => k === "P"), ["P", "work"]);
   assert.equal(keyHints("board", { ...ALL_FACTS, nextProfile: null }).find(([k]) => k === "P"), undefined);
   assert.deepEqual(keyHints("prs", ALL_FACTS).find(([k]) => k === "tab"), ["tab", "Board"]);
-  assert.deepEqual(keyHints("board", ALL_FACTS).find(([k]) => k === "tab"), ["tab", "Pull Requests"]);
+  assert.deepEqual(keyHints("board", ALL_FACTS).find(([k]) => k === "tab"), ["tab", "Tasks"]);
+  assert.deepEqual(keyHints("ticket", ALL_FACTS).find(([k]) => k === "tab"), ["tab", "Tasks"]);
+  assert.deepEqual(keyHints("tasks", ALL_FACTS).find(([k]) => k === "tab"), ["tab", "Pull Requests"]);
+});
+
+test("tasks: columns, cards, open, go to space, the Needs you filter, views (#55)", () => {
+  assert.equal(a("tasks", "h"), "colPrev");
+  assert.equal(a("tasks", "right"), "colNext");
+  assert.equal(a("tasks", "j"), "next");
+  assert.equal(a("tasks", "up"), "prev");
+  assert.equal(a("tasks", "enter"), "open");
+  assert.equal(a("tasks", "o"), "space");
+  assert.equal(a("tasks", "f"), "filter");
+  assert.equal(a("tasks", "tab"), "toggleView");
+  assert.equal(a("tasks", "q"), "close");
+  assert.equal(a("tasks", "escape", PLAIN), "close");
+  assert.equal(a("tasks", "?"), "help");
+  assert.equal(a("tasks", "o", NONE), null); // vim off
+  assert.equal(a("tasks", "j", { vim: true }), null); // no Tasks
+  assert.equal(a("tasks", "f", { vim: true }), "filter");
+  assert.equal(a("tasks", "s"), null);
+  assert.deepEqual(coreHints("tasks", ALL_FACTS).map(([k]) => k), ["j/k", "h/l", "enter", "o", "f", "q", "?"]);
+  assert.deepEqual(coreHints("tasks", PLAIN).map(([k]) => k), ["up/down", "left/right", "enter", "esc"]);
+});
+
+test("ticket: o goes to the Task's space when the Ticket has one, else opens the browser (#55)", () => {
+  assert.equal(a("ticket", "o", { ...ALL_FACTS, hasTask: true }), "space");
+  assert.equal(a("ticket", "o"), "browser");
+  assert.equal(a("board", "o", { ...ALL_FACTS, hasTask: true }), "browser");
+  assert.deepEqual(keyHints("ticket", { ...ALL_FACTS, hasTask: true }).find(([k]) => k === "o"), ["o", "go to space"]);
+  assert.deepEqual(keyHints("ticket", ALL_FACTS).find(([k]) => k === "o"), ["o", "browser"]);
 });

@@ -25,7 +25,7 @@ import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, r
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, isShown, due, POLL_MS } from "./cache.js";
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
-import { TASKS_DIR, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine } from "./tasks.js";
+import { TASKS_DIR, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -310,7 +310,7 @@ export default class Wayfindr extends View {
     // It shows only that Pull Request: no views, no list, no Boards, no toasts.
     const pp = props()?.pr;
     this.paneFor = pp && typeof pp === "object" && typeof pp.account === "string" && pp.pr && typeof pp.pr.key === "string" ? { account: pp.account, pr: pp.pr } : null;
-    this.view = ["prs", "settings"].includes(load(VIEW_KEY, "board")) ? load(VIEW_KEY, "board") : "board";
+    this.view = ["prs", "tasks", "settings"].includes(load(VIEW_KEY, "board")) ? load(VIEW_KEY, "board") : "board";
     this.state = { status: "loading" };
     this.checks = null;
     this.boards = {}; // board id -> { status: "cached" | "loading" | "ok" | "error", data, at, tried, error }
@@ -383,6 +383,8 @@ export default class Wayfindr extends View {
     // taskText: key -> the file's text last read or written, for writeTextFile's compare.
     this.taskList = null;
     this.taskText = {};
+    this.taskCursor = null; // the Tasks view's selected Task key
+    this.needsFilter = false; // the Tasks view shows only the Tasks that need you (D11)
     if (this.paneFor) return this.initPane(cx);
     this.orphanSeen = null; // the last wayfindr.orphan this copy looked at
     this.registerCopy();
@@ -1296,6 +1298,7 @@ export default class Wayfindr extends View {
     if (withHelp && this.help) return "help";
     const pane = Boolean(this.paneFor);
     if (!pane && this.view === "settings") return "settings";
+    if (!pane && this.view === "tasks") return "tasks";
     if (pane || this.view === "prs") {
       const sel = this.selectedPr, k = sel?.pr.key;
       if (!k) return "prs";
@@ -1323,6 +1326,7 @@ export default class Wayfindr extends View {
   }
 
   layerFacts(layer) {
+    if (layer === "tasks") return { hasRows: this.taskColumns().some((c) => c.tasks.length > 0) }; // Tasks need no Profile
     const p = this.profile;
     if (!p) return {};
     if (layer === "board" || layer === "ticket") {
@@ -1331,7 +1335,8 @@ export default class Wayfindr extends View {
       const cc = this.cursorCard(), tk = cc?.tk, full = tk ? this.tickets[tk.key]?.data : null;
       const open = layer === "ticket" && Boolean(full);
       return { hasRows, url: Boolean(full?.url ?? tk?.url), canLaunch: Boolean(tk), canMove: Boolean(tk) && this.canMove(b),
-        canUpdate: open && this.canUpdate(b), canComment: open && this.canUpdate(b) };
+        canUpdate: open && this.canUpdate(b), canComment: open && this.canUpdate(b),
+        hasTask: layer === "ticket" && Boolean(this.selected && this.taskForTicket(this.selected.boardId, this.selected.summary.id)) };
     }
     if (layer === "prs") {
       const rows = this.prListRows(), cur = rows.find((r) => r.pr.key === this.prCursor);
@@ -1418,7 +1423,19 @@ export default class Wayfindr extends View {
     if (action === "hide") { this.help = false; return; }
     if (action === "close" || action === "back" || action === "no") return this.closeStep(cx);
     if (action === "refresh") return layer === "pr" || layer === "review" ? this.fetchPr(cx, { force: true }) : this.reload(cx);
-    if (action === "toggleView") { this.showView(this.view === "prs" ? "board" : "prs", cx); return; }
+    if (action === "toggleView") { this.showView({ board: "tasks", tasks: "prs", prs: "board" }[this.view] ?? "board", cx); return; } // D9
+    if (layer === "tasks") {
+      if (action === "filter") { this.needsFilter = !this.needsFilter; return; }
+      const task = this.tasksAct(action, cx);
+      if (task && action === "open") this.openTask(task, cx);
+      else if (task && action === "space") this.goToSpace(task.space, cx);
+      return;
+    }
+    if (layer === "ticket" && action === "space") {
+      const task = this.selected && this.taskForTicket(this.selected.boardId, this.selected.summary.id);
+      if (task) this.goToSpace(task.space, cx);
+      return;
+    }
     if (action === "profile") { cx.spawn(async (cx) => { await this.nextProfile(cx); cx.notify(); }); return; }
     if (action === "settings") { this.openSettings(cx); return; }
     if (layer === "board" || layer === "ticket") {
@@ -2078,11 +2095,17 @@ export default class Wayfindr extends View {
   }
 
   header(t) {
+    const needs = (this.shownTasks ?? []).filter(needsYou).length; // the Needs you chip (D11)
     return h_flex().h(44).px(12).gap(10).flex_none().items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Wayfindr"))
-      .child(segmented("wf-view", [["board", "Board"], ["prs", "Pull Requests"]], this.view, t, (key, cx) => {
+      .child(segmented("wf-view", [["board", "Board"], ["tasks", "Tasks"], ["prs", "Pull Requests"]], this.view, t, (key, cx) => {
         this.showView(key, cx); cx.notify();
       }))
+      .when(needs > 0, (el) => el.child(h_flex().id("wf-needs").h(24).px(10).flex_none().items_center().gap(6).rounded(12)
+        .bg(tint(t.blocked) ?? t.raised).border_1().border_color(t.blocked).text_size(12).text_color(t.foreground).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
+        .on_click((_e, cx) => { this.needsFilter = true; this.showView("tasks", cx); cx.notify(); })
+        .child(div().text_color(t.blocked).child("●")).child(`Needs you ${needs}`)))
       .child(div().flex_1())
       .when(Boolean(this.profile) && this.state.profileNames.length > 1, (el) => el.child(segmented("wf-profiles",
         this.state.profileNames.map((n) => [n, n]), this.profile.name, t, (name, cx) => cx.spawn(async (cx) => { await this.switchProfile(name, cx); cx.notify(); }))))
@@ -2727,6 +2750,78 @@ export default class Wayfindr extends View {
       .child(head).child(body);
   }
 
+  // The Tasks view's columns (D9): one per phase, each in inbox order; only the Tasks that need you with the filter on.
+  taskColumns() {
+    const list = orderForInbox((this.shownTasks ?? []).filter((x) => !this.needsFilter || needsYou(x)));
+    return PHASES.map((phase) => ({ phase, tasks: list.filter((x) => x.phase === phase) }));
+  }
+
+  // The Tasks view's cursor keys, as the Board's: the Task now under the cursor, or null with none.
+  tasksAct(action, cx) {
+    const cols = this.taskColumns();
+    if (!cols.some((c) => c.tasks.length)) return null;
+    let col = -1, row = 0;
+    for (let i = 0; i < cols.length && col < 0; i++) {
+      const r = cols[i].tasks.findIndex((x) => x.key === this.taskCursor);
+      if (r >= 0) { col = i; row = r; }
+    }
+    if (col < 0) col = cols.findIndex((c) => c.tasks.length);
+    else if (action === "colPrev" || action === "colNext") {
+      const step = action === "colPrev" ? -1 : 1;
+      let i = col + step;
+      while (i >= 0 && i < cols.length && !cols[i].tasks.length) i += step;
+      if (i >= 0 && i < cols.length) { col = i; row = Math.min(row, cols[i].tasks.length - 1); }
+    } else if (action === "prev") row = Math.max(0, row - 1);
+    else if (action === "next") row = Math.min(cols[col].tasks.length - 1, row + 1);
+    else if (action === "first") row = 0;
+    else if (action === "last") row = cols[col].tasks.length - 1;
+    const task = cols[col].tasks[row];
+    this.taskCursor = task.key;
+    return task;
+  }
+
+  // Enter on a Task (D10): its Ticket's detail panel on the Board, else its space.
+  openTask(task, cx) {
+    if (!task.ticket) return this.goToSpace(task.space, cx);
+    const p = this.profile, b = p && p.name === task.ticket.profile ? p.boards.find((x) => x.id === task.ticket.board) : null;
+    const summary = b ? this.boards[b.id]?.data?.tickets?.find((x) => String(x.id) === task.ticket.id) : null;
+    if (!summary) { this.flash(`${task.ticket.id} isn't on a loaded Board`, cx); return; }
+    this.showView("board", cx);
+    if (this.board?.id !== b.id) this.selectBoard(b.id, cx);
+    const cols = this.columnsOf(b, this.boards[b.id].data), col = cols.findIndex((c) => c.tickets.some((x) => x.key === summary.key));
+    if (col >= 0) this.cursor = { board: b.id, col, row: cols[col].tickets.findIndex((x) => x.key === summary.key) };
+    this.openTicket(b, summary, cx);
+  }
+
+  taskCard(task, t, cursor) {
+    return v_flex().id(`wf-task-${task.key}`).gap(6).p(10).rounded(8).bg(cursor ? t.hover : t.surface).border_1().border_color(cursor ? t.foreground : t.border)
+      .cursor_pointer().hover((s) => s.border_color(t.input))
+      .on_mouse_down("left", stop).on_click((_e, cx) => { this.taskCursor = task.key; this.handle.focus(); this.openTask(task, cx); cx.notify(); })
+      .when(Boolean(task.ticket), (el) => el.child(div().text_size(11).text_color(t.dim).child(task.ticket?.id ?? "")))
+      .child(div().text_size(13).text_color(t.foreground).child(task.title))
+      .child(taskLine(task, t));
+  }
+
+  // The Tasks view (D9): one column per phase, a card per Task; the Needs you filter in the bar.
+  tasksView(t) {
+    const all = this.shownTasks ?? [], needs = all.filter(needsYou).length, cols = this.taskColumns();
+    const bar = h_flex().h(40).px(16).gap(10).flex_none().items_center()
+      .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Tasks"))
+      .child(button("wf-needs-filter", `Needs you ${needs}`, t, (cx) => { this.needsFilter = !this.needsFilter; cx.notify(); }, { on: this.needsFilter }))
+      .child(div().flex_1())
+      .child(div().flex_none().text_size(12).text_color(t.dim).child(all.length === 1 ? "1 Task" : `${all.length} Tasks`));
+    const content = !all.length
+      ? this.message(t, "No Tasks yet", ["A Task appears when an agent runs in a space, or when Launch opens one."])
+      : h_flex().id("wf-task-columns").size_full().min_w(0).min_h(0).px(16).pb(16).gap(12).items_start().overflow_x_scrollbar()
+        .children(cols.map(({ phase, tasks }) => v_flex().id(`wf-tcol-${phase}`).w(240).flex_none().max_h_full().rounded(10).bg(t.chrome).border_1().border_color(t.border)
+          .child(h_flex().h(36).px(12).gap(8).flex_none().items_center()
+            .child(div().text_size(12).font_semibold().text_color(t.foreground).truncate().child(PHASE_LABELS[phase]))
+            .child(div().text_size(11).text_color(t.dim).child(String(tasks.length))))
+          .child(v_flex().id(`wf-tcol-body-${phase}`).px(8).pb(8).gap(8).overflow_y_scrollbar()
+            .children(tasks.map((x) => this.taskCard(x, t, this.taskCursor === x.key))))));
+    return v_flex().size_full().child(bar).child(content);
+  }
+
   // The detail panel's Task section (D8): phase, agent, space, branch and PR, and a way to the space.
   taskSection(t, task, row) {
     const sp = spaces().find((x) => x.id === task.space), a = task.agent;
@@ -2743,6 +2838,7 @@ export default class Wayfindr extends View {
     const s = this.state;
     if (s.status === "loading") return this.message(t, "Loading…", []);
     if (this.view === "settings" && s.status !== "invalid") return this.settingsView(t);
+    if (this.view === "tasks") return this.tasksView(t); // Tasks need no configuration
     if (s.status === "missing") {
       return this.message(t, "No configuration yet", [`Open Settings to add a profile, or create ${s.path} and press Refresh. A minimal file:`])
         .child(div().p(10).rounded(6).bg(t.surface).border_1().border_color(t.border).text_size(12)
