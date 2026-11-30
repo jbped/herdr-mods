@@ -873,7 +873,7 @@ export default class Wayfindr extends View {
           try { found = (await taskWorktrees(candidates, io)).worktrees; } catch (e) { this.flash(`Couldn't list the worktrees: ${String(e.message ?? e).split("\n")[0]}`, cx); }
         }
         const n = found.length;
-        if (n) this.asks.push({ id: `worktrees:${key}`, key, text: `Remove ${n} ${n === 1 ? "worktree" : "worktrees"}?`, detail: found.join(", "),
+        if (n) this.asks.push({ id: `worktrees:${key}`, key, text: `Remove ${n} worktree${n === 1 ? "" : "s"}?`, detail: found.join(", "),
           yes: (cx) => this.removeWorktrees(found, io, cx), no: () => {} });
         const sp = spaces().find((x) => x.id === task.space);
         if (sp) this.asks.push({ id: `close:${key}`, key, text: "Close the space?", detail: sp.name,
