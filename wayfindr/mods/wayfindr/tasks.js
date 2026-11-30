@@ -201,7 +201,7 @@ const PROMPT_HELP = "waiting on a prompt";
 // D7 on one Task: `t.last` is the status now, `was` the one before (null: none seen). Returns t, or a copy with help changed.
 function observeHelp(t, was) {
   const status = t.last?.status, h = t.help ?? null;
-  if (status === "blocked" && h?.from !== "herdr" && !(h?.from === "agent" && h.at >= t.last.at)) return { ...t, help: { text: PROMPT_HELP, at: t.last.at, from: "herdr" } };
+  if (status === "blocked" && !h) return { ...t, help: { text: PROMPT_HELP, at: t.last.at, from: "herdr" } };
   if (status === "working" && was && was.status !== "working" && h?.from === "herdr") return { ...t, help: null };
   return t;
 }

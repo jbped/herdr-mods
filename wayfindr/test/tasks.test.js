@@ -263,8 +263,21 @@ test("a blocked agent sets the herdr help; working clears it; the agent's newer 
   assert.equal(still.writes.length, 0);
   const work = deriveTasks({ tasks: [asked], spaces: sp, agents: [agent("s1", "working")], prs: [], tickets, now: 30 });
   assert.deepEqual(work.tasks[0].help, asked.help);
+});
+
+test("D0: Herdr's help never replaces the agent's ask; a report clears it and Herdr's may return", () => {
+  const sp = [{ id: "s1", name: "x", tabs: [] }];
+  const t = newTask({ space: "s1", title: "x", phase: "build", status: "working", now: 1 });
+  // The agent asked long before it turned blocked: its question stays.
   const old = { ...t, help: { text: "old q", at: 0, from: "agent" } };
-  assert.equal(deriveTasks({ tasks: [old], spaces: sp, agents: [agent("s1", "blocked")], prs: [], tickets, now: 40 }).writes[0].help.from, "herdr");
+  const r = deriveTasks({ tasks: [old], spaces: sp, agents: [agent("s1", "blocked")], prs: [], tickets, now: 40 });
+  assert.deepEqual(r.tasks[0].help, old.help);
+  assert.ok(r.writes.every((w) => w.help?.from === "agent"));
+  // A report clears the agent's help; on the next tick, still blocked, Herdr's help comes back.
+  const said = applyRequest(r.tasks[0], { version: 1, at: 41, command: "report", args: { text: "done with q" } }, 41);
+  assert.equal(said.help, null);
+  const next = deriveTasks({ tasks: [said], spaces: sp, agents: [agent("s1", "blocked")], prs: [], tickets, now: 42 });
+  assert.deepEqual(next.tasks[0].help, { text: "waiting on a prompt", at: 40, from: "herdr" });
 });
 
 test("overlayLine shows the help text on the blocked tone", () => {
