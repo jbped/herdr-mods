@@ -117,30 +117,43 @@ export function untrackedFile(path, text) {
  * io: { git(args, cwd) -> Promise<{ code, stdout, stderr }>, read(path) -> Promise<string | null> }.
  * Resolves with { root, base, branch, head, files, truncated, moreFiles }; rejects with a one-line reason.
  */
-export async function loadBranchDiff(folders, io) {
-  let root = null;
+const gitRun = (io, root) => async (args) => {
+  const r = await io.git(args, root);
+  if (r.code !== 0) throw new Error(String(r.stderr ?? "").trim().split("\n")[0] || `git ${args[0]} failed in ${root}`);
+  return r.stdout;
+};
+
+/** The first of `folders` that is a git worktree, as git names its top level, or null. io as loadBranchDiff's. */
+export async function firstWorktree(folders, io) {
   for (const f of folders ?? []) {
     let r = null;
     try { r = await io.git(["rev-parse", "--show-toplevel"], f); } catch { r = null; }
-    if (r?.code === 0 && r.stdout.trim()) { root = r.stdout.trim(); break; }
+    if (r?.code === 0 && r.stdout.trim()) return r.stdout.trim();
   }
-  if (!root) throw new Error("None of the Task's folders is a git worktree");
-  const run = async (args) => {
-    const r = await io.git(args, root);
-    if (r.code !== 0) throw new Error(String(r.stderr ?? "").trim().split("\n")[0] || `git ${args[0]} failed in ${root}`);
-    return r.stdout;
-  };
+  return null;
+}
+
+/** What a branch diff in the worktree `root` compares (#57 D3): { base (diffBase), branch }. Rejects without a base. */
+export async function branchScope(root, io) {
+  const run = gitRun(io, root);
   // origin/HEAD counts only while the branch it names is there.
   const oh = await io.git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], root);
   const ohRef = oh.code === 0 ? oh.stdout.trim() : "";
   const ohOk = ohRef && (await io.git(["rev-parse", "--verify", "--quiet", `refs/remotes/${ohRef}`], root)).code === 0;
   const base = diffBase(ohOk ? ohRef : "", await run(["branch", "--list", "main", "master", "--format=%(refname:short)"]));
   if (!base) throw new Error(`No base in ${root}: no origin/HEAD, main or master`);
+  return { base, branch: (await run(["rev-parse", "--abbrev-ref", "HEAD"])).trim() };
+}
+
+export async function loadBranchDiff(folders, io) {
+  const root = await firstWorktree(folders, io);
+  if (!root) throw new Error("None of the Task's folders is a git worktree");
+  const run = gitRun(io, root);
+  const { base, branch } = await branchScope(root, io);
   const diff = ["diff", "--merge-base", base, "--no-renames"];
   const status = await run([...diff, "--name-status"]), numstat = await run([...diff, "--numstat"]);
   const patch = await run([...diff, "--no-color", "--unified=3"]);
   const head = (await run(["rev-parse", "HEAD"])).trim();
-  const branch = (await run(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
   const parsed = parsePrDiff(["--wayfindr status", status, "--wayfindr numstat", numstat, "--wayfindr patch", patch, "--wayfindr head", head].join("\n"));
   const others = zPaths(await run(["ls-files", "--others", "--exclude-standard", "-z"]));
   const added = [];

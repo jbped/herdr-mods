@@ -13,10 +13,10 @@ import { parseWranglr } from "./wranglr.js";
 import { createRunner } from "./runner.js";
 import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, renameProfileData } from "./flow.js";
 import * as edits from "./settings.js";
-import { DEFAULT_LAUNCH, DEFAULT_REVIEW, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot } from "./launch.js";
+import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, spaceArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot } from "./launch.js";
 import { shellInvocation } from "./command.js";
 import { sameRepo, scanRoots } from "./clones.js";
-import { diffRows, longestLine, loadBranchDiff } from "./prdiff.js";
+import { diffRows, longestLine, loadBranchDiff, firstWorktree, branchScope } from "./prdiff.js";
 import { groupFiles, viewedKey, applyViewed, threadsOn, unplacedThreads, barePath } from "./prfiles.js";
 import { COMMENTS_DIR, parseComments, commentsOn, coveredRows, openAt, extendOpen, saveComment, removeComment, linesOf, rowOf, verdictsFor, verdictLabel, canPost, toReview, confirmText } from "./prcomments.js";
 import { newItems, toastsFor } from "./background.js";
@@ -27,7 +27,7 @@ import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale,
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox,
   resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
-  orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard, tourFor, tourTab, TOURIST_INSTALL } from "./tasks.js";
+  orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard, tourFor, tourTab, TOURIST_INSTALL, reviewerTab, openReviewerTabs, reviewerPrompt, recordReviewRun } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -1181,11 +1181,7 @@ export default class Wayfindr extends View {
         try { text = await readTextFile(taskFile(appHome().replace(/\\/g, "/"), tk)); } catch { text = null; }
         const task = parseTask(text);
         if (!task) throw new Error(`No Task ${tk}`);
-        const on = spaces().find((x) => x.id === task.space)?.machine ?? null;
-        const r = await loadBranchDiff(task.folders, {
-          git: (args, cwd) => exec("git", args, { cwd, on, timeout: 60_000 }),
-          read: (path) => readTextFile(path, { on }),
-        });
+        const r = await loadBranchDiff(task.folders, this.gitIo(task));
         const data = { id: tk, repo: "task", title: task.title || "Task diff", files: r.files, moreFiles: r.moreFiles, truncated: r.truncated, head: r.head,
           viewedKey: `task:${tk}`, branch: r.branch, target: r.base, source: { kind: "branch", path: r.root } };
         next = { status: "ok", data, at: Date.now() };
@@ -3221,14 +3217,13 @@ export default class Wayfindr extends View {
   // The Task's worktree (#57 D3): the first of its folders that is a git worktree, as git names its top level on the
   // space's machine; null when none is.
   async taskWorktree(task) {
+    return firstWorktree(task.folders, this.gitIo(task));
+  }
+
+  // git and file reads on the Task's space's machine (#57), as prdiff.js takes them.
+  gitIo(task) {
     const on = spaces().find((x) => x.id === task.space)?.machine ?? null;
-    for (const f of task.folders ?? []) {
-      try {
-        const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: f, on, timeout: 15_000 });
-        if (r.code === 0 && r.stdout.trim()) return r.stdout.trim();
-      } catch { /* not there */ }
-    }
-    return null;
+    return { git: (args, cwd) => exec("git", args, { cwd, on, timeout: 60_000 }), read: (path) => readTextFile(path, { on }) };
   }
 
   // A herdr-app command (#57 D3): `herdr-app do <name> <json>`, so it runs on the target space's machine. Resolves with
@@ -3276,7 +3271,60 @@ export default class Wayfindr extends View {
     this.goToSpace(task.space, cx);
   }
 
-  reviewBoard(key, cx, { confirmed = false } = {}) {}
+  // `v` (#57 D3, D4): one tab per reviewer in the Task's space, each an agent with its prompt, the diff's scope and the
+  // CLI's finding and report lines. With reviewer tabs of this Task still open, "Run the reviewers again?" first.
+  reviewBoard(key, cx, { confirmed = false } = {}) {
+    const task = this.taskList?.find((x) => x.key === key), sp = task && spaces().find((x) => x.id === task.space);
+    if (!task || !canReviewBoard(task)) return;
+    const say = (text) => { this.reviewNote = { key, text }; cx.notify(); };
+    if (!sp) return say("The Task's space isn't open.");
+    const ok = this.state.status === "ok", reviewers = reviewersOf(ok ? this.state.templates : null);
+    if (!confirmed && openReviewerTabs(sp, reviewers.map((r) => r.name)).length) { this.reviewConfirm = { key }; return; }
+    if (this.boardBusy) return;
+    this.boardBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const io = this.gitIo(task), folder = await firstWorktree(task.folders, io);
+        if (!folder) return say("None of the Task's folders is a git worktree, so there is nothing to review.");
+        let scope;
+        try { scope = await branchScope(folder, io); } catch (e) { return say(String(e.message ?? e)); }
+        // Where the agents run: on the space's machine as it is; on this computer through the Profile's runner, as Launch does.
+        const local = !sp.machine && ok;
+        let at = folder, cli = `${appHome()}/mods/wayfindr/wayfindr.mjs`.replace(/\\/g, "/");
+        if (local) {
+          try { at = await localPath(folder, this.io()); } catch { at = folder; }
+          cli = await this.cliPath(this.io());
+        }
+        const ticket = this.taskTicket(task);
+        const names = [];
+        for (const r of reviewers) {
+          const tpl = resolveTemplate({ agent: "claude" }, r);
+          let argv;
+          try { argv = agentArgv(tpl); } catch (e) { say(`Reviewer ${r.name}: ${e.message ?? e}`); continue; }
+          if (local) argv = spaceArgv(this.profile.runner, herdrWindow().platform, at, argv);
+          const prompt = reviewerPrompt(r, task, { folder: at, base: scope.base, branch: scope.branch }, cli, r.name === "spec" ? ticket : null);
+          try {
+            await this.herdrDo("tab.new", { name: reviewerTab(r.name), space: task.space, folder, argv, task: prompt, focus: false });
+            names.push(r.name);
+          } catch (e) { say(`Couldn't open the ${r.name} reviewer: ${e.message ?? e}`); }
+        }
+        if (!names.length) return;
+        const cur = this.taskList?.find((x) => x.key === key);
+        if (cur) await this.putTask(recordReviewRun(cur, names, Date.now()));
+        if (names.length < reviewers.length) return;
+        this.flash(`${names.length} reviewers started in ${sp.name}`, cx);
+        cx.notify();
+      } finally { this.boardBusy = false; }
+    });
+  }
+
+  // The linked Ticket's full data when Wayfindr has loaded it (its detail was opened), else null (#57 D4).
+  taskTicket(task) {
+    const ref = task?.ticket, p = this.profile;
+    if (!ref || !p || p.name !== ref.profile) return null;
+    const sum = this.boards[ref.board]?.data?.tickets?.find((x) => String(x.id) === ref.id);
+    return (sum && this.tickets[sum.key]?.data) ?? null;
+  }
 
   body(t) {
     const s = this.state;
