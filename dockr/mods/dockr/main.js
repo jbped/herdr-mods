@@ -16,6 +16,7 @@ import * as diagnose from "./diagnose.js";
 import * as logs from "./logs.js";
 import * as disk from "./disk.js";
 import * as menu from "./menu.js";
+import * as ask from "./ask.js";
 import * as dashboard from "./dashboard.js";
 import { legend } from "./kit/legend.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
@@ -44,6 +45,8 @@ export default class Dockr extends View {
     if (this.logging) return logs.init(this, cx);
     this.menuing = props()?.menu ?? null;
     if (this.menuing) return menu.init(this);
+    this.asking = props()?.ask ?? null;
+    if (this.asking) return ask.init(this);
     this.disking = props()?.disk ?? null;
     if (this.disking) return disk.init(this, cx);
 
@@ -81,7 +84,6 @@ export default class Dockr extends View {
     this.reveal = null;        // an item key to scroll into view
     this.scroll = ScrollHandle.new();
     this.hover = null;         // the row under the pointer
-    this.pendingDown = null;   // the Stack a confirm dialog is asking about
     this.told = new Set();     // failed builds already announced
     this.stats = (this.modal && shared(LAST)?.stats) || {}; // container name -> its last CPU and memory samples, while the panel shows
     this.sampling = new Set(); // machines with a stats wait running
@@ -103,7 +105,6 @@ export default class Dockr extends View {
         if (c === "reload") await this.reload(cx);
         else if (c === "focus") this.enterKeys();
         else if ((c === "disk" || c === "logs") && !(this.chip && shared(OPEN))) { const g = this.groups().find((x) => x.managed) ?? this.groups().find((x) => x.name); if (g) await this.doAction(cx, g.key, c); }
-        else if (c === "downConfirmed" && this.pendingDown) { const name = this.pendingDown; this.pendingDown = null; await this.runOp(cx, await this.store.prepareStack(name, "down")); }
         cx.notify();
       }
     });
@@ -278,7 +279,7 @@ export default class Dockr extends View {
   /** What the keys need to know about the selected item. */
   facts(item) {
     if (!item) return {};
-    const gs = item.group.state, group = { anyDown: gs.running < gs.total, anyUp: gs.running > 0 };
+    const gs = item.group.state, group = { anyDown: gs.running < gs.total, anyUp: gs.running > 0, anyCreated: item.group.rows.some((r) => r.container) };
     if (item.kind !== "row") return group;
     const r = item.row, c = r.container;
     return { ...group, running: c?.state === "running", created: !!c, service: !!r.service, bad: !!c && this.store.status(c).kind === "bad", link: !!this.links[r.key], output: !!this.opOf(r) };
@@ -432,9 +433,31 @@ export default class Dockr extends View {
     cx.notify();
   }
 
-  askDown(name) {
-    this.pendingDown = name;
-    openOverlay({ mod: "confirm", kind: "dialog", width: 380, props: { title: `Stop and remove the ${name} containers?`, detail: "Volumes are kept, so the database stays.", command: { name: "dockr.downConfirmed", args: {} } } });
+  /** Asks before containers are removed. `arg` comes back to doAction as "confirmed" on a yes. */
+  askFirst(key, arg, title, containers) {
+    const lines = containers.slice(0, 6).map((c) => `${c.name} · ${c.state}`);
+    if (containers.length > 6) lines.push(`and ${containers.length - 6} more`);
+    openOverlay({ mod: "dockr", kind: "dialog", width: 440, height: 118 + lines.length * 17, props: { ask: { key, arg, title, lines, yes: "Remove", detail: "Volumes are kept. Files written inside a container are lost." } } });
+  }
+
+  /** compose down for a Stack in dockr.json. */
+  askDown(g) {
+    this.askFirst(g.key, { stack: g.name }, `Stop and remove the ${g.name} containers?`, g.rows.map((r) => r.container).filter(Boolean));
+  }
+
+  /** docker rm for what compose down does not cover: one container, or a group not in dockr.json. */
+  askRemove(key, containers, title) {
+    if (containers.length) this.askFirst(key, { names: containers.map((c) => c.name) }, title, containers);
+  }
+
+  /** Removes the containers a confirm dialog asked about, those of them that still exist. */
+  async removeNow(cx, key, names) {
+    if (this.busy[key]) return;
+    const containers = this.store.containers().filter((c) => names.includes(c.name));
+    this.busy[key] = "removing";
+    cx.notify();
+    try { this.note = (await this.store.remove(containers)) ?? ""; }
+    finally { delete this.busy[key]; cx.notify(); }
   }
 
   /** Opens the Source picker at the pointer, with what it needs to work on its own. */
@@ -523,12 +546,13 @@ export default class Dockr extends View {
 
   /** Every action of a row, a group, a menu or a container window ends up here. */
   async doAction(cx, key, action, arg) {
+    if (action === "confirmed") return arg?.stack ? this.runOp(cx, await this.store.prepareStack(arg.stack, "down")) : this.removeNow(cx, key, arg?.names ?? []);
     const g = this.groups().find((x) => x.key === key);
     if (g) {
       const live = g.rows.map((r) => r.container).filter(Boolean);
       if (action === "logs") return this.openLogs(`Logs · ${g.name}`, g.key, g.managed ? g.machine : live[0] && this.store.machineOf(live[0]), g.rows, null);
       if (action === "disk") return this.openDisk(g.name);
-      if (action === "down") return this.askDown(g.name);
+      if (action === "down") return g.managed ? this.askDown(g) : this.askRemove(g.key, live, `Remove the ${g.name} containers?`);
       if (!g.managed) return this.plain(cx, g.key, action === "up" ? live.filter((c) => c.state !== "running") : live.filter((c) => c.state === "running"), action === "up" ? "start" : "stop", action === "up" ? "starting" : "stopping");
       if (action === "up") return this.runOp(cx, await this.store.prepareStack(g.name, "up"));
       if (action === "stop") {
@@ -545,6 +569,7 @@ export default class Dockr extends View {
     if (action === "open") return this.openContainer(r);
     if (action === "output") { const op = this.opOf(r); if (op) this.peek(op.address, op.title, true); return; }
     if (action === "browser") return docker.openUrl(arg);
+    if (action === "remove") return c ? this.askRemove(r.key, [c], `Remove ${r.name}?`) : null;
     if (action === "diagnose") return this.openDiagnose(cx, r);
     if (action === "source") return this.openPicker(cx, r);
     if (action === "rebuild") return this.runOp(cx, await this.store.prepareRebuild(r));
@@ -564,8 +589,8 @@ export default class Dockr extends View {
 
   button(t, id, label, onClick, o = {}) {
     return h_flex().id(id).h(24).px(9).flex_none().items_center().rounded(6).text_size(11.5)
-      .border_1().border_color(o.primary ? t.accent : t.border).bg(o.primary ? t.accent : t.raised)
-      .text_color(o.primary ? t.accent_foreground : o.dim ? t.dim : t.foreground).cursor_pointer().hover((s) => s.opacity(0.85))
+      .border_1().border_color(o.primary ? t.accent : o.danger ? t.ansi1 : t.border).bg(o.primary ? t.accent : t.raised)
+      .text_color(o.primary ? t.accent_foreground : o.danger ? t.ansi1 : o.dim ? t.dim : t.foreground).cursor_pointer().hover((s) => s.opacity(0.85))
       .when(!!o.tip, (el) => el.tooltip(o.tip))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.spawn(async (cx) => { await onClick(cx); cx.notify(); }); })
@@ -618,6 +643,7 @@ export default class Dockr extends View {
     else items.push({ label: c ? "Start" : "Create and start", action: "start" });
     if (r.service) items.push({ sep: true }, { label: "Change checkout…", action: "source", hint: "branch or worktree" }, { label: "Rebuild image", action: "rebuild" });
     if (c) items.push({ sep: true }, { label: model.why(c) || this.store.looping(c) ? "Diagnose with an agent…" : "Investigate with an agent…", action: "diagnose" });
+    if (c) items.push({ sep: true }, { label: "Remove container…", action: "remove", danger: true, hint: "docker rm" });
     if (c) items.push({ sep: true }, { label: "Copy name", copy: c.name }, { label: "Copy ID", copy: c.id.slice(0, 12) }, { label: "Copy image", copy: c.image });
     return items;
   }
@@ -629,7 +655,7 @@ export default class Dockr extends View {
     if (items.length) items.push({ sep: true });
     if (g.state.running < g.state.total) items.push({ label: "Start all", action: "up" });
     if (g.state.running > 0) items.push({ label: "Stop all", action: "stop" });
-    if (g.managed && g.rows.some((r) => r.container)) items.push({ sep: true }, { label: "Remove containers…", action: "down", danger: true, hint: "compose down" });
+    if (g.name && g.rows.some((r) => r.container)) items.push({ sep: true }, { label: "Remove containers…", action: "down", danger: true, hint: g.managed ? "compose down" : "docker rm" });
     if (!g.managed) items.push({ sep: true }, { note: "Not in dockr.json: checkouts cannot be switched" });
     return items;
   }
@@ -695,6 +721,7 @@ export default class Dockr extends View {
       if (running) right.child(this.iconButton(t, `restart-${id}`, "restart", "Restart", act("restart")));
       if (running) right.child(this.iconButton(t, `stop-${id}`, "stop", "Stop", act("stop")));
       else right.child(this.iconButton(t, `start-${id}`, "play", c ? "Start" : "Create and start", act("start")));
+      if (c) right.child(this.iconButton(t, `remove-${id}`, "trash", "Remove the container. Asks first, and keeps volumes.", act("remove")));
       right.child(this.iconButton(t, `more-${id}`, "more", "More actions", () => this.openMenu(r.key, this.menuItems(r))));
     } else if (st.text) {
       right.child(div().pr(4).text_size(11).text_color(st.kind === "bad" ? t.ansi1 : t.dim).child(st.text));
@@ -806,6 +833,7 @@ export default class Dockr extends View {
     if (g.name) {
       if (gs.running < gs.total) head.child(this.button(t, `up-${id}`, gs.running ? "Start all" : "Start", act("up"), { primary: true, tip: g.managed ? "docker compose up -d: create and start every service" : "Start every container of this project" }));
       if (gs.running > 0) head.child(this.iconButton(t, `stopall-${id}`, "stop", "Stop all. The containers are kept.", act("stop")));
+      if (g.rows.some((r) => r.container)) head.child(this.iconButton(t, `down-${id}`, "trash", "Stop and remove its containers. Asks first, and keeps volumes.", act("down")));
       head.child(this.iconButton(t, `more-${id}`, "more", "More: logs, disk, remove containers", () => this.openMenu(g.key, this.groupItems(g))));
     }
     // Flat, so the scroll area can bring any header or row into view: [key, element] pairs.
@@ -1087,6 +1115,7 @@ export default class Dockr extends View {
     if (this.diagnosing) return diagnose.render(this, t);
     if (this.logging) return logs.render(this, t);
     if (this.menuing) return menu.render(this, t);
+    if (this.asking) return ask.render(this, t);
     if (this.disking) return disk.render(this, t);
     if (this.chip) return this.renderChip(t, cx);
     return this.renderPanel(t, cx);

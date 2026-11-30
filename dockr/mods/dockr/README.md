@@ -63,7 +63,8 @@ The dialog is a list of containers, grouped the way Docker Desktop groups them: 
 **A group**
 - The header says `Running (4/6)`, the Machine, and the group's CPU and memory in all.
 - `Start` appears when something is not running. The stop icon stops every container and keeps them.
-- The `⋯` menu, or a right-click, has the logs of every container in one stream, Disk and clean-up, and Remove containers (compose down, which asks first and never removes volumes).
+- The bin button, `D`, or `delete` on the header removes the group's containers: compose down for a project in `dockr.json`, `docker rm -f` for any other compose project. A row's bin button, or `delete` on it, removes that one container. Each asks first, lists what goes, and never removes volumes. The containers in no project have no group remove.
+- The `⋯` menu, or a right-click, has the logs of every container in one stream, Disk and clean-up, and Remove containers.
 
 **A container**
 - A green dot is running, a turning ring is starting or being worked on, red is unhealthy or exited with an error, a hollow ring is stopped.
@@ -96,7 +97,8 @@ The keys follow CodeyPacker's mods (`run`, `jump`, `branch`), so they are the sa
 | `o` | open its first link or port in the browser |
 | `y` | copy the container name |
 | `S` / `X` | start all / stop all in the group |
-| `D` | remove the group's containers (asks first) |
+| `delete` | remove the selected container, or on a group's header its containers (asks first: `y` to go ahead, `n` to cancel) |
+| `D` | remove the group's containers from any of its rows (asks first) |
 | `h` / `l` | fold / unfold the group |
 | `g` / `G`, `home` / `end` | first / last |
 | `ctrl-d` / `ctrl-u` | half a page down / up |

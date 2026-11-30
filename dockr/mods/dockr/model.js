@@ -736,17 +736,19 @@ export function keyAction(k, item, facts = {}) {
   const group = (action) => ({ on: "group", action });
   if (k === "shift-s") return item.group.name && facts.anyDown !== false ? group("up") : null;
   if (k === "shift-x") return item.group.name && facts.anyUp !== false ? group("stop") : null;
-  if (k === "shift-d") return item.group.managed ? group("down") : null;
+  if (k === "shift-d") return item.group.name && facts.anyCreated !== false ? group("down") : null;
   if (k === "h") return group("fold");
   if (item.kind === "group") {
     if (k === "enter" || k === "l") return group(k === "l" ? "unfold" : "toggle");
     if (k === "m") return item.group.name ? group("menu") : null;
+    if (k === "delete") return item.group.name && facts.anyCreated !== false ? group("down") : null;
     return null;
   }
   const row = (action) => ({ on: "row", action });
   if (k === "enter") return facts.created ? row("open") : null;
   if (k === "s") return facts.running ? null : row("start");
   if (k === "x") return facts.running ? row("stop") : null;
+  if (k === "delete") return facts.created ? row("remove") : null;
   if (k === "r") return facts.running ? row("restart") : null;
   if (k === "t") return facts.running ? row("terminal") : null;
   if (k === "c") return facts.service ? row("source") : null;
@@ -776,6 +778,7 @@ export function keyHints(item, facts = {}) {
   add("enter", "enter", item?.kind === "row" ? "logs" : null);
   // The row's buttons, left to right, then what only its menu has, in the menu's order.
   add("a", null, "diagnose"); add("t", null, "terminal"); add("r", null, "restart"); add("x", null, "stop"); add("s", null, "start");
+  if (item?.kind === "row") add("delete", "del", "remove");
   add("p", null, "build output"); add("o", null, "browser"); add("c", null, "checkout"); add("b", null, "rebuild"); add("y", null, "copy name");
   add("shift-s", "S", "start all"); add("shift-x", "X", "stop all"); add("shift-d", "D", "remove");
   add("m", null, "menu");

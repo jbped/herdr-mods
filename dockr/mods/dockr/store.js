@@ -272,6 +272,16 @@ export class Store {
     return error ? `${verb}: ${error}` : null;
   }
 
+  /** Stops and removes containers, keeping their volumes. Returns an error line or null. */
+  async remove(containers) {
+    if (!containers.length) return null;
+    const machine = this.machineOf(containers[0]);
+    for (const c of containers) this.quiet[c.name] = Date.now();
+    const error = await docker.remove(machine, containers.map((c) => c.name));
+    await this.look(machine ?? "");
+    return error ? `remove: ${error}` : null;
+  }
+
   /** Stop every Service of a Stack, keeping its containers. Returns an error line or null. */
   async stopStack(name) {
     await this.loadConfig();
