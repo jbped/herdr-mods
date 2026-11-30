@@ -2,7 +2,7 @@
 // It never branches on which Provider it's talking to.
 import { PROVIDERS } from "./providers/index.js";
 import { can, keepsRepo, moveTarget } from "./providers/contract.js";
-import { EXISTS_SH, LAUNCH_SH, REVIEW_SH, SCAN_SH, ORIGIN_SH, PRDIFF_SH, parseScript, LOCAL_SH } from "./launch.js";
+import { EXISTS_SH, LAUNCH_SH, REVIEW_SH, SCAN_SH, ORIGIN_SH, PRDIFF_SH, parseScript, LOCAL_SH, WORKTREES_SH, parseWorktrees } from "./launch.js";
 import { parsePrDiff } from "./prdiff.js";
 import { parseClones, remoteRepo } from "./clones.js";
 import { identityOf, wranglrPattern, patternPath } from "./wranglr.js";
@@ -176,6 +176,14 @@ export async function localPath(path, io) {
   const out = (await script(io, LOCAL_SH, "wayfindr-local", [path], 30000)).trim();
   if (!out) throw new Error(`can't convert ${path}`);
   return out;
+}
+
+// A Done Task's worktrees (#58 D5). candidates: tasks.js launchWorktrees. `remove` false lists the ones that are linked
+// worktrees; true removes them with git worktree remove --force (branches stay). Returns parseWorktrees' { worktrees,
+// removed, failed }.
+export async function taskWorktrees(candidates, io, remove = false) {
+  if (!candidates.length) return { worktrees: [], removed: [], failed: [] };
+  return parseWorktrees(await script(io, WORKTREES_SH, "wayfindr-worktrees", [remove ? "remove" : "list", ...candidates], 120000));
 }
 
 // The git clones on this machine: home and each of `roots` (host folders, from scanRoots), four levels

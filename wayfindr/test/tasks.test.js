@@ -93,9 +93,9 @@ test("agentsIn puts blocked before done before working before idle", () => {
 test("the PR is found by the Ticket's Launch branch, else the space's branch", () => {
   const prs = [{ id: "web#412", branch: "8175-client-retries-on-502", draft: false, url: "u" }, { id: "web!9", branch: "feature/x", draft: true, url: null }];
   const linked = { ...newTask({ space: "s1", title: "x", now: 1 }), ticket: { profile: "work", board: "team", id: "8175" } };
-  assert.deepEqual(prForTask(linked, { prs, tickets }), { id: "web#412", number: "412", state: "open", url: "u" });
+  assert.deepEqual(prForTask(linked, { prs, tickets }), { id: "web#412", number: "412", state: "open", url: "u", key: null, updatedAt: null });
   const plain = newTask({ space: "s2", title: "y", now: 1 });
-  assert.deepEqual(prForTask(plain, { prs, tickets, space: { branch: "feature/x" } }), { id: "web!9", number: "9", state: "draft", url: null });
+  assert.deepEqual(prForTask(plain, { prs, tickets, space: { branch: "feature/x" } }), { id: "web!9", number: "9", state: "draft", url: null, key: null, updatedAt: null });
   assert.equal(prForTask(plain, { prs, tickets, space: { branch: "main" } }), null);
   assert.equal(prForTask(plain, { prs, tickets }), null);
   const r = deriveTasks({ tasks: [linked], spaces: [{ id: "s1", name: "8175 Client retries on 502" }], agents: [], prs, tickets, now: 2 });

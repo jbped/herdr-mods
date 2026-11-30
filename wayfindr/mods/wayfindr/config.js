@@ -1,6 +1,7 @@
 // Loads and checks wayfindr.json. Pure: no Herdr imports, so it runs under node for tests.
 import { validOrg, ENV_NAME } from "./providers/azure.js";
 import { templateErrors, reviewerErrors } from "./launch.js";
+import { columnMapErrors } from "./tasks.js";
 
 export const PROVIDERS = ["github", "azure", "clickup"];
 // A Repo's Checkout mode for a Review: a detached worktree (the default) or the branch in the clone itself.
@@ -103,6 +104,8 @@ function checkProfile(name, p, platform, errors) {
       errors.push(`${where}.trackedStatuses: a list of state names, or null`);
     }
     errors.push(...templateErrors(b.launch, `${where}.launch`));
+    // Phase to column (#58 D1). Names are checked against the Board's real columns when it loads, not here.
+    errors.push(...columnMapErrors(b.columns, `${where}.columns`));
   });
   const n = p.notifications ?? {};
   if (!isObj(n) || (n.enabled != null && typeof n.enabled !== "boolean") || (n.minutes != null && !(Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= 60))) {

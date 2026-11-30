@@ -2,16 +2,20 @@
 // Herdr imports, so it runs under node for tests. Wayfindr derives Tasks from spaces() and agents() on its
 // 2 s timer and keeps one file per Task under data/wayfindr/tasks/<key>.json in Herdr's home:
 // { version: 1, key, space, title, ticket: { profile, board, id } | null, phase, phases, last: { status, at }, archived,
-//   folders, help, kickback, reports, findings, reviewRuns }
+//   folders, help, kickback, reports, findings, reviewRuns, seenColumn, askedMove, pendingMove, seenPr }
 // `last` is the most urgent agent status Wayfindr last saw in the space (null: no agent) and when it changed.
 // `phases`: the Task's phase list (its template's, #56), without new and done. `folders`: every pane folder seen in
 // the space and the Launch worktrees, which the CLI (wayfindr.mjs) matches its working folder against.
 // `help`: { text, at, from: "agent" | "herdr" } or null. `kickback`: { from, text, at } or null.
-// Reports are { phase, text, at, from: "agent" | "person" }. Findings are { reviewer, file, line, severity, text, at }.
+// Reports are { phase, text, at, from: "agent" | "person" | "board" | "pr" }. Findings are { reviewer, file, line, severity, text, at }.
 // `reviewRuns`: the review board's runs (#57 D3), { at, reviewers: [names] }, the newest 10. Times are ms.
+// Kanban alignment (#58): `seenColumn` the linked Ticket's column name when Wayfindr last saw it (null: not yet),
+// `askedMove` { phase, at } the phase whose move ask was answered (not asked again until the phase changes),
+// `pendingMove` { phase, at } an agent's phase change waiting for its move ask, `seenPr` { id, updatedAt } the PR
+// state the PR rules last acted on.
 // The agents and the PR are derived, never stored. Only Wayfindr writes Task files: the CLI queues requests in
 // data/wayfindr/tasks/inbox/ and Wayfindr applies them (applyRequest).
-import { ticketFolder, since, TEMPLATE_PHASES, DEFAULT_TEMPLATE_PHASES, ticketDataLines, oneLine } from "./launch.js";
+import { ticketFolder, ticketPrefix, since, TEMPLATE_PHASES, DEFAULT_TEMPLATE_PHASES, ticketDataLines, oneLine } from "./launch.js";
 
 export { since };
 
@@ -41,6 +45,8 @@ const validPhases = (v) => Array.isArray(v) && v.length && v.every((p) => LISTAB
 const validHelp = (h) => isObj(h) && str(h.text) && typeof h.at === "number" && (h.from === "agent" || h.from === "herdr") ? { text: h.text, at: h.at, from: h.from } : null;
 const validKickback = (k) => isObj(k) && typeof k.text === "string" && typeof k.at === "number" && str(k.from) ? { from: k.from, text: k.text, at: k.at } : null;
 const validRun = (r) => isObj(r) && typeof r.at === "number" && Array.isArray(r.reviewers) ? { at: r.at, reviewers: r.reviewers.filter(str) } : null;
+const validAsk = (a) => isObj(a) && PHASES.includes(a.phase) && typeof a.at === "number" ? { phase: a.phase, at: a.at } : null;
+const validSeenPr = (v) => isObj(v) && str(v.id) && (v.updatedAt === null || typeof v.updatedAt === "string") ? { id: v.id, updatedAt: v.updatedAt } : null;
 const validLast = (l) => isObj(l) && (l.status === null || l.status in RANK) && typeof l.at === "number" ? { status: l.status, at: l.at } : null;
 
 /** A Task file's text as a Task, or null when it isn't one (unreadable, another version, no key or space). */
@@ -57,20 +63,22 @@ export function parseTask(text) {
     help: validHelp(raw.help), kickback: validKickback(raw.kickback),
     reports: Array.isArray(raw.reports) ? raw.reports : [], findings: Array.isArray(raw.findings) ? raw.findings : [],
     reviewRuns: Array.isArray(raw.reviewRuns) ? raw.reviewRuns.map(validRun).filter(Boolean).slice(-MAX_RUNS) : [],
+    seenColumn: str(raw.seenColumn) ? raw.seenColumn : null, askedMove: validAsk(raw.askedMove), pendingMove: validAsk(raw.pendingMove), seenPr: validSeenPr(raw.seenPr),
   };
 }
 
 /** The stored fields only: what deriveTasks adds for showing (agent, pr) stays out. */
 export function serializeTask(t) {
-  const { version, key, space, title, ticket, phase, phases, last, archived, folders, help, kickback, reports, findings, reviewRuns } = { version: 1, ...t };
+  const { version, key, space, title, ticket, phase, phases, last, archived, folders, help, kickback, reports, findings, reviewRuns, seenColumn, askedMove, pendingMove, seenPr } = { version: 1, ...t };
   return JSON.stringify({ version, key, space, title, ticket: ticket ?? null, phase, phases: phases ?? [...DEFAULT_PHASES], last, archived: archived ?? null,
-    folders: folders ?? [], help: help ?? null, kickback: kickback ?? null, reports: reports ?? [], findings: findings ?? [], reviewRuns: reviewRuns ?? [] }, null, 2) + "\n";
+    folders: folders ?? [], help: help ?? null, kickback: kickback ?? null, reports: reports ?? [], findings: findings ?? [], reviewRuns: reviewRuns ?? [],
+    seenColumn: seenColumn ?? null, askedMove: askedMove ?? null, pendingMove: pendingMove ?? null, seenPr: seenPr ?? null }, null, 2) + "\n";
 }
 
 /** A new Task for a space. */
 export function newTask({ space, title, ticket = null, phase = "new", phases = DEFAULT_PHASES, status = null, folders = [], now }) {
   return { version: 1, key: taskKey(space), space, title: String(title ?? ""), ticket, phase, phases: [...phases], last: { status, at: now }, archived: null,
-    folders: addFolders([], folders), help: null, kickback: null, reports: [], findings: [], reviewRuns: [] };
+    folders: addFolders([], folders), help: null, kickback: null, reports: [], findings: [], reviewRuns: [], seenColumn: null, askedMove: null, pendingMove: null, seenPr: null };
 }
 
 /** A path for comparing (D3): "\\" as "/", no trailing "/", lower case. */
@@ -133,7 +141,7 @@ const prNumber = (pr) => String(pr.id ?? "").split(/[#!]/).pop();
 
 /**
  * The PR for a Task, by head branch (D6): the Launch branch of its Ticket (<id>-<slug>), else the space's branch.
- * prs: PrSummary[] with `branch`. Returns { number, state: "open" | "draft", url, id } or null.
+ * prs: PrSummary[] with `branch`. Returns { number, state: "open" | "draft", url, id, key, updatedAt } or null.
  */
 export function prForTask(task, { prs, tickets, space } = {}) {
   const branches = [];
@@ -142,7 +150,7 @@ export function prForTask(task, { prs, tickets, space } = {}) {
   if (str(space?.branch)) branches.push(space.branch);
   if (!branches.length) return null;
   const pr = (prs ?? []).find((p) => str(p?.branch) && branches.includes(p.branch));
-  return pr ? { id: pr.id, number: prNumber(pr), state: pr.draft ? "draft" : "open", url: pr.url ?? null } : null;
+  return pr ? { id: pr.id, number: prNumber(pr), state: pr.draft ? "draft" : "open", url: pr.url ?? null, key: pr.key ?? null, updatedAt: pr.updatedAt ?? null } : null;
 }
 
 /**
@@ -236,14 +244,15 @@ const keep = (list, item, max) => [...(list ?? []), item].slice(-max);
 export function advanceTask(task, now) {
   const to = nextPhase(task);
   if (!to) return null;
-  return { ...task, phase: to, kickback: null, reports: keep(task.reports, { phase: to, text: `${PHASE_LABELS[task.phase]} passed`, at: now, from: "person" }, MAX_REPORTS) };
+  return { ...task, phase: to, kickback: null, askedMove: null, pendingMove: null,
+    reports: keep(task.reports, { phase: to, text: `${PHASE_LABELS[task.phase]} passed`, at: now, from: "person" }, MAX_REPORTS) };
 }
 
 /** `b` (D10): the Task back in Build with the person's text, or null when it can't go back. */
 export function kickbackTask(task, text, now) {
   if (!canKickback(task)) return null;
   const body = String(text ?? "").trim();
-  return { ...task, phase: "build", kickback: { from: task.phase, text: body, at: now },
+  return { ...task, phase: "build", kickback: { from: task.phase, text: body, at: now }, askedMove: null, pendingMove: null,
     reports: keep(task.reports, { phase: "build", text: body, at: now, from: "person" }, MAX_REPORTS) };
 }
 
@@ -278,7 +287,10 @@ export function applyRequest(task, request, now, { tickets } = {}) {
     }
     case "phase": {
       if (requestError(task, request)) return null;
-      return { ...task, phase: a.phase, help: null, kickback: a.phase === "build" ? task.kickback : null, reports: report(a.phase, a.note) };
+      // The phase's move ask waits for Wayfindr to be open (#58 D3); a phase change forgets the last answer.
+      const moved = a.phase !== task.phase;
+      return { ...task, phase: a.phase, help: null, kickback: a.phase === "build" ? task.kickback : null, reports: report(a.phase, a.note),
+        askedMove: moved ? null : task.askedMove ?? null, pendingMove: { phase: a.phase, at } };
     }
     case "ask":
       if (!str(a.text)) return null;
@@ -296,10 +308,11 @@ export function applyRequest(task, request, now, { tickets } = {}) {
   }
 }
 
-/** Whether a Task waits on the person (D7): help is set, its agent is done, or it sits at a gate. */
+/** Whether a Task waits on the person (D7): help is set, its agent is done, it sits at a gate, or (#58 D3) a move ask
+ * waits (`moveAsk`, which the view sets on a shown Task). */
 export function needsYou(task) {
   if (!task || task.archived) return false;
-  return Boolean(task.help) || task.last?.status === "done" || isGate(task);
+  return Boolean(task.help) || task.last?.status === "done" || isGate(task) || Boolean(task.moveAsk);
 }
 
 // The inbox order: help (or blocked), done, review, test, pr, plan, working, idle.
@@ -414,4 +427,189 @@ export function reviewerPrompt(reviewer, task, { folder, base, branch = null }, 
     `- Once, at the end: ${node} report --task ${task.key} "${reviewer.name} review: <summary>"`, "",
     "Do not change any file. Do not post anything anywhere.");
   return lines.join("\n");
+}
+
+// Kanban alignment (#58): a per-Board map from phase to column name, read against the Board's columns ({ id, name }) and
+// the linked Ticket ({ columnId }). Pure. Wayfindr never moves a card by itself: every move is asked first.
+
+/** The phases a Board's `columns` may map (D1): every phase but New. */
+export const MAPPED_PHASES = PHASES.filter((p) => p !== "new");
+
+/** Config errors for a Board's `columns` (D1): an object from MAPPED_PHASES to a column name. */
+export function columnMapErrors(v, at) {
+  if (v == null) return [];
+  if (!isObj(v)) return [`${at}: an object from phase (${MAPPED_PHASES.join(", ")}) to a column name on the Board`];
+  const out = [];
+  for (const [k, name] of Object.entries(v)) {
+    if (!MAPPED_PHASES.includes(k)) out.push(`${at}.${k}: not a phase; use ${MAPPED_PHASES.join(", ")}`);
+    else if (!str(name) || !name.trim()) out.push(`${at}.${k}: the name of a column on the Board`);
+  }
+  return out;
+}
+
+const norm = (s) => String(s ?? "").trim().toLowerCase();
+const rank = (p) => PHASES.indexOf(p);
+
+/** The mapped names that aren't columns of the loaded Board (D1), as errors to show with the Board. */
+export function unknownColumns(mapping, columns, at = "columns") {
+  const names = (columns ?? []).map((c) => c.name);
+  return Object.entries(isObj(mapping) ? mapping : {}).filter(([p, n]) => MAPPED_PHASES.includes(p) && str(n) && !names.some((x) => norm(x) === norm(n)))
+    .map(([p, n]) => `${at}.${p}: "${n}" isn't a column on this Board (${names.join(", ") || "none"})`);
+}
+
+/** The Ticket's column name, or null when it is in none of `columns`. */
+export const columnName = (ticket, columns) => (columns ?? []).find((c) => c.id === ticket?.columnId)?.name ?? null;
+
+/** The phase a column name is mapped to (the earliest when two are), or null. */
+export function phaseOfColumn(mapping, name) {
+  if (!isObj(mapping) || !str(name)) return null;
+  return MAPPED_PHASES.find((p) => str(mapping[p]) && norm(mapping[p]) === norm(name)) ?? null;
+}
+
+/** The Board's column for a phase: { id, name } when the phase is mapped and the column is on the Board, else null. */
+export function columnForPhase(mapping, phase, columns) {
+  const n = isObj(mapping) ? mapping[phase] : null;
+  return str(n) ? (columns ?? []).find((c) => norm(c.name) === norm(n)) ?? null : null;
+}
+
+// The column a Task's card belongs in: its phase's, else the latest mapped phase before it (a Test Task's card stays in
+// Build's column when Test has none). { phase, column } or null when no phase up to the Task's is mapped.
+function boardTarget(task, mapping, columns) {
+  for (let i = rank(task?.phase); i > 0; i--) {
+    const column = columnForPhase(mapping, PHASES[i], columns);
+    if (column) return { phase: PHASES[i], column };
+  }
+  return null;
+}
+
+/**
+ * Whether the Board is behind the Task (D2): its Ticket's column is mapped to an earlier phase than the column the Task
+ * belongs in (its phase's, else the latest mapped one before it). Returns that column ({ id, name }) to offer the move to,
+ * or null. Never for a New Task.
+ */
+export function boardBehind(task, ticket, mapping, columns) {
+  if (!task || !ticket || task.phase === "new") return null;
+  const at = phaseOfColumn(mapping, columnName(ticket, columns)), target = boardTarget(task, mapping, columns);
+  return at && target && rank(at) < rank(target.phase) ? target.column : null;
+}
+
+/**
+ * The board kickback (D2): when the Ticket's column changed since `previousColumn` (the Task's seenColumn; null: not
+ * seen yet, so nothing) to a column mapped to an earlier phase than the column the Task belongs in, the Task goes to
+ * Build with kickback { from: "board", text: "<old> → <new>" and the newest comment's first 200 characters when given }
+ * and a report from "board". Returns that Task, or null. Never for a New or Done Task.
+ */
+export function boardKickback(task, ticket, mapping, columns, previousColumn, { now, comment = null } = {}) {
+  if (!task || !ticket || ["new", "done"].includes(task.phase)) return null;
+  const name = columnName(ticket, columns);
+  if (!name || !str(previousColumn) || norm(name) === norm(previousColumn)) return null;
+  const at = phaseOfColumn(mapping, name), target = boardTarget(task, mapping, columns);
+  if (!at || !target || rank(at) >= rank(target.phase)) return null;
+  const said = str(comment) ? oneLine(comment).trim().slice(0, 200) : "";
+  const text = `${previousColumn} → ${name}${said ? `: ${said}` : ""}`;
+  return { ...task, phase: "build", seenColumn: name, help: null, askedMove: null, pendingMove: null, kickback: { from: "board", text, at: now },
+    reports: keep(task.reports, { phase: "build", text, at: now, from: "board" }, MAX_REPORTS) };
+}
+
+/** The Task with seenColumn set to its Ticket's column now, or the same Task when that is known already (or unknown). */
+export function seeColumn(task, ticket, columns) {
+  const name = columnName(ticket, columns);
+  return name && name !== task.seenColumn ? { ...task, seenColumn: name } : task;
+}
+
+/**
+ * The move to ask about for a Task (D3): its phase's column ({ id, name }) when the phase is mapped, the column is on the
+ * Board, the card is elsewhere and the ask wasn't answered for this phase (askedMove). Else null.
+ */
+export function moveAsk(task, ticket, mapping, columns) {
+  if (!task || !ticket || task.askedMove?.phase === task.phase) return null;
+  const col = columnForPhase(mapping, task.phase, columns);
+  return col && col.id !== ticket.columnId ? col : null;
+}
+
+/** An answered move ask (D3): asked for this phase, so not again until the phase changes; nothing pending. */
+export const answerMove = (task, now) => ({ ...task, askedMove: { phase: task.phase, at: now }, pendingMove: null });
+
+// The PR phase (#58 D4). Reviewer states that ask for changes: GitHub's "changes" (CHANGES_REQUESTED), and Azure's
+// "rejected" vote.
+const CHANGES = new Set(["changes", "changes_requested", "rejected"]);
+
+/**
+ * What Wayfindr knows of a Task's PR (D4), from cached data only: pr (prForTask's, from the open PR list, or null),
+ * detail (the PR's cached detail, or null), ticketPrs (the linked Ticket's loaded detail's pullRequests, or null). A PR
+ * that left the open list is still known by the Task's seenPr id. Returns { id, number, state: "open" | "draft" |
+ * "merged" | "closed", updatedAt, changes: the first reviewer who requested changes, or null } or null.
+ */
+export function prSignal(task, pr, detail, ticketPrs) {
+  const id = pr?.id ?? task?.seenPr?.id ?? null;
+  if (!id) return null;
+  const d = detail && detail.id === id ? detail : null;
+  const linked = (ticketPrs ?? []).find((x) => x?.id === id && (x.state === "merged" || x.state === "closed"));
+  const state = d?.state === "merged" || d?.state === "closed" ? d.state : linked ? linked.state : pr ? pr.state : d?.state ?? null;
+  if (!state) return null;
+  const changes = (d?.reviewers ?? []).find((r) => CHANGES.has(r?.state))?.name ?? null;
+  return { id, number: String(id).split(/[#!]/).pop(), state, updatedAt: d?.updatedAt ?? pr?.updatedAt ?? null, changes };
+}
+
+/**
+ * The PR rules (D4) on one Task, with prSignal's `sig`. Returns the changed Task, or null.
+ * - Review with a PR open (and PR in its phases): to PR, a report from "pr". The one derived forward move.
+ * - PR with a reviewer asking for changes, or the PR closed unmerged: to Build with kickback { from: "pr" } and a
+ *   report, once per PR updatedAt (seenPr).
+ * - PR otherwise: seenPr follows the PR. A merged PR changes nothing here: the view offers Done.
+ */
+export function prStep(task, sig, now) {
+  if (!task || !sig) return null;
+  const seen = { id: sig.id, updatedAt: sig.updatedAt ?? null };
+  if (task.phase === "review" && (sig.state === "open" || sig.state === "draft") && phasesOf(task).includes("pr")) {
+    const text = `PR #${sig.number} opened`;
+    return { ...task, phase: "pr", seenPr: seen, askedMove: null, pendingMove: null, help: null,
+      reports: keep(task.reports, { phase: "pr", text, at: now, from: "pr" }, MAX_REPORTS) };
+  }
+  if (task.phase !== "pr") return null;
+  if (task.seenPr?.id === seen.id && task.seenPr.updatedAt === seen.updatedAt) return null;
+  const why = sig.state === "closed" ? "PR closed" : sig.state !== "merged" && sig.changes ? `${sig.changes} requested changes` : null;
+  if (!why) return { ...task, seenPr: seen };
+  return { ...task, phase: "build", seenPr: seen, askedMove: null, pendingMove: null, kickback: { from: "pr", text: why, at: now },
+    reports: keep(task.reports, { phase: "build", text: why, at: now, from: "pr" }, MAX_REPORTS) };
+}
+
+// Done (#58 D5).
+
+/** How long a Done Task stays in the Tasks view's Done column. */
+export const DONE_SHOWN_MS = 24 * 3600_000;
+/** When the Task became Done: its newest Done report, else its last status change. */
+export const doneAt = (task) => [...(task?.reports ?? [])].reverse().find((r) => r?.phase === "done" && typeof r.at === "number")?.at ?? task?.last?.at ?? 0;
+
+/**
+ * The Tasks the Tasks view shows (D5): every shown (unarchived) Task that isn't Done, and every Done Task, archived or
+ * not, for DONE_SHOWN_MS after it became Done. all: deriveTasks' tasks; shown: its shown. An archived one gets agent
+ * and pr null.
+ */
+export function tasksForView(all, shown, now) {
+  const byKey = new Map((shown ?? []).map((t) => [t.key, t]));
+  return (all ?? []).filter((t) => (t.phase === "done" ? now - doneAt(t) < DONE_SHOWN_MS : !t.archived))
+    .map((t) => byKey.get(t.key) ?? { ...t, agent: null, pr: null });
+}
+
+/**
+ * The folders that may be worktrees Launch made for this Task (D5): in its `folders`, a path with a part named after the
+ * Ticket as Launch names it (<id>-<slug>, or <clone>-<id>-<slug> beside a clone); that part's path and the one below it.
+ * The removal script keeps only those that are linked worktrees' top folders. [] without a Ticket.
+ */
+export function launchWorktrees(task) {
+  if (!task?.ticket?.id) return [];
+  const pre = ticketPrefix(task.ticket).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const named = new RegExp(`^(?:.+-)?${pre}[a-z0-9-]+$`);
+  const out = [], seen = new Set();
+  const add = (p) => { if (!seen.has(pathKey(p))) { seen.add(pathKey(p)); out.push(p); } };
+  for (const f of task.folders ?? []) {
+    const parts = [...String(f).matchAll(/[^\\/]+/g)];
+    const i = parts.findIndex((m) => named.test(m[0]));
+    if (i < 0) continue;
+    const end = (j) => String(f).slice(0, parts[j].index + parts[j][0].length);
+    add(end(i));
+    if (parts[i + 1]) add(end(i + 1));
+  }
+  return out;
 }

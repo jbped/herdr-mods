@@ -325,6 +325,34 @@ if [ -e "$dest/.git" ]; then git -C "$dest" checkout --quiet --detach "origin/$b
 else mkdir -p "$(dirname "$dest")" && git -C "$repo" worktree add --quiet --detach "$dest" "origin/$b" || exit 1; echo "made $name"; fi
 printf 'worktree %s\\t%s\\nspace %s\\npath %s\\n' "$name" "$dest" "$(out "$dest")" "$dest"`;
 
+// Removes a Done Task's worktrees (#58 D5). argv: "list" or "remove", then the candidate folders (host or runner paths,
+// tasks.js launchWorktrees). A candidate counts only when it is a linked worktree's top folder (.git is a file and git
+// names the folder as its top level), so a clone, its main worktree or a folder inside one is never touched. "list"
+// prints "worktree <path>" per one; "remove" runs `git worktree remove --force` on each from its repository and prints
+// "removed <path>", or "failed <path>" with git's message on stderr. The branch is left alone. Always exits 0.
+export const WORKTREES_SH = `${TO_LOCAL}
+mode="$1"; shift
+for x in "$@"; do
+  p=$(loc "$x" 2>/dev/null) || continue; [ -n "$p" ] && [ -f "$p/.git" ] || continue
+  top=$(git -C "$p" rev-parse --show-toplevel 2>/dev/null) || continue
+  [ "$top" = "$(cd "$p" 2>/dev/null && pwd -P)" ] || continue
+  if [ "$mode" = remove ]; then
+    common=$(git -C "$p" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { printf 'failed %s\\n' "$p"; continue; }
+    if git --git-dir="$common" worktree remove --force "$p"; then printf 'removed %s\\n' "$p"; else printf 'failed %s\\n' "$p"; fi
+  else printf 'worktree %s\\n' "$p"; fi
+done
+exit 0`;
+
+// WORKTREES_SH's output: { worktrees, removed, failed }, each a list of paths.
+export function parseWorktrees(stdout) {
+  const out = { worktrees: [], removed: [], failed: [] };
+  for (const line of String(stdout).split(/\r?\n/)) {
+    const m = /^(worktree|removed|failed) (.+)$/.exec(line.trim());
+    if (m) out[m[1] === "worktree" ? "worktrees" : m[1]].push(m[2]);
+  }
+  return out;
+}
+
 // Lists the git clones on this machine. argv: host folders to scan besides $HOME (0 or more; one that
 // can't be converted or isn't a folder is skipped). Looks four levels deep for ".git" (a folder, or a
 // file in a linked worktree), skipping tool and cache folders and ~/.herdr. Prints "<folder>\t<origin url>\t<kind>"
