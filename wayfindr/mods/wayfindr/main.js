@@ -27,7 +27,7 @@ import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale,
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox,
   resolveTask, spaceForCwd, spaceFolders, addFolders, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
-  orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard } from "./tasks.js";
+  orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard, tourFor, tourTab, TOURIST_INSTALL } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 
@@ -3214,6 +3214,54 @@ export default class Wayfindr extends View {
     const task = (this.shownTasks ?? this.tasksNow()).find((x) => x.key === key);
     if (!task) return;
     if (action === "diff") return this.openDiffPane(task, cx);
+    if (action === "tour") return this.openTour(task, cx);
+    if (action === "reviewers") return this.reviewBoard(task.key, cx);
+  }
+
+  // The Task's worktree (#57 D3): the first of its folders that is a git worktree, as git names its top level on the
+  // space's machine; null when none is.
+  async taskWorktree(task) {
+    const on = spaces().find((x) => x.id === task.space)?.machine ?? null;
+    for (const f of task.folders ?? []) {
+      try {
+        const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: f, on, timeout: 15_000 });
+        if (r.code === 0 && r.stdout.trim()) return r.stdout.trim();
+      } catch { /* not there */ }
+    }
+    return null;
+  }
+
+  // A herdr-app command (#57 D3): `herdr-app do <name> <json>`, so it runs on the target space's machine. Resolves with
+  // its output, or rejects with its first error line.
+  async herdrDo(name, args) {
+    const r = await exec("herdr-app", ["do", name, JSON.stringify(args)], { timeout: 30_000 });
+    if (r.code !== 0) {
+      let msg = null;
+      try { msg = JSON.parse(r.stdout)?.error ?? null; } catch { /* not JSON */ }
+      throw new Error(String(msg ?? r.stderr ?? "").trim().split("\n")[0] || `herdr-app do ${name} failed`);
+    }
+    try { return JSON.parse(r.stdout); } catch { return {}; }
+  }
+
+  // `t` (#57 D3): CodeyPacker's Tourist in a tab of the Task's space, on the branch (or a GitHub PR in phase PR). Without
+  // Tourist, the note with its install line.
+  openTour(task, cx) {
+    if (!canTour(task)) return;
+    cx.spawn(async (cx) => {
+      const say = (text) => { this.reviewNote = { key: task.key, text }; cx.notify(); };
+      let installed = null;
+      try { installed = await readTextFile(`${appHome()}/mods/tourist/mod.json`.replace(/\\/g, "/")); } catch { installed = null; }
+      if (installed == null) return say(`Tourist isn't installed. To add it: ${TOURIST_INSTALL}`);
+      const folder = await this.taskWorktree(task);
+      if (!folder) return say("None of the Task's folders is a git worktree, so there is nothing to tour.");
+      const { props: tp, note } = tourFor(task, folder);
+      try {
+        await this.herdrDo("tab.new", { name: tourTab(task), mod: "tourist", props: tp, space: task.space });
+      } catch (e) { return say(`Couldn't open Tourist: ${e.message ?? e}`); }
+      if (note) say(note);
+      this.close_(cx);
+      cx.notify();
+    });
   }
 
   // `d` (#57 D3): a Wayfindr pane copy with the Task's branch diff, split right of its agent's pane, in the Task's space.
