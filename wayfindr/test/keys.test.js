@@ -372,6 +372,9 @@ test("the copy's own keys (#60): a layer's own f wins over the dialog's where it
   assert.equal(a("pr", "f", d), "full");
   assert.equal(a("pr", "f", { ...d, vim: false }), "full");
   assert.equal(a("tasks", "f", { ...d, vim: false }), "fill", "with vim off the Tasks filter has no f, so the dialog's works");
+  const plain = coreHints("tasks", { ...d, vim: false });
+  assert.ok(plain.some(([l, w]) => l === "f" && w === "full screen"));
+  assert.ok(!plain.some(([l, w]) => l === "f" && w === "Needs you"));
 });
 
 test("esc at the top closes the dialog and does nothing in a tab or pane (#60)", () => {

@@ -265,7 +265,9 @@ export function keyHints(layer, facts = {}) {
   const vim = Boolean(facts?.vim);
   // The dialog's esc closes it at the top, so its hint stays with vim on too (#60).
   const keepEsc = facts?.copy === "dialog" && TOP.has(layer);
-  const out = (ALL[layer] ?? []).filter(([label]) => (vim && !(keepEsc && label === "esc") ? !PLAIN_LABELS.has(label) : true) && works(layer, label, facts))
+  // Where the dialog's f fills the window, the layer's own f hint (Needs you) is not what f does.
+  const fills = copyKey(layer, "f", facts ?? {})?.action === "fill";
+  const out = (ALL[layer] ?? []).filter(([label]) => (vim && !(keepEsc && label === "esc") ? !PLAIN_LABELS.has(label) : true) && works(layer, label, facts) && !(fills && label === "f"))
     .map(([label, what]) => (label === "P" && typeof facts?.nextProfile === "string" ? [label, facts.nextProfile]
       : layer === "ticket" && label === "o" && facts?.hasTask ? [label, "go to space"]
         : layer === "task" && label === "t" && !facts?.canTour ? [label, "open Ticket"] : [label, what]));
