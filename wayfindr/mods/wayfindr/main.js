@@ -6,7 +6,7 @@
 // Board data comes from the cache at once, then refreshes in the background on show and every
 // 30 minutes while shown (D25).
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, TextView, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, TextView, InputState, Input, TextareaState, Textarea, Popup, Scrollbar, ScrollHandle } from "gpui-base";
 import * as fs from "fs/promises";
 import { run, exec, layout, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
 import { parseConfig, defaultRunner } from "./config.js";
@@ -240,9 +240,12 @@ function cloneChooser(id, review, t, inert = false) {
 // `select`: { selected, onClick, inert }, the row opens the Pull Request panel; inert while the overlay's
 // scrim covers the list (hit testing has no occlusion, so the row's hover is left off instead).
 // `badge`: the row's letter (D7), drawn before its title while Wayfindr holds the keyboard, else null.
-function prRow(pr, t, review = null, select = null, badge = null) {
+// `frame` draws the row as one of a repo group's flat rows (the list scrolls to a row only when it is a direct
+// child): its sides, and the bottom with its corners on the group's last row.
+function prRow(pr, t, review = null, select = null, badge = null, frame = null) {
   const inert = Boolean(select?.inert);
   return h_flex().id(`wf-pr-${pr.key}`).gap(12).px(12).py(8).items_center().border_t(1).border_color(t.border)
+    .when(Boolean(frame), (el) => el.bg(t.surface).border_l(1).border_r(1).when(Boolean(frame.last), (x) => x.border_b(1).rounded_b(8)))
     .when(Boolean(select?.selected), (el) => el.bg(t.selected))
     .when(Boolean(select) && !inert, (el) => el.cursor_pointer()
       .hover((s) => s.bg(select.selected ? t.selected : t.hover))
@@ -332,6 +335,13 @@ export default class Wayfindr extends View {
     this.help = false; // the "?" list is shown
     this.typed = ""; // letters typed toward a Pull Request row's hint
     this.prCursor = null; // the selected Pull Request row's key (D6)
+    // The scroll areas the cursor keys move through, one ScrollHandle per area id, made when first drawn. A key
+    // that moves a cursor calls reveal() for its area, so the row under it comes on screen (scroll_to_item works
+    // on direct children only: the Pull Request list, the file rail and the Findings draw their rows flat).
+    this.scrolls = new Map();
+    this.prRowAt = new Map(); // Pull Request key -> its index among the list's children, from the last draw
+    this.railAt = {}; // Pull Request key -> Map of file path (null: Overview) -> its index in the rail
+    this.findRowAt = {}; // Task key -> the first Finding row's index in the Task panel's body
     this.moveCursor = 0; // the Move list's highlighted Column
     this.note = null; // { text, until }: shown in the legend's place, as "Copied"
     this.lastView = "board"; // where Settings goes back to
@@ -737,6 +747,16 @@ export default class Wayfindr extends View {
     return byColumn(b.trackedStatuses?.length ? trackColumns(data, b.trackedStatuses) : data, { mine });
   }
 
+  // Brings the scroll area's direct child at `index` on screen at the next draw, with the smallest scroll. No-op
+  // below 0. Called from key handlers only: a ScrollHandle cannot be made during a draw, so the area's handle is
+  // made here on the first move and the draws after attach it (`.when(this.scrolls.has(id), …)`).
+  reveal(id, index) {
+    if (typeof index !== "number" || index < 0) return;
+    let h = this.scrolls.get(id);
+    if (!h) { h = ScrollHandle.new(); this.scrolls.set(id, h); }
+    h.scroll_to_item(index);
+  }
+
   // The Board's cursor keys (#20, keys.js): next/prev in a Column, colPrev/colNext to the next Column with cards,
   // first/last in a Column, open the card. While the detail panel is open it follows the cursor.
   // moveLeft/moveRight move the card under the cursor one Column over (#15). True when the action was used.
@@ -752,7 +772,7 @@ export default class Wayfindr extends View {
       if (tk && to && to.column.id !== NO_COLUMN && this.canMove(b) && this.moveCard(b, tk, to.column.id, cx)) {
         const now = this.columnsOf(b, this.boards[b.id].data);
         const col = now.findIndex((x) => x.tickets.some((y) => y.key === tk.key));
-        if (col >= 0) this.cursor = { board: b.id, col, row: now[col].tickets.findIndex((y) => y.key === tk.key) };
+        if (col >= 0) { this.cursor = { board: b.id, col, row: now[col].tickets.findIndex((y) => y.key === tk.key) }; this.revealCard(now, this.cursor); }
       }
       return true;
     }
@@ -774,9 +794,17 @@ export default class Wayfindr extends View {
     c.col = Math.min(c.col, cols.length - 1);
     c.row = Math.max(0, Math.min(c.row, cols[c.col].tickets.length - 1));
     this.cursor = c;
+    this.revealCard(cols, c);
     const tk = cols[c.col].tickets[c.row];
     if (tk && (action === "open" || this.selected)) this.openTicket(b, tk, cx);
     return true;
+  }
+
+  // Scrolls the Board so the card under the cursor shows: its Column across, the card down its Column.
+  revealCard(cols, c) {
+    if (!c || !cols[c.col]) return;
+    this.reveal("wf-columns", c.col);
+    this.reveal(`wf-col-body-${cols[c.col].column.id}`, c.row);
   }
 
   // The card under the Board's cursor (the open one while the detail panel shows): { b, tk } or null.
@@ -1811,6 +1839,7 @@ export default class Wayfindr extends View {
     else if (action === "last") { if (order.length) this.prShown[k] = order[order.length - 1]; }
     else if (action === "next") { if (i + 1 < order.length) this.prShown[k] = order[i + 1]; }
     else if (action === "prev") this.prShown[k] = i <= 0 ? null : order[i - 1];
+    this.reveal(`wf-pr-rail-list-${k}`, this.railAt[k]?.get(this.prShown[k] ?? null));
   }
 
   // The Pull Request list's rows in draw order (D6): Mine, then Needs my review, each by Account then repo, as
@@ -2018,6 +2047,7 @@ export default class Wayfindr extends View {
       const at = Math.min(this.findCursor, n - 1);
       if (action === "select") this.toggleFinding(task.key, findingId(list[at]));
       else this.findCursor = action === "first" ? 0 : action === "last" ? n - 1 : action === "next" ? Math.min(n - 1, at + 1) : action === "prev" ? Math.max(0, at - 1) : at;
+      if (task && typeof this.findRowAt[task.key] === "number") this.reveal(`wf-taskp-body-${task.key}`, this.findRowAt[task.key] + Math.min(this.findCursor, n - 1));
       return;
     }
     if (layer === "confirm" && this.askShown()) { // the move and Done confirms (#58)
@@ -2106,6 +2136,7 @@ export default class Wayfindr extends View {
         const i = action === "first" ? 0 : action === "last" ? rows.length - 1
           : action === "next" ? Math.min(rows.length - 1, at + 1) : action === "prev" ? Math.max(0, at - 1) : Math.max(0, at);
         this.prCursor = rows[i].pr.key;
+        this.reveal("wf-prs", this.prRowAt.get(this.prCursor));
         if (action === "open") this.openPr(rows[i].account, rows[i].pr, cx);
       } else if (cur && (action === "browser" || action === "copy") && cur.pr.url) {
         if (action === "browser") cx.open_url(cur.pr.url); else { cx.write_to_clipboard(cur.pr.url); this.flash("Copied", cx); }
@@ -2796,13 +2827,13 @@ export default class Wayfindr extends View {
     } else if (!entry.data) {
       content = entry.status === "error" ? this.message(t, "Couldn't load this Board", [entry.error]) : skeletonColumns(t);
     } else {
-      content = h_flex().id("wf-columns").size_full().min_w(0).min_h(0).px(16).pb(16).gap(12).items_start().overflow_x_scrollbar()
+      content = h_flex().id("wf-columns").size_full().min_w(0).min_h(0).px(16).pb(16).gap(12).items_start().overflow_x_scrollbar().when(this.scrolls.has("wf-columns"), (el) => el.track_scroll(this.scrolls.get("wf-columns")))
         .children(this.columnsOf(b, entry.data).map(({ column, tickets }, ci) =>
           v_flex().id(`wf-col-${column.id}`).w(COLUMN_W).flex_none().max_h_full().rounded(10).bg(t.chrome).border_1().border_color(t.border)
             .child(h_flex().h(36).px(12).gap(8).flex_none().items_center()
               .child(div().text_size(12).font_semibold().text_color(t.foreground).truncate().child(column.name))
               .child(div().text_size(11).text_color(t.dim).child(String(tickets.length))))
-            .child(v_flex().id(`wf-col-body-${column.id}`).px(8).pb(8).gap(8).overflow_y_scrollbar()
+            .child(v_flex().id(`wf-col-body-${column.id}`).px(8).pb(8).gap(8).overflow_y_scrollbar().when(this.scrolls.has(`wf-col-body-${column.id}`), (el) => el.track_scroll(this.scrolls.get(`wf-col-body-${column.id}`)))
               .children(tickets.map((tk, ri) => card(tk, t, this.selected?.summary.key === tk.key, (cx) => { this.cursor = { board: b.id, col: ci, row: ri }; this.openTicket(b, tk, cx); },
                 this.cursor?.board === b.id && this.cursor.col === ci && this.cursor.row === ri, this.taskForTicket(b.id, tk.id)))))));
     }
@@ -3500,6 +3531,8 @@ export default class Wayfindr extends View {
     else if (action === "last") row = cols[col].tasks.length - 1;
     const task = cols[col].tasks[row];
     this.taskCursor = task.key;
+    this.reveal("wf-task-columns", col);
+    this.reveal(`wf-tcol-body-${cols[col].phase}`, row);
     return task;
   }
 
@@ -3512,7 +3545,7 @@ export default class Wayfindr extends View {
     this.showView("board", cx);
     if (this.board?.id !== b.id) this.selectBoard(b.id, cx);
     const cols = this.columnsOf(b, this.boards[b.id].data), col = cols.findIndex((c) => c.tickets.some((x) => x.key === summary.key));
-    if (col >= 0) this.cursor = { board: b.id, col, row: cols[col].tickets.findIndex((x) => x.key === summary.key) };
+    if (col >= 0) { this.cursor = { board: b.id, col, row: cols[col].tickets.findIndex((x) => x.key === summary.key) }; this.revealCard(cols, this.cursor); }
     this.openTicket(b, summary, cx);
   }
 
@@ -3656,12 +3689,12 @@ export default class Wayfindr extends View {
       .child(div().flex_none().text_size(12).text_color(t.dim).child(all.length === 1 ? "1 Task" : `${all.length} Tasks`));
     const content = !all.length
       ? this.message(t, "No Tasks yet", ["A Task appears when an agent runs in a space, or when Launch opens one."])
-      : h_flex().id("wf-task-columns").size_full().min_w(0).min_h(0).px(16).pb(16).gap(12).items_start().overflow_x_scrollbar()
+      : h_flex().id("wf-task-columns").size_full().min_w(0).min_h(0).px(16).pb(16).gap(12).items_start().overflow_x_scrollbar().when(this.scrolls.has("wf-task-columns"), (el) => el.track_scroll(this.scrolls.get("wf-task-columns")))
         .children(cols.map(({ phase, tasks }) => v_flex().id(`wf-tcol-${phase}`).w(240).flex_none().max_h_full().rounded(10).bg(t.chrome).border_1().border_color(t.border)
           .child(h_flex().h(36).px(12).gap(8).flex_none().items_center()
             .child(div().text_size(12).font_semibold().text_color(t.foreground).truncate().child(PHASE_LABELS[phase]))
             .child(div().text_size(11).text_color(t.dim).child(String(tasks.length))))
-          .child(v_flex().id(`wf-tcol-body-${phase}`).px(8).pb(8).gap(8).overflow_y_scrollbar()
+          .child(v_flex().id(`wf-tcol-body-${phase}`).px(8).pb(8).gap(8).overflow_y_scrollbar().when(this.scrolls.has(`wf-tcol-body-${phase}`), (el) => el.track_scroll(this.scrolls.get(`wf-tcol-body-${phase}`)))
             .children(tasks.map((x) => this.taskCard(x, t, this.taskCursor === x.key))))));
     const open = this.taskPanel ? this.cursorTask() : null;
     const kick = !open && this.kicking && all.find((x) => x.key === this.kicking.key);
@@ -3710,26 +3743,30 @@ export default class Wayfindr extends View {
       .on_mouse_down("left", stop).on_click((_e, cx) => { if (n) { this.findFocus = true; this.gone = false; this.handle.focus(); } cx.notify(); })
       .child(div().text_size(11).font_semibold().text_color(this.findFocus ? t.accent : t.dim).child(`FINDINGS (${n})`))
       .when(picked > 0, (el) => el.child(div().text_size(11).text_color(t.muted).child(`${picked} selected · b kicks back with them`)));
-    const body = v_flex().id(`wf-taskp-body-${task.key}`).flex_1().min_h(0).p(14).gap(10).overflow_y_scrollbar()
-      .child(div().text_size(16).font_semibold().text_color(t.foreground).child(task.title || "(untitled)"))
-      .when(Boolean(ticketLine), (el) => el.child(ticketLine))
-      .child(this.taskSection(t, task, row, { panel: true }))
-      .child(section(`Reports (${(task.reports ?? []).length})`))
-      .when(!reports.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("No reports yet.")))
-      .children(reports.map((r) => div().text_size(12).text_color(t.foreground)
-        .child(`${PHASE_LABELS[r.phase] ?? r.phase} · ${r.from} · ${since(now - (r.at ?? now))} · ${r.text}`)))
-      .child(findHead)
-      .child(this.findingsTable(t, task));
+    // The body's children are flat, the Finding rows among them, so the Findings keys can scroll to a row
+    // (reveal()). The gap the body had is each child's top margin; Finding rows sit 2 apart.
+    const parts = [];
+    const add = (el, mt = 10) => { parts.push(parts.length ? el.mt(mt) : el); };
+    add(div().text_size(16).font_semibold().text_color(t.foreground).child(task.title || "(untitled)"));
+    if (ticketLine) add(ticketLine);
+    add(this.taskSection(t, task, row, { panel: true }));
+    add(section(`Reports (${(task.reports ?? []).length})`));
+    if (!reports.length) add(div().text_size(12).text_color(t.dim).child("No reports yet."));
+    for (const r of reports) add(div().text_size(12).text_color(t.foreground).child(`${PHASE_LABELS[r.phase] ?? r.phase} · ${r.from} · ${since(now - (r.at ?? now))} · ${r.text}`));
+    add(findHead);
+    this.findRowAt[task.key] = parts.length;
+    this.findingsRows(t, task).forEach((el, i) => add(el, i ? 2 : 10));
+    const body = v_flex().id(`wf-taskp-body-${task.key}`).flex_1().min_h(0).p(14).overflow_y_scrollbar().when(this.scrolls.has(`wf-taskp-body-${task.key}`), (el) => el.track_scroll(this.scrolls.get(`wf-taskp-body-${task.key}`))).children(parts);
     return v_flex().id("wf-task-panel").w(PANEL_W).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border).on_scroll_wheel(stop)
       .child(head).child(body);
   }
 
-  // The Findings table (#57 D2): severity · file:line · reviewer, the text under it; high first. A click selects a row.
-  findingsTable(t, task) {
+  // The Findings rows (#57 D2): severity · file:line · reviewer, the text under it; high first. A click selects a row.
+  findingsRows(t, task) {
     const list = orderFindings(task.findings), sel = this.findSel[task.key], focus = this.findFocus;
-    if (!list.length) return div().text_size(12).text_color(t.dim).child("No findings. Reviewers file them with the CLI's finding command.");
+    if (!list.length) return [div().text_size(12).text_color(t.dim).child("No findings. Reviewers file them with the CLI's finding command.")];
     const sev = (s) => (s === "high" ? t.blocked : s === "medium" ? t.working : t.dim);
-    return v_flex().gap(2).children(list.map((f, i) => {
+    return list.map((f, i) => {
       const id = findingId(f), on = Boolean(sel?.has(id)), cur = focus && i === Math.min(this.findCursor, list.length - 1);
       return h_flex().id(`wf-find-${task.key}-${i}`).gap(8).px(6).py(4).items_start().rounded(5).text_size(12).cursor_pointer().border_1()
         .border_color(cur ? t.foreground : t.chrome).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
@@ -3741,7 +3778,7 @@ export default class Wayfindr extends View {
             .child(div().min_w(0).truncate().text_color(t.muted).child(`${f.file}:${f.line}`))
             .child(div().flex_none().text_color(t.dim).child(String(f.reviewer ?? ""))))
           .child(div().text_color(t.foreground).child(String(f.text ?? ""))));
-    }));
+    });
   }
 
   // The detail panel's Task section (D8, #56 D8): the phases with the current one marked, agent, space, branch and
@@ -3949,32 +3986,37 @@ export default class Wayfindr extends View {
     const ok = lists.filter((l) => !l.error && !signedOut(l.account));
     const accounts = new Map(p.accounts.map((a) => [a.id, a]));
     const note = (text, color = t.dim) => div().text_size(12).text_color(color).child(text);
-    // The key cursor and letters (D6, D7): the cursor starts on the first row. No scroll handle follows it.
+    // The key cursor and letters (D6, D7): the cursor starts on the first row.
     const rows = this.prListRows(), hintOf = new Map(rows.map((r) => [r.pr.key, r.hint]));
     if (rows.length && !rows.some((r) => r.pr.key === this.prCursor)) this.prCursor = rows[0].pr.key;
     const keyed = this.kb && !this.selectedPr, lettered = keyed && this.vim;
+    // Every row is a direct child of the scroll area, so the cursor keys can scroll to it (reveal()); the
+    // spacing the nested groups had is each child's own top margin. `prRowAt` remembers each row's index.
+    const parts = [];
+    const add = (el, mt) => { parts.push(mt ? el.mt(mt) : el); return parts.length - 1; };
+    this.prRowAt = new Map();
     const section = (title, field) => {
       const total = ok.reduce((n, l) => n + l[field].length, 0);
-      const groups = ok.filter((l) => l[field].length > 0).flatMap((l) => {
+      add(div().text_size(12).font_semibold().text_color(t.muted).child(`${title} (${total})`), parts.length ? 16 : 0);
+      if (total === 0) { add(note("None"), 8); return; }
+      for (const l of ok) {
+        if (!l[field].length) continue;
         const a = accounts.get(l.account);
-        return [
-          ...(ok.length > 1 ? [div().pt(4).text_size(12).text_color(t.dim).child(`${l.account} · ${a?.login ?? a?.org ?? ""}`)] : []),
-          ...byRepo(l[field]).map((g) => v_flex().rounded(8).bg(t.surface).border_1().border_color(t.border).overflow_hidden()
-            .child(div().px(12).py(6).text_size(12).font_semibold().text_color(t.foreground).child(g.repo))
-            .children(g.prs.map((pr) => prRow(pr, t, this.reviewActions(l.account, pr),
-              { selected: this.selectedPr?.pr.key === pr.key || (keyed && this.prCursor === pr.key), inert, onClick: (cx) => this.openPr(l.account, pr, cx) },
-              lettered && hintOf.has(pr.key) ? letterBadge(t, hintOf.get(pr.key), this.typed, this.prCursor === pr.key) : null)))),
-          ...(l.more?.[field] ? [note(`${l.more[field]} more not shown`)] : []),
-        ];
-      });
-      return v_flex().gap(8).child(div().text_size(12).font_semibold().text_color(t.muted).child(`${title} (${total})`))
-        .children(total === 0 ? [note("None")] : groups);
+        if (ok.length > 1) add(div().pt(4).text_size(12).text_color(t.dim).child(`${l.account} · ${a?.login ?? a?.org ?? ""}`), 8);
+        for (const g of byRepo(l[field])) {
+          add(div().px(12).py(6).text_size(12).font_semibold().text_color(t.foreground).bg(t.surface).border_1().border_b(0).border_color(t.border).rounded_t(8).child(g.repo), 8);
+          g.prs.forEach((pr, i) => this.prRowAt.set(pr.key, add(prRow(pr, t, this.reviewActions(l.account, pr),
+            { selected: this.selectedPr?.pr.key === pr.key || (keyed && this.prCursor === pr.key), inert, onClick: (cx) => this.openPr(l.account, pr, cx) },
+            lettered && hintOf.has(pr.key) ? letterBadge(t, hintOf.get(pr.key), this.typed, this.prCursor === pr.key) : null,
+            { last: i === g.prs.length - 1 }))));
+        }
+        if (l.more?.[field]) add(note(`${l.more[field]} more not shown`), 8);
+      }
     };
-    const top = [
-      ...p.accounts.filter((a) => signedOut(a.id)).map((a) => this.signInCard(t, a, this.signIn[a.id])),
-      ...lists.filter((l) => l.error && !signedOut(l.account)).map((l) => note(`${l.account}: couldn't load Pull Requests: ${l.error}`, t.blocked)),
-    ];
-    const body = entry.data ? [section("Mine", "mine"), section("Needs my review", "needsReview")] : (entry.status === "loading" ? [] : [note("No Pull Requests yet.")]);
+    for (const a of p.accounts.filter((x) => signedOut(x.id))) add(this.signInCard(t, a, this.signIn[a.id]), parts.length ? 16 : 0);
+    for (const l of lists.filter((x) => x.error && !signedOut(x.account))) add(note(`${l.account}: couldn't load Pull Requests: ${l.error}`, t.blocked), parts.length ? 16 : 0);
+    if (entry.data) { section("Mine", "mine"); section("Needs my review", "needsReview"); }
+    else if (entry.status !== "loading") add(note("No Pull Requests yet."), parts.length ? 16 : 0);
     // The list fills the view; with a Pull Request open, the scrim covers the list and the overlay
     // covers the scrim's right part. A click on the scrim closes the overlay. Fullscreen (#29): the overlay
     // alone, with no list or scrim under it.
@@ -3982,7 +4024,7 @@ export default class Wayfindr extends View {
     return div().id("wf-prs-wrap").relative().size_full()
       .child(v_flex().id("wf-prs-area").size_full().min_h(0)
         .child(bar)
-        .child(v_flex().id("wf-prs").flex_1().min_h(0).px(16).pb(16).gap(16).overflow_y_scrollbar().children([...top, ...body])))
+        .child(v_flex().id("wf-prs").flex_1().min_h(0).px(16).pb(16).overflow_y_scrollbar().when(this.scrolls.has("wf-prs"), (el) => el.track_scroll(this.scrolls.get("wf-prs"))).children(parts)))
       .when(Boolean(this.selectedPr), (el) => el.child(this.prScrim(t)).child(this.prPanel(t)));
   }
 
@@ -4202,12 +4244,16 @@ export default class Wayfindr extends View {
     const strip = div().id("wf-pr-rail-grip").absolute().top(0).bottom(0).right(0).w(6).cursor_col_resize()
       .hover((s) => s.bg(t.accent)).when(Boolean(this.railDrag), (el) => el.bg(t.accent))
       .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.railDrag = { x: e.position.x, from: this.prRailW, w: this.prRailW }; cx.notify(); });
+    // Flat, so the file keys can scroll the rail to the shown file (reveal()): `railAt` keeps each row's index.
+    const at = new Map([[null, 1]]), rows = [div().px(8).pb(4).text_size(11).text_color(t.dim).child(top), overview];
+    for (const [text, list] of [["Code", g.code], ["Tests, docs and generated", g.side]]) {
+      if (!list.length) continue;
+      rows.push(label(text));
+      for (const f of list) { at.set(f.path, rows.length); rows.push(fileRow(f)); }
+    }
+    this.railAt[k] = at;
     return div().id(`wf-pr-rail-${k}`).relative().flex_none().w(this.prRailW).h_full().border_r(1).border_color(t.border)
-      .child(v_flex().id(`wf-pr-rail-list-${k}`).size_full().p(6).gap(1).overflow_y_scrollbar()
-        .child(div().px(8).pb(4).text_size(11).text_color(t.dim).child(top))
-        .child(overview)
-        .when(g.code.length > 0, (el) => el.child(label("Code")).children(g.code.map(fileRow)))
-        .when(g.side.length > 0, (el) => el.child(label("Tests, docs and generated")).children(g.side.map(fileRow))))
+      .child(v_flex().id(`wf-pr-rail-list-${k}`).size_full().p(6).gap(1).overflow_y_scrollbar().when(this.scrolls.has(`wf-pr-rail-list-${k}`), (el) => el.track_scroll(this.scrolls.get(`wf-pr-rail-list-${k}`))).children(rows))
       .child(strip);
   }
 
