@@ -9,7 +9,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import {
   spaces, machines, panes, agents, focused, run, openOverlay, closeOverlay, props, exec, hc, theme,
-  shared, setShared, watchFolder, window, layout, home, nextCommand, readTextFile, appHome,
+  shared, setShared, watchFolder, window, layout, home, nextCommand, readTextFile, appHome, terminals, notify,
 } from "herdr";
 import { emptyState, mkey, clonedMap, arrange, act, workspaceHome } from "./model.js";
 import { parseConfig, loadConfig, settingError, groupError, DEFAULT_SETTINGS } from "./config.js";
@@ -18,6 +18,7 @@ import { loadState, makeSaver } from "./store.js";
 import { writeWorkspaceFile } from "./workspacefile.js";
 import { runEffects } from "./effects.js";
 import { agentFacts, terminalNow } from "./agentdir.js";
+import { recordKids, kidTree, kidStatus, footerRows, footerIndex, mainIndex } from "./subagents.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -152,6 +153,8 @@ export default class Wranglr extends View {
     this.over = null; // the drop target under the pointer: { kind, id, group?, sub?, below }
     this.machines = [];
     this.hovered = null; // the agent row under the pointer
+    this.kidsFolded = new Set(); // agents whose subagent rows are hidden
+    this.navigating = false; // keys are being sent to a Claude Code agent list
     this.tab = "spaces"; // the list shown: "spaces" or "agents"
     this.homes = {}; // machine -> its home folder, once asked
     this.handle = cx.focus_handle(); // holds the keyboard while the list is driven by keys
@@ -559,7 +562,7 @@ export default class Wranglr extends View {
     const fold = () => this.dispatch({ type: "fold", group: it.group, sub: it.sub }, cx);
     // The header the cursor is on or under: a row's Subgroup or Group, a tab's through its space.
     const byKey = (key) => nav.find((x) => x.key === key);
-    const over = head ? it : byKey((it?.kind === "tab" ? byKey(it.parent) : it)?.parent);
+    const over = head ? it : it?.kind === "kid" ? null : byKey((it?.kind === "tab" ? byKey(it.parent) : it)?.parent);
     if (k === "j" || k === "down") to(i + 1);
     else if (k === "k" || k === "up") to(i - 1);
     else if (k === "g") to(0);
@@ -580,7 +583,13 @@ export default class Wranglr extends View {
     else if (k === "h" || k === "left" || k === "l" || k === "right") {
       // h folds the cursor's Group or Subgroup, l opens it.
       const shut = k === "h" || k === "left";
-      if (over && !!over.folded !== shut) { this.dispatch({ type: "fold", group: over.group, sub: over.sub }, cx); this.cursor = over.key; this.reveal = true; }
+      // On the Agents list: an agent's subagent rows. From a subagent, h goes up to its agent.
+      const ag = it?.kind === "agent" ? it : it?.kind === "kid" ? byKey(it.parent) : null;
+      if (ag?.kids && ag.folded !== shut && (shut || it === ag)) {
+        shut ? this.kidsFolded.add(ag.address) : this.kidsFolded.delete(ag.address);
+        this.cursor = ag.key; this.reveal = true;
+      }
+      else if (over && !!over.folded !== shut) { this.dispatch({ type: "fold", group: over.group, sub: over.sub }, cx); this.cursor = over.key; this.reveal = true; }
     }
     else if (k === "shift-c") {
       // Folds every Group while any is open, else opens them all.
@@ -592,7 +601,8 @@ export default class Wranglr extends View {
       if (head) fold();
       else if (it?.kind === "row") { run("space.select", { id: it.space }); this.leaveKeys(true); }
       else if (it?.kind === "tab") { run("space.select", { id: it.space }); run("tab.select", { id: it.tab }); this.leaveKeys(true); }
-      else if (it?.kind === "agent") { this.popup = undefined; this.back = null; run("pane.focus", { pane: it.pane }); }
+      else if (it?.kind === "agent") { this.popup = undefined; this.back = null; this.openAgent(it.agent, cx); }
+      else if (it?.kind === "kid") { this.popup = undefined; this.back = null; this.openKid(it.kid, it.pane, cx); }
     }
     else if (k === "t") {
       // On a tab: its space's tabs close and the cursor goes up to the space.
@@ -1139,28 +1149,135 @@ export default class Wranglr extends View {
     });
   }
 
-  // The Agents tab: every agent by how much it needs you, each row naming its space.
+  // The Agents tab: every agent by how much it needs you, each row naming its space, with its
+  // subagents under it. An agent goes where its most urgent subagent would.
   agentList(d) {
     const { t } = d;
     const all = agents();
     if (!all.length) return [div().px(8).py(10).text_size(12).text_color(t.dim).child("No agents running.")];
     const leads = d.leads;
     const tabs = new Map([...d.live.values()].flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
+    const cores = terminals() ?? [];
+    const every = [...cores, ...recordKids(cores)];
+    const listed = new Map(all.map((a) => [a.address, a.status]));
+    const kids = new Map(all.map((a) => [a.address, kidTree(every, a.address)]));
+    const section = (a) => kids.get(a.address).reduce((top, s) => {
+      const st = kidStatus(s.t, listed);
+      return (RANK[st] ?? 0) > (RANK[top] ?? 0) ? st : top;
+    }, a.status ?? "idle");
+    const shown = focused()?.agent;
     const out = [];
     for (const [key, title] of SECTIONS) {
-      const members = all.filter((a) => (key === "pinned" ? a.pinned : !a.pinned && (a.status ?? "idle") === key)).sort((x, y) => (y.seq ?? 0) - (x.seq ?? 0));
+      const members = all.filter((a) => (key === "pinned" ? a.pinned : !a.pinned && section(a) === key)).sort((x, y) => (y.seq ?? 0) - (x.seq ?? 0));
       if (!members.length) continue;
       out.push(h_flex().h(24).mt(out.length ? 6 : 0).px(8).gap(6).flex_none().items_center().text_size(11).text_color(t[key] ?? t.dim)
         .child(div().child(title)).child(div().text_color(t.dim).child(String(members.length))));
       for (const a of members) {
-        this.nav.push({ key: `a:${a.address}`, index: out.length, kind: "agent", pane: a.pane });
-        out.push(this.agentRow(a, agentLabel(a, tabs.get(a.tab), leads.get(a.tab)), d));
+        const subs = kids.get(a.address), folded = this.kidsFolded.has(a.address);
+        this.nav.push({ key: `a:${a.address}`, index: out.length, kind: "agent", pane: a.pane, agent: a, address: a.address, kids: subs.length, folded });
+        out.push(this.agentRow(a, agentLabel(a, tabs.get(a.tab), leads.get(a.tab)), d, subs, listed));
+        if (folded) continue;
+        for (const s of subs) {
+          this.nav.push({ key: `k:${s.t.address}`, index: out.length, kind: "kid", parent: `a:${a.address}`, kid: s.t, pane: a.pane });
+          out.push(this.kidRow(s, a, kidStatus(s.t, listed), s.t.address === shown, t));
+        }
       }
     }
     return out;
   }
 
-  agentRow(a, label, d) {
+  // A subagent under its agent. A click opens it: a Claude Code subagent's own view in its
+  // session, a subagent with a terminal in a peek, any other at its agent's pane.
+  kidRow(s, a, status, on, t) {
+    const k = s.t;
+    const mark = status === "blocked" || status === "working"
+      ? this.agentStatus(t, status)
+      : div().size(7).mx(2).flex_none().rounded(4).border_1().border_color(t.dim);
+    return this.ring(h_flex().id(`kid-${k.address}`).h(26).pl(18 + 13 * s.depth).pr(8).gap(6).flex_none().items_center().rounded(8).text_size(12.5).cursor_pointer(), `k:${k.address}`, t)
+      .when(on, (el) => el.bg(t.raised))
+      .when(!on, (el) => el.hover((st) => st.bg(t.hover)))
+      .on_click((_e, cx) => this.openKid(k, a.pane, cx))
+      .child(div().self_start().mt(-4).w(9).h(17).flex_none().border_l(1.5).border_b(1.5).rounded_bl(6).border_color(t.input ?? t.border))
+      .child(div().flex_1().min_w(0).truncate().text_color(on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
+      .child(h_flex().w(16).flex_none().justify_center().child(mark));
+  }
+
+  // An agent's pane. A Claude Code agent showing a subagent's view goes back to its main view.
+  openAgent(a, cx) {
+    run("pane.focus", { pane: a.pane });
+    if (a.app !== "claude-code") return;
+    cx.spawn(async (cx) => {
+      const rows = footerRows((await hc(["read", a.address])).stdout);
+      const main = rows[mainIndex(rows)];
+      if (main && !main.viewed) await this.navigate(a.address, mainIndex, "main", cx);
+    });
+  }
+
+  openKid(k, pane, cx) {
+    if (!k.record) return run("terminal.peek", { terminal: k.address });
+    run("pane.focus", { pane });
+    // Only Claude Code has the footer agent list to drive.
+    if (k.record.app === "claude-code") cx.spawn((cx) => this.navigate(k.parent, (rows) => footerIndex(rows, k), k.record.title || "The subagent", cx));
+  }
+
+  // Moves through Claude Code's footer agent list on terminal `term` to the row `find(rows)`
+  // names, as Agents+ does. One hc call per move, then a read to check. Enter is pressed only
+  // once the screen shows that row selected. Extra down stops at the last row. up is sent only
+  // while a list row is selected, so it never reaches the prompt's history.
+  async navigate(term, find, name, cx) {
+    if (this.navigating) return;
+    this.navigating = true;
+    const read = async () => footerRows((await hc(["read", term])).stdout);
+    const press = (key, n = 1) => hc(["keys", term, ...Array(n).fill(key)]);
+    // Read until the selection differs from `before` (the screen caught up), a few tries.
+    const settle = async (before) => {
+      let rows = [];
+      for (let i = 0; i < 6; i++) {
+        await cx.sleep(i === 0 ? 40 : 60);
+        rows = await read();
+        if (rows.findIndex((r) => r.selected) !== before) return rows;
+      }
+      return rows;
+    };
+    const fail = (why) => notify({ title: "Couldn't open subagent", body: why, level: "warning", timeout: 4000 });
+    try {
+      let rows = await read();
+      let ti = find(rows);
+      if (ti >= 0 && rows[ti].viewed) return;
+      let si = rows.findIndex((r) => r.selected);
+      if (si < 0) {
+        // From the prompt: past any pills to the bottom row in one call.
+        await press("down", rows.length + 4);
+        rows = await settle(-1);
+        si = rows.findIndex((r) => r.selected);
+        ti = find(rows);
+      }
+      for (let n = 0; n < 4; n++) {
+        if (ti < 0) return fail(`${name} isn't in Claude Code's agent list.`);
+        if (si < 0) return fail("Couldn't reach Claude Code's agent list.");
+        if (si === ti) {
+          await press("enter");
+          for (let i = 0; i < 8; i++) {
+            await cx.sleep(80);
+            const now = await read();
+            if (now[find(now)]?.viewed) return;
+          }
+          return fail("Claude Code didn't switch views.");
+        }
+        await press(si > ti ? "up" : "down", Math.abs(si - ti));
+        rows = await settle(si);
+        si = rows.findIndex((r) => r.selected);
+        ti = find(rows);
+      }
+      fail("The selection didn't land on the row.");
+    } catch (e) {
+      fail(String(e?.message ?? e));
+    } finally {
+      this.navigating = false;
+    }
+  }
+
+  agentRow(a, label, d, subs = [], listed) {
     const { t } = d;
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     const pin = div().id(`agent-pin-${a.address}`).flex_none().p(2).rounded(4).text_color(t.dim).cursor_pointer()
@@ -1171,6 +1288,16 @@ export default class Wranglr extends View {
     const mark = a.status === "blocked" || a.status === "working" || a.status === "done"
       ? this.agentStatus(t, a.status)
       : div().size(7).mx(2).flex_none().rounded(4).border_1().border_color(t.dim);
+    // Hides or shows the subagent rows. Hidden, it says how many, in the most urgent one's color.
+    const open = !this.kidsFolded.has(a.address);
+    const top = subs.map((s) => kidStatus(s.t, listed)).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
+    const fold = div().id(`agent-fold-${a.address}`).h(18).px(3).gap(3).flex().flex_none().items_center().rounded(4).text_size(11)
+      .text_color(open ? t.dim : (t[top] ?? t.dim)).cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(open ? "Hide subagents" : "Show subagents")
+      .on_click((_e, cx) => { cx.stop_propagation(); open ? this.kidsFolded.add(a.address) : this.kidsFolded.delete(a.address); cx.notify(); })
+      .child(svg(icon(open ? "chevron-down" : "chevron-right")).size(11).flex_none())
+      .when(!open, (el) => el.child(String(subs.length)));
     return this.ring(h_flex().id(`agent-${a.address}`).h(30).px(8).gap(8).flex_none().items_center().rounded(8).cursor_pointer(), `a:${a.address}`, t)
       .when(!!a.focused, (el) => el.bg(t.selected))
       .when(!a.focused, (el) => el.hover((s) => s.bg(t.hover)))
@@ -1179,11 +1306,12 @@ export default class Wranglr extends View {
         else if (this.hovered === a.address) this.hovered = null;
         cx.notify();
       })
-      .on_click(() => run("pane.focus", { pane: a.pane }))
+      .on_click((_e, cx) => this.openAgent(a, cx))
       .child(h_flex().w(16).flex_none().justify_center().child(mark))
       .child(div().flex_1().min_w(0).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(label))
       .child(div().flex_shrink(0).max_w(120).min_w(0).truncate().text_size(11.5).text_color(t.dim).child(a.space_name ?? ""))
       .when(Boolean(machine), (el) => el.child(this.chip(machine, t)))
+      .when(subs.length > 0, (el) => el.child(fold))
       .when(this.hovered === a.address || !!a.pinned, (el) => el.child(pin));
   }
 

@@ -128,6 +128,7 @@ The values under `settings` above are the defaults. `agent` is the command new s
 - **`namer.js`**: `askName`, the `claude` call, and `cleanWords` for its answer.
 - **`store.js`**: `loadState` and `makeSaver`, one writer for the state file, flushed in `close()`.
 - **`workspacefile.js`**: writes each Workspace's `<name>.code-workspace` with one folder per Repo known on that Machine, relative when under the Workspace home.
+- **`subagents.js`**: the Agents tab's subagent rows. `recordKids` and `kidTree` build them from `terminals()` (children by `parent`, and Claude Code's in-process subagents from each terminal's `records`). `footerRows` and `footerIndex` read Claude Code's footer agent list from `hc read`, so a click can move to a subagent's row with `hc keys` and press Enter only when the screen shows it selected.
 - **`effects.js`**: `runEffects`, which turns each effect into a Herdr call. A failing effect posts a notification and the rest still run.
 - **`README.md`**: the reference for keys and config.
 - **Herdr functions**: `spaces`, `machines`, `panes`, `agents`, `focused`, `layout`, `theme`, `window`, `home`, `appHome`, `props`, `shared`, `setShared`, `nextCommand`, `run`, `notify`, `openOverlay`, `closeOverlay`, `exec` (with `on`, `cwd`, `timeout`), `hc`, `readTextFile` (with `on`), `writeTextFile`, `watchFolder`. Also `fs/promises` `mkdir`, `localStorage`, `cx.timer.every`, `cx.timer.after`, `cx.spawn` and `cx.write_to_clipboard`.

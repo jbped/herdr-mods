@@ -24,6 +24,8 @@ New spaces are named `<ticket id> <one to four words>` from their branch. When t
 ## Using it
 
 - The header has two tabs. Spaces is the list of Groups. Agents lists every agent under Pinned, Needs you, Working, Done and Idle, each row naming its space. Click an agent to go to its pane. Hover a row for its pin button. The Agents tab shows a count when agents need you.
+- An agent's subagents show under it on the Agents tab: terminals it started with `hc run`, and Claude Code's in-process subagents (its Agent tool) by their description. A subagent row has a spinner while it works. The agent sits in the section of its most urgent subagent. The chevron on the agent's row hides its subagents and then shows their count.
+- Click a Claude Code subagent to open its view in its Claude Code session. Click the agent to go back to `main`. A subagent with its own terminal opens in a peek. Any other goes to its agent's pane.
 - Click a row to go to the space. Right-click it for Pin to the top, Show tabs, Move to group, Rename and Close. More opens the shipped space menu.
 - A pinned space leaves its Group and shows under Pinned at the top of the list, in the order pinned. Unpin it, or move it to a Group, and it returns to the Group it belongs in. Pinned spaces come first for the select keys.
 - A space with more than one tab shows a count at the end of its row. Click it to list the space's tabs under the row. Click a tab to show the space at that tab. Settled tabs are left out.
@@ -66,11 +68,11 @@ Every command is also in the palette (the `palette` mod).
 | `j` / `k`, or the arrows | Cursor down, up |
 | `g` / `G` | Cursor to the top, the bottom |
 | `ctrl-d` / `ctrl-u` | Cursor half a page (6 rows) down, up |
-| `enter` | Open the space, tab or agent and give the keyboard back. On a Group or Subgroup: fold or open it |
+| `enter` | Open the space, tab, agent or subagent and give the keyboard back. On a Group or Subgroup: fold or open it |
 | `t` | Show or hide the space's tabs |
 | `n` | New space in the cursor's Group, as its "+" starts one |
 | `/` | Herdr's picker, to find a space |
-| `h` / `l`, or `left` / `right` | Fold, open the cursor's Group or Subgroup |
+| `h` / `l`, or `left` / `right` | Fold, open the cursor's Group or Subgroup. On the Agents list: hide, show the agent's subagents |
 | `C` | Fold every Group while one is open, else open them all |
 | `s` / `a` | The Spaces list, the Agents list |
 | `esc` or `q` | Give the keyboard back to the pane it came from |
@@ -158,6 +160,8 @@ When Herdr's core stops (a reboot, a crash, a core restart), Herdr brings each t
 ## Limits
 
 - The branch on a row is read where Herdr says the space's first terminal is. A Claude Code agent changes folder inside itself, so for a space whose first agent is Claude Code, Wranglr reads the agent's real folder from Claude Code's own files (`~/.claude/sessions/` and the session's transcript under `~/.claude/projects/`) on the space's Machine. It asks when the agent is first seen, when its turn ends and once a minute. These files are private to Claude Code. When they are missing or change shape, the row shows the terminal's folder as before. Other agents always show the terminal's folder. On this computer under Windows it is not read, since it needs `sh`. Grouping does not use it.
+- In-process subagents come from a Herdr field that is not in its docs yet (`records` on a terminal), so a Herdr update could change it.
+- Opening a Claude Code subagent moves through Claude Code's footer agent list with `hc keys` and reads the screen with `hc read` after each move. Enter is pressed only once the screen shows the right row selected. Otherwise a warning shows and nothing is submitted. The footer shows a subagent's description only until it reports activity. After that the row is found by its place, which needs the footer to list as many subagents as Herdr does. This is Agents+'s method (`agents-plus`), and a Claude Code update that redraws the footer breaks it the same way.
 - The keys only reach Wranglr while the sidebar is shown. With the sidebar hidden they do nothing.
 - Herdr's own `space.next` and `space.prev` follow Herdr's order, not the list's. Use the Wranglr commands instead.
 - Wranglr never reorders Herdr's spaces. Other mods that list spaces show Herdr's order.

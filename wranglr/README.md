@@ -12,8 +12,8 @@ A spaces sidebar that sorts spaces into Groups: one per Repo, one per Workspace,
 - **Start or close a group's spaces.** "+" opens the Repo's main checkout or the Workspace home, or makes a git worktree by rules you set. Close group closes every space in it.
 - **Automatic names.** New spaces are named `<ticket id> <words>` from their branch.
 - **Spaces and Agents tabs.** The Agents tab lists every agent by how much it needs you, each row naming its space. On the Spaces tab, each row shows marks for its agents.
-- **Pinned spaces.** Pin a space to the top of the list. Unpinned, it returns to its Group.
-- **Tabs under a space.** Expand a space to see its tabs. Click one to open the space at that tab.
+- **Subagent rows.** On the Agents tab, each agent's subagents show under it, Claude Code's in-process ones included. Click one to open its view in its Claude Code session. Click the agent to go back to `main`.
+- **Pinned spaces and tabs under a space.** Pin a space to the top of the list, and unpin it to return it to its Group. Expand a space to see its tabs, and click one to open the space at that tab.
 - **Machines.** A space on another Machine shows its name. An unreachable one is dimmed, with Connect below the list.
 - **Revive.** After Herdr's core restarts, each Claude Code agent that was running is resumed in its terminal with its session.
 - **Sorts, folding and an editor file.** Recent, Kind, A-Z or Manual. Click a group's header to fold it. Each Workspace home gets a `<name>.code-workspace` file.
@@ -23,7 +23,7 @@ A spaces sidebar that sorts spaces into Groups: one per Repo, one per Workspace,
 
 - git. `claude` is used only to name a space whose branch has too many words.
 - It replaces the `spaces` block in your layout and rebinds `alt-1` to `alt-9`, `ctrl-shift-pagedown` and `ctrl-shift-pageup`.
-- It runs git, reads and writes `~/.config/herdr-app/wranglr.json`, keeps its state in `~/.config/herdr-app/data/wranglr/`, reads Claude Code's session files under `~/.claude/` for an agent's current folder and session, types the resume command into restored terminals, and writes a `<name>.code-workspace` file in each Workspace home. No network of its own.
+- It runs git, reads and writes `~/.config/herdr-app/wranglr.json`, keeps its state in `~/.config/herdr-app/data/wranglr/`, reads Claude Code's session files under `~/.claude/` for an agent's current folder and session, types the resume command into restored terminals, sends keys to a Claude Code pane and reads its screen when you click a subagent (`hc keys`, `hc read`), and writes a `<name>.code-workspace` file in each Workspace home. No network of its own.
 
 ## Install
 
