@@ -4410,7 +4410,7 @@ export default class Wayfindr extends View {
   render(cx) {
     if (this.role === "launcher") return div();
     const t = theme();
-    // The keeper (D6): one dim line where a layout shows it, nothing else.
+    // The keeper (D6): one dim line when it is on screen, nothing else.
     if (this.role === "keeper" && !this.paneFor) {
       return div().size_full().px(12).py(8).bg(t.background).text_size(12).text_color(t.dim).child("Wayfindr runs in the background here. ctrl-shift-j opens it.");
     }
