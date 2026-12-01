@@ -51,6 +51,8 @@
 //   description         markdown ("" when none)
 //   descriptionLabel    optional heading for it ("Description" by default; Azure Bugs say "Repro steps")
 //   acceptanceCriteria  markdown | null (null when the Provider has no such field)
+//   fields     optional [{ label, value }]: the Provider's other fields with a value, shown as rows under Parent
+//              and sent to the agent (Azure: severity, story points, iteration and the process's Custom.* fields)
 //   comments   [{ author, body (markdown), createdAt (ISO), url }], oldest first
 //   moreComments  how many older comments weren't fetched
 //   pullRequests  [{ id, title, url (null when unknown), state: "open" | "closed" | "merged" | null, draft }]

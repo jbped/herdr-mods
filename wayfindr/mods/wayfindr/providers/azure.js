@@ -434,11 +434,51 @@ async function pool(items, limit, fn) {
   return out;
 }
 
+// A process's own text field that holds the Ticket's text when System.Description and Repro steps are empty
+// (a custom process keeps a Bug's write-up in, say, Custom.Summary): the first Custom.* field, in the
+// item's order, whose name says so and whose value is text.
+const TEXT_FIELD = /summary|description|details|repro|steps|notes|background/i;
+const customTextField = (f) => Object.keys(f).find((k) => k.startsWith("Custom.") && TEXT_FIELD.test(k.slice(7)) && typeof f[k] === "string" && f[k].trim()) ?? null;
+// "Custom.ApplicableLanguages" → "Applicable languages"; "Microsoft.VSTS.Scheduling.StoryPoints" → "Story points".
+export const fieldLabel = (name) => {
+  const w = String(name).split(".").pop().replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ").trim();
+  return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+};
+// A field's value as one line of text, or null when it holds nothing to show.
+function fieldValue(v) {
+  if (v == null || v === "") return null;
+  if (typeof v === "object") return v.displayName || v.uniqueName || null; // an identity
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  if (typeof v === "number") return String(v);
+  const s = String(v);
+  const text = /<[a-z!/]/i.test(s) ? htmlToMarkdown(s) : s;
+  return text.replace(/\s+/g, " ").trim().slice(0, 200) || null;
+}
+// The rows the panel shows under Parent (the Ticket's `fields`): the standard planning fields a process
+// may fill, then every Custom.* field with a value, except the one shown as the description.
+const EXTRA_FIELDS = [["Microsoft.VSTS.Common.Severity", "Severity"], ["Microsoft.VSTS.Scheduling.StoryPoints", "Story points"],
+  ["Microsoft.VSTS.Scheduling.Effort", "Effort"], ["System.IterationPath", "Iteration"]];
+export function ticketFields(f, except = null) {
+  const out = [];
+  for (const [name, label] of EXTRA_FIELDS) {
+    const v = name === "System.IterationPath" ? String(f[name] ?? "").split("\\").pop() : fieldValue(f[name]);
+    if (v) out.push({ label, value: v });
+  }
+  for (const k of Object.keys(f)) {
+    if (!k.startsWith("Custom.") || k === except) continue;
+    const v = fieldValue(f[k]);
+    if (v) out.push({ label: fieldLabel(k), value: v });
+  }
+  return out;
+}
+
 export function mapTicket(w, { org, project, columnField = null, parent = null, comments = { comments: [], moreComments: 0 }, pullRequests = [] }) {
   const f = w.fields ?? {}, type = f["System.WorkItemType"] ?? "";
   const a = f["System.AssignedTo"], p = f["Microsoft.VSTS.Common.Priority"];
   const repro = type === "Bug" ? htmlToMarkdown(f["Microsoft.VSTS.TCM.ReproSteps"]) : "";
   const ac = "Microsoft.VSTS.Common.AcceptanceCriteria";
+  const plain = htmlToMarkdown(f["System.Description"]);
+  const custom = !repro.trim() && !plain.trim() ? customTextField(f) : null; // the process's own text field (#59)
   return {
     ref: { id: w.id, project, columnField },
     key: String(w.id), id: String(w.id), title: f["System.Title"] ?? "", type, url: webUrl(org, project, w.id),
@@ -447,9 +487,10 @@ export function mapTicket(w, { org, project, columnField = null, parent = null, 
     priority: p != null ? `P${p}` : null,
     tags: String(f["System.Tags"] ?? "").split(";").map((t) => t.trim()).filter(Boolean),
     parent,
-    description: repro || htmlToMarkdown(f["System.Description"]),
-    descriptionLabel: repro ? "Repro steps" : "Description",
+    description: repro || plain || (custom ? htmlToMarkdown(f[custom]) : ""),
+    descriptionLabel: repro ? "Repro steps" : custom ? fieldLabel(custom) : "Description",
     acceptanceCriteria: ac in f ? htmlToMarkdown(f[ac]) : null,
+    fields: ticketFields(f, custom),
     ...comments,
     pullRequests,
     images: attachedImages(w.relations),

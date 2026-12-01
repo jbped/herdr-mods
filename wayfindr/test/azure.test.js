@@ -141,7 +141,7 @@ test("a refused login tells how to sign in", async () => {
   await assert.rejects(azure.board({ org: ORG }, { project: "P", team: "T", board: "Stories" }, io), /refused the login.*az login/);
 });
 
-import { linkedPrs, mapPr, mapComments, mapTicket } from "../mods/wayfindr/providers/azure.js";
+import { linkedPrs, mapPr, mapComments, mapTicket, ticketFields, fieldLabel } from "../mods/wayfindr/providers/azure.js";
 
 test("a GitHub PR relation is anchored and rebuilt, so it can't carry a second link (security F4)", () => {
   const l = linkedPrs([
@@ -227,4 +227,24 @@ test("review maps a same-repo PR and rejects one from a fork", async () => {
   assert.deepEqual(r.criteria.map((c) => c.id), ["7"]);
   const forked = { ...pr, forkSource: { name: "refs/heads/feat/x", repository: { id: "r2" } } };
   await assert.rejects(azure.review({ org: ORG }, row, fakeIo("work", routes(forked))), /comes from a fork/);
+});
+
+test("a custom process's Bug: the text comes from its Custom.* text field, and the other fields are rows", () => {
+  const f = { "System.WorkItemType": "Bug", "System.Title": "Cut off", "Custom.Summary": "<div><span>All of the &quot;Filter by&quot; fields</span></div>",
+    "Custom.ApplicableLanguages": "ANZ;CAE", "Custom.Developer": { displayName: "Dev One", id: "d1" }, "Custom.Finder": { displayName: "", uniqueName: "f@x" },
+    "Microsoft.VSTS.Common.Severity": "4 - Low", "Microsoft.VSTS.Scheduling.StoryPoints": 3, "System.IterationPath": "DevCore\\Sprint 11.23", "System.BoardColumnDone": false,
+    "Custom.Empty": "", "Custom.Flag": true };
+  const t = mapTicket({ id: 9, fields: f }, { org: ORG, project: "P" });
+  assert.equal(t.description, 'All of the "Filter by" fields');
+  assert.equal(t.descriptionLabel, "Summary");
+  assert.deepEqual(t.fields, [{ label: "Severity", value: "4 - Low" }, { label: "Story points", value: "3" }, { label: "Iteration", value: "Sprint 11.23" },
+    { label: "Applicable languages", value: "ANZ;CAE" }, { label: "Developer", value: "Dev One" }, { label: "Finder", value: "f@x" }, { label: "Flag", value: "Yes" }]);
+  // System.Description wins over the custom field; a Bug's repro steps win over both.
+  const d = mapTicket({ id: 10, fields: { ...f, "System.Description": "<p>plain</p>" } }, { org: ORG, project: "P" });
+  assert.equal(d.description, "plain"); assert.equal(d.descriptionLabel, "Description");
+  assert.equal(d.fields.find((x) => x.label === "Summary")?.value, 'All of the "Filter by" fields');
+  const r = mapTicket({ id: 11, fields: { ...f, "Microsoft.VSTS.TCM.ReproSteps": "<p>steps</p>" } }, { org: ORG, project: "P" });
+  assert.equal(r.description, "steps"); assert.equal(r.descriptionLabel, "Repro steps");
+  assert.equal(fieldLabel("Custom.Steps_ToRepro"), "Steps to repro");
+  assert.deepEqual(ticketFields({}), []);
 });

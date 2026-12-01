@@ -160,7 +160,8 @@ export function ticketDataLines(ticket) {
   const data = [`Ticket: ${ticket.id} ${oneLine(ticket.title)}`];
   if (ticket.type) data.push(`Type: ${oneLine(ticket.type)}`);
   if (ticket.url) data.push(`URL: ${oneLine(ticket.url)}`);
-  data.push("", "## Description", ticket.description?.trim() || "None.");
+  for (const f of ticket.fields ?? []) data.push(`${oneLine(f.label)}: ${oneLine(f.value)}`);
+  data.push("", `## ${ticket.descriptionLabel ?? "Description"}`, ticket.description?.trim() || "None.");
   if (ticket.acceptanceCriteria != null) data.push("", "## Acceptance criteria", ticket.acceptanceCriteria.trim() || "None.");
   return [DATA_NOTE, "", "<ticket-data>", fenced(data.join("\n"), "ticket-data"), "</ticket-data>"];
 }

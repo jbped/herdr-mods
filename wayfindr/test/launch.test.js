@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveTemplate, templateErrors, reviewPaneSpot, DEFAULT_REVIEW, agentArgv, slug, ticketFolder, ticketPrefix, reviewFolder, launchSpaceName, reviewSpaceName, launchPrompt, reviewPrompt, spaceArgv, spaceTarget, parseScript, DEFAULT_LAUNCH, CARD_SH, parseCard, ORIGINS_SH, parseOrigins, handoffText, parseHandoff, handoffOf, handoffFile, LAUNCH_SH, REVIEW_SH, SCAN_SH, LOCAL_SH } from "../mods/wayfindr/launch.js";
+import { ticketDataLines, resolveTemplate, templateErrors, reviewPaneSpot, DEFAULT_REVIEW, agentArgv, slug, ticketFolder, ticketPrefix, reviewFolder, launchSpaceName, reviewSpaceName, launchPrompt, reviewPrompt, spaceArgv, spaceTarget, parseScript, DEFAULT_LAUNCH, CARD_SH, parseCard, ORIGINS_SH, parseOrigins, handoffText, parseHandoff, handoffOf, handoffFile, LAUNCH_SH, REVIEW_SH, SCAN_SH, LOCAL_SH } from "../mods/wayfindr/launch.js";
 import { makeLaunchWorktrees, makeReviewWorktree, existingWorktrees, listClones, cloneOrigin, placementFor, readOrigins, originsToRead } from "../mods/wayfindr/flow.js";
 import { identityOf, parseWranglr } from "../mods/wayfindr/wranglr.js";
 import { addRepo } from "../mods/wayfindr/settings.js";
@@ -406,4 +406,10 @@ test("localAgentArgv: a login shell in the distro with single-quoted words, none
     ["wsl.exe", "-d", "Ubuntu", "--cd", "/mnt/c/w/api", "--exec", "bash", "-lc", "exec 'claude' '--model' 'opus'"]);
   for (const bad of ["it's", 'a"b', "$HOME", "a`b", "a\\b"]) assert.throws(() => localAgentArgv("wsl:Ubuntu", "windows", "/w", ["claude", bad]), /Windows shell/);
   assert.deepEqual(localAgentArgv("native", "linux", "/w", ["claude", "$x"]), ["claude", "$x"]);
+});
+
+test("ticketDataLines: the Provider's other fields go under the URL, and the description keeps its label", () => {
+  const lines = ticketDataLines({ id: "9", title: "Cut off", type: "Bug", url: "https://x/9", description: "the text", descriptionLabel: "Summary",
+    fields: [{ label: "Severity", value: "4 - Low" }, { label: "Applicable languages", value: "ANZ;CAE" }] }).join("\n");
+  assert.match(lines, /URL: https:\/\/x\/9\nSeverity: 4 - Low\nApplicable languages: ANZ;CAE\n\n## Summary\nthe text/);
 });
