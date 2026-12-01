@@ -1,13 +1,14 @@
-// Wayfindr: one Profile's Boards and Pull Requests, in its own "wayfindr" block in the layout's
-// "work-body" row. tabs-plus hides the terminals and the side panel while it shows.
-// Keys as CodeyPacker's mods and Dockr have them (keys.js): ctrl-shift-j shows Wayfindr and takes the keyboard,
-// j/k move, enter opens, q closes a layer, ? lists every key, and a legend shows the few that apply now.
+// Wayfindr: one Profile's Boards, Tasks and Pull Requests. ctrl-shift-j opens it as a full-window dialog, its own
+// tab or a pane in the current tab, as Settings say (kit/open-as.js, openpane.js, #60). An optional hidden
+// "wayfindr" layout block is the keeper: it does the model work while nothing is open (open.js's lease).
+// Keys as CodeyPacker's mods and Dockr have them (keys.js): j/k move, enter opens, q closes a layer, ? lists
+// every key, and a legend shows the few that apply now.
 // Board data comes from the cache at once, then refreshes in the background on show and every
-// 30 minutes while shown. Nothing runs while hidden (D25).
+// 30 minutes while shown (D25).
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
 import * as fs from "fs/promises";
-import { run, exec, layout, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
+import { run, exec, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
 import { parseConfig, defaultRunner } from "./config.js";
 import { parseWranglr } from "./wranglr.js";
 import { createRunner } from "./runner.js";
@@ -22,7 +23,7 @@ import { COMMENTS_DIR, parseComments, commentsOn, coveredRows, openAt, extendOpe
 import { newItems, toastsFor } from "./background.js";
 import { byColumn, byRepo, initials, trackColumns, can, repoFilter, moveTarget, NO_COLUMN } from "./providers/contract.js";
 import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, recordedPanes, remakePlan } from "./panes.js";
-import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, isShown, due, POLL_MS } from "./cache.js";
+import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, due, POLL_MS } from "./cache.js";
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, cardLines, replyPlan, answerTask, needsYou, orderForInbox,
@@ -31,8 +32,18 @@ import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, ta
   boardBehind, boardKickback, seeColumn, moveAsk, answerMove, columnName, unknownColumns, prSignal, prStep, tasksForView, launchWorktrees, handoffShape } from "./tasks.js";
 import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
+import { launch, toggleDialog, dialogClosed, closeTab, opensAsTab, onOpenAsChange, OPEN_AS } from "./kit/open-as.js";
+import { opensAsPane, setOpensAsPane, dialogOpen, togglePane, closePane, paneIn } from "./openpane.js";
+import { MOD, LEASE, FULL, DIALOG, UI_ROLES, roleOf, leaseStep, leaseOnClose, howOf, closeAction } from "./open.js";
 
-const REQUEST = "wayfindr.request"; // the key's popup copy asks the main copy for the keyboard (D8)
+/** How Wayfindr opens: a tab, or a dialog that fills the window (kit/open-as.js, #60). */
+const HOW = howOf(toggleDialog);
+// A toast's click (mod.open) opens a new copy: the view it lands on waits here for that copy's first show.
+const PENDING = "wayfindr.pendingView";
+// Esc while something is open in the dialog: bound in this key context to the mod's own action, as Brunr does.
+const STEP_BACK = "WayfindrStepBack", BACK_ACTION = "wayfindr-back";
+// A toast's click opens Wayfindr as the key does (D7).
+const OPEN_ACTION = { name: "mod.open", args: { name: MOD } };
 
 const VIEW_KEY = "wayfindr.view.v1";
 const COLUMN_W = 280, PANEL_W = 460;
@@ -42,7 +53,7 @@ const FILE_STATUS = { added: "A", modified: "M", deleted: "D", renamed: "R" };
 // The Pull Request overlay's width as a fraction of Wayfindr's: 60% to start, dragged by its left edge.
 const PR_W_KEY = "wayfindr.prWidth", PR_W_DEFAULT = 0.6, PR_W_MIN = 0.3, PR_W_MAX = 0.95;
 // The overlay's file rail (#24): 210 px to start, dragged by its right edge.
-// The overlay fullscreen (#29): "1" or "0" in this copy's localStorage, off by default.
+// The overlay fullscreen (#29): "1" or "0" in Herdr's shared state (load/save), off by default.
 const PR_FULL_KEY = "wayfindr.prFull";
 const PR_RAIL_KEY = "wayfindr.prRail", PR_RAIL_DEFAULT = 210, PR_RAIL_MIN = 140, PR_RAIL_MAX = 560;
 // Viewed marks, one file per Pull Request: { head, files: { [path]: true } }, under Herdr's home.
@@ -300,27 +311,30 @@ function skeletonPr(t) {
 export default class Wayfindr extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
-    // Opened by its key (mod.open, D8): this popup copy shows the block, asks the main copy for the keyboard
-    // through shared state, and closes. A hidden block hears no commands; mod.open always runs.
-    this.passing = props()?.overlay != null;
-    if (this.passing) {
-      if (!isShown(layout(), (n) => n.content?.mod === "wayfindr")) run("layout.show", { id: "wayfindr" });
-      setShared(REQUEST, { n: Date.now(), kind: "keys" });
-      closeOverlay(props().overlay);
+    // The copy's role, once (open.js, #60). The key (mod.open:wayfindr) opens a tiny overlay, the launcher, that opens
+    // Wayfindr as a dialog, a tab or a pane, as Settings say, then closes. Nothing else starts in it.
+    this.role = roleOf(props());
+    if (this.role === "dialog") cx.bind_keys([{ keystroke: "escape", action: BACK_ACTION, context: STEP_BACK }]);
+    if (this.role === "launcher") {
+      if (checking()) return;
+      if (opensAsPane(MOD) && !dialogOpen(MOD)) { try { togglePane(MOD); } catch { /* no pane to split */ } closeOverlay(props()?.overlay); }
+      else launch(MOD, HOW, cx);
       return;
     }
+    this.ui = UI_ROLES.includes(this.role); // a dialog, tab or pane: shows Wayfindr and holds the lease
+    this.leaseId = `${Date.now()}-${Math.random().toString(36).slice(2)}`; // this copy's id in the lease
+    this.ownPane = null; // a tab or pane copy's own pane, learned while it holds the keyboard
+    // The dialog fills the window: the setting "Open the dialog in full screen" (FULL), switched with f.
+    this.full = this.role === "dialog" && shared(FULL) === true;
     // Keys (keys.js, D9). `kb`: Wayfindr holds the keyboard, asked of the handle at each render.
     this.kb = false;
     this.gone = false; // the keyboard left: a press outside, or a close
-    this.heldAt = 0; // when Wayfindr last drew holding the keyboard
-    this.gotFocus = false; // Herdr's "focus" command arrived during grabKeys
     this.help = false; // the "?" list is shown
     this.typed = ""; // letters typed toward a Pull Request row's hint
     this.prCursor = null; // the selected Pull Request row's key (D6)
     this.moveCursor = 0; // the Move list's highlighted Column
     this.note = null; // { text, until }: shown in the legend's place, as "Copied"
     this.lastView = "board"; // where Settings goes back to
-    this.seenRequest = shared(REQUEST)?.n ?? 0;
     // A pane copy (#30): Review's pane beside the agent, opened with pane.split props { pr: { account, pr } }.
     // It shows only that Pull Request: no views, no list, no Boards, no toasts.
     const pp = props()?.pr;
@@ -358,7 +372,7 @@ export default class Wayfindr extends View {
     this.prViewed = {}; // pr key -> { head, files: { path -> true }, file, text, saving }: the viewed marks (D8)
     this.prThreadsOpen = {}; // pr key -> Set of resolved thread ids drawn open (#25)
     this.railDrag = null; // the rail's edge drag: { x, from, w }
-    this.prFull = (() => { try { return localStorage.getItem(PR_FULL_KEY) === "1"; } catch { return false; } })(); // the overlay fullscreen (#29)
+    this.prFull = load(PR_FULL_KEY, "0") === "1"; // the overlay fullscreen (#29)
     // Writing a review (#27).
     this.prComments = {}; // pr key -> { list, file, text, saving }: the line comments saved on this computer
     this.prOpen = {}; // pr key -> the comment box: { path, line, side, startLine?, startSide?, editId? } or { reply: thread id }, or null
@@ -440,35 +454,88 @@ export default class Wayfindr extends View {
     this.doneFlow = {};
     if (this.paneFor) return this.initPane(cx);
     this.orphanSeen = null; // the last wayfindr.orphan this copy looked at
-    this.registerCopy();
-    this.lookForOrphans(cx);
+    if (this.role === "keeper") { this.registerCopy(); this.lookForOrphans(cx); } // a Review pane that lost its props starts as a keeper
     cx.timer.after(500, (cx) => this.remakeIfAsked(cx));
-    this.reload(cx);
+    // The lease (open.js, D5): a dialog, tab or pane takes it now; the keeper works while it is stale or absent.
+    this.holding = this.leaseTick();
+    this.takenAt = Date.now(); // the work waits for the Task files read after this (holdsWork)
+    this.reload(cx); // reads the Task files and the caches from disk before any work
+    if (this.ui && !checking()) { this.handle.focus(); cx.timer.after(600, () => { if (!this.typing) this.handle.focus(); }); }
     // Reads the layout only (due() gates requests), often enough that a show from anywhere is noticed.
     // Redraws on a show, and once a minute while shown (the "Updated" age).
     let drawn = 0;
     cx.timer.every(2_000, (cx) => {
       if (this.paneFor) return; // became a Review pane late (lookForOrphans)
-      this.deriveTick(cx);
-      this.alignTick(cx);
-      this.drainInbox(cx);
-      this.handoffTick(cx);
+      const was0 = this.holding;
+      this.holding = this.leaseTick();
+      if (this.holding && !was0) this.takeWork(cx);
+      if (this.holdsWork()) { this.deriveTick(cx); this.alignTick(cx); this.drainInbox(cx); this.handoffTick(cx); }
+      else if (!this.holding && this.ui) this.readTasksAgain(cx); // another copy holds the lease: show what it writes
       const was = this.hidden;
-      this.takeRequest(cx);
       this.remakeIfAsked(cx);
       if (this.watch(cx) && (was || Date.now() - drawn >= 60_000)) { drawn = Date.now(); cx.notify(); }
     });
     cx.spawn(async (cx) => {
       for (;;) {
         const c = String(await nextCommand()).replace(/^wayfindr\./, "");
-        if (c === "focus") { this.gotFocus = true; this.gone = false; this.handle.focus(); }
-        else if (c === "close") this.close_(cx);
+        if (this.role === "keeper" && c !== "refresh") continue; // the keeper takes no keyboard and shows nothing
+        if (c === "focus") { this.gone = false; this.handle.focus(); }
+        else if (c === "close") this.closeCommand(cx);
         else if (c === "refresh") { if (this.paneFor) { if (this.profile) this.fetchPr(cx, { force: true }); } else this.reload(cx); }
         else if (c === "profile") { if (!this.paneFor) await this.nextProfile(cx); }
         cx.notify();
       }
     });
     cx.timer.every(60_000, (cx) => this.backgroundTick(cx));
+  }
+
+  // One step of the lease (open.js): renews or takes it for a UI copy. True when this copy does the model work.
+  leaseTick() {
+    if (this.paneFor || checking()) return false;
+    const step = leaseStep({ role: this.role, lease: shared(LEASE), copy: this.leaseId, now: Date.now() });
+    if (step.write) setShared(LEASE, step.write);
+    return step.holds;
+  }
+
+  // The model work runs here now (D5): Tasks, the inbox, alignment, handoffs, notifications and polling. Not before
+  // the Task files were read from disk after the lease was taken.
+  holdsWork() { return !this.paneFor && Boolean(this.holding) && (this.tasksReadAt ?? 0) >= (this.takenAt ?? 0); }
+
+  // Taking the work (D5): from disk first, so nothing is written from stale memory. The keeper reads everything again.
+  takeWork(cx) {
+    this.takenAt = Date.now();
+    if (this.role === "keeper") this.reload(cx);
+    else cx.spawn(async (cx) => { await this.reloadModel(); cx.notify(); });
+  }
+
+  // A UI copy taking the lease from another: the Task files and the Board and PR caches from disk (D5).
+  async reloadModel() {
+    await this.loadTasks();
+    const p = this.profile;
+    if (!p) return;
+    let text = null;
+    try { text = await readTextFile(cacheFile(appHome(), p.name)); } catch { /* no cache */ }
+    const cache = parseCache(text);
+    for (const b of p.boards) {
+      const c = cachedBoard(cache, b), e = this.boards[b.id];
+      if (c && e?.status !== "loading" && (!e?.at || c.at > e.at)) this.boards[b.id] = { ...(e ?? {}), status: e?.status === "ok" ? "ok" : "cached", ...c };
+    }
+    const cp = cachedPrs(cache, prsKey(p.accounts));
+    if (cp && this.prs?.status !== "loading" && (!this.prs?.at || cp.at > this.prs.at)) this.prs = { ...(this.prs ?? {}), status: this.prs?.status === "ok" ? "ok" : "cached", ...cp };
+  }
+
+  // A UI copy without the lease reads the Task files again on the 2 s pass, so it shows what the holder writes.
+  readTasksAgain(cx) {
+    if (this.readingTasks || this.taskList == null) return;
+    this.readingTasks = true;
+    cx.spawn(async (cx) => { try { await this.loadTasks(); } finally { this.readingTasks = false; } if (!this.hidden) cx.notify(); });
+  }
+
+  // The app calls this when the copy goes: the dialog is gone, and the lease is left for the keeper (D5).
+  close() {
+    if (!this.ui) return;
+    if (this.role === "dialog") dialogClosed(MOD);
+    if (leaseOnClose(shared(LEASE), this.leaseId) === null) setShared(LEASE, null);
   }
 
   // The pane copy (#30): the config (runner, templates), then the Pull Request. refresh reloads the PR; focus
@@ -496,7 +563,7 @@ export default class Wayfindr extends View {
   // and every followed Board refresh so their diffs can toast. Skipped when a foreground refresh ran
   // within the window, so a shown Wayfindr doesn't fetch twice.
   backgroundTick(cx) {
-    if (this.state.status !== "ok" || !this.profile.notifications.enabled) return;
+    if (!this.holdsWork() || this.state.status !== "ok" || !this.profile.notifications.enabled) return;
     const span = this.profile.notifications.minutes * 60000, now = Date.now();
     if (now - (this.lastBackground ?? 0) < span) return;
     if (this.lastRefresh != null && now - this.lastRefresh < span) return;
@@ -508,84 +575,128 @@ export default class Wayfindr extends View {
 
   // Toasts unless Wayfindr is shown on the toast's own view. A click shows Wayfindr and lands on pendingView.
   announce(toasts, cx) {
-    if (this.paneFor) return;
+    if (!this.holdsWork()) return; // only the copy doing the model work toasts (D5)
     const shown = toasts.length ? this.shownNow() : false;
     for (const x of toasts) {
       if (shown && ((x.view === "prs" && this.view === "prs") || (x.view === "board" && this.view === "board" && this.board?.id === x.boardId))) continue;
-      notify({ title: x.title, body: x.body, level: "info", icon: "mods/wayfindr/wayfindr.svg", timeout: 12000, action: { name: "layout.show", args: { id: "wayfindr" } } });
+      notify({ title: x.title, body: x.body, level: "info", icon: "mods/wayfindr/wayfindr.svg", timeout: 12000, action: OPEN_ACTION });
       this.pendingView = { view: x.view, boardId: x.boardId, until: Date.now() + 120000 };
+      setShared(PENDING, this.pendingView); // the copy the click opens lands there too
     }
   }
 
-  // Hidden from now: the next show is noticed at once (it refreshes). The terminals come back, and the keyboard
-  // goes to one of them (D8): pane.go steps, 100 ms apart, until a terminal pane is focused.
-  close_(cx) {
-    if (this.paneFor) return;
-    run("layout.hide", { id: "wayfindr" });
-    this.hidden = true; this.gone = true; this.heldAt = 0; this.help = false; this.typed = "";
-    if (!cx) return;
-    cx.spawn(async (cx) => {
-      const dirs = ["right", "left", "down", "up"];
-      for (let i = 0; i < 6; i++) {
-        await cx.sleep(100);
-        if (this.terminalFocused()) return;
-        run("pane.go", { direction: dirs[i % dirs.length] });
+  // Esc and q at the top layer, and the header's close button (D4): the dialog closes; q and the button close a tab
+  // or pane (ctrl-x too, doKey); esc there does nothing.
+  closeTop(cx, { esc = false } = {}) {
+    const a = closeAction(this.role, { esc });
+    if (!a) return;
+    this.help = false; this.typed = "";
+    if (a === "dismiss") this.dismiss();
+    else if (a === "closeTab") this.closeOwnTab();
+    else if (a === "closePane") this.closeOwnPane();
+  }
+
+  // Closes the dialog copy. A tab or pane copy has nothing to dismiss.
+  dismiss() {
+    const overlay = props()?.overlay;
+    if (this.role === "dialog" && overlay !== undefined) closeOverlay(overlay);
+  }
+
+  // Going to a space (o, Launch, Review, d, t; D7): a dialog closes, a tab or pane stays open.
+  leaveForSpace() {
+    this.help = false; this.typed = "";
+    this.dismiss();
+  }
+
+  // wayfindr.close (ctrl-shift-j while Wayfindr has the keyboard, and the palette): the dialog closes; a tab or pane
+  // gives the keyboard back to where it came from, as the key does in Brunr.
+  closeCommand(cx) {
+    if (this.role === "dialog") return this.dismiss();
+    const f = focused(), own = this.ownPaneInfo();
+    if (!f || !own || own.tab !== f.tab) return; // not the one in front
+    if (this.role === "tab") {
+      const back = shared(`${MOD}.back`); // kit/open-as.js's: the tab you came from
+      if (back && typeof back.tab === "string" && back.tab !== own.tab && spaces().some((x) => x.id === back.space && x.tabs.some((t) => t.id === back.tab))) {
+        if (f.space !== back.space) run("space.select", { id: back.space });
+        run("tab.select", { id: back.tab });
       }
-    });
+    } else if (this.role === "pane") {
+      const back = shared(`${MOD}.pane-back`); // openpane.js's: the pane you came from
+      if (typeof back === "string" && back !== own.pane && panes().some((x) => x.pane === back)) run("pane.focus", { pane: back });
+    }
   }
 
-  // A terminal pane has the keyboard: focused() names a pane that panes() lists as focused.
-  terminalFocused() {
-    const f = focused();
-    return Boolean(f?.pane) && panes().some((p) => p.pane === f.pane && p.focused);
+  // A tab or pane copy's own pane, as learned while it held the keyboard, or null.
+  ownPaneInfo() { return this.ownPane ? panes().find((p) => p.pane === this.ownPane) ?? null : null; }
+
+  // ctrl-x and q in the tab copy. kit/open-as.js closes the first Wayfindr pane's tab; when that is another tab (a PR
+  // Review pane's), this copy closes its own tab instead, so an agent's tab is never closed.
+  closeOwnTab() {
+    const own = this.ownPaneInfo(), first = panes().find((p) => p.mod === MOD);
+    if (own && first && first.tab !== own.tab) run("tab.close", { id: own.tab, confirmed: true });
+    else closeTab(MOD);
   }
 
-  // The key's request (D8), from the popup copy through shared state.
-  takeRequest(cx) {
-    const req = shared(REQUEST);
-    if (!req?.n || req.n === this.seenRequest) return;
-    this.seenRequest = req.n;
-    if (req.kind === "keys") this.keysCommand(cx);
+  // ctrl-x and q in the pane copy. openpane.js closes the first Wayfindr pane in the focused tab; when that is another
+  // (a Review or diff pane), this copy closes its own pane instead.
+  closeOwnPane() {
+    const own = this.ownPaneInfo(), pick = paneIn(panes(), MOD, focused()?.tab);
+    if (own && pick && pick.pane !== own.pane) {
+      const back = shared(`${MOD}.pane-back`);
+      run("pane.close", { pane: own.pane });
+      if (typeof back === "string" && back !== own.pane && panes().some((x) => x.pane === back)) run("pane.focus", { pane: back });
+    } else closePane(MOD);
   }
 
-  // The key (ctrl-shift-j): holding the keyboard a moment ago, it hides Wayfindr; else it takes the keyboard.
-  // Wayfindr's own key section (mod:wayfindr) hides it while it holds the keyboard; this covers that section missing,
-  // when the key's popup has just taken the keyboard off Wayfindr.
-  keysCommand(cx) {
-    if (Date.now() - this.heldAt < 1500) return this.close_(cx);
-    cx.spawn(async (cx) => { await this.grabKeys(cx); });
-  }
-
-  // Only Herdr moves the keyboard off a terminal, with pane.go, one step at a time: step until "focus" arrives.
-  async grabKeys(cx) {
-    if (this.grabbing) return;
-    this.grabbing = true;
-    this.gotFocus = false;
-    const dirs = ["right", "left", "down", "up"];
+  // shift-f (D4): the dialog moves to a pane in the current tab, and a pane back to the dialog. As Brunr's movePane.
+  movePane(cx) {
+    if (this.role !== "dialog" && this.role !== "pane") return this.flash("Wayfindr is open as a tab. Change how it opens in Settings.", cx);
     try {
-      for (let i = 0; i < 8 && !this.gotFocus; i++) {
-        run("pane.go", { direction: dirs[i % dirs.length] });
-        await cx.sleep(80); // lets the "focus" command arrive before the next step
-      }
-    } finally { this.grabbing = false; cx.notify(); }
+      if (this.role === "dialog") {
+        // The pane opens first: closing the dialog ends this copy.
+        togglePane(MOD);
+        this.dismiss();
+      } else Promise.resolve(HOW.dialog()).finally(() => this.closeOwnPane());
+    } catch { this.flash("There is no pane to split here.", cx); }
   }
 
-  shownNow() { return Boolean(this.paneFor) || isShown(layout(), (n) => n.content?.mod === "wayfindr"); }
+  // f in the dialog (D4): the box fills the window, or not. Remembered as the setting "Open the dialog in full screen".
+  toggleFill() {
+    if (this.role !== "dialog") return;
+    this.full = !this.full;
+    setShared(FULL, this.full);
+  }
+
+  // Whether Wayfindr is on screen (D7): the dialog while it exists; a tab or pane copy while its pane is in the focused
+  // tab; a Review or diff pane always; the keeper never.
+  shownNow() {
+    if (this.paneFor || this.role === "dialog") return true;
+    if (this.role !== "tab" && this.role !== "pane") return false;
+    const tab = focused()?.tab;
+    if (!tab) return false;
+    const own = this.ownPaneInfo();
+    return own ? own.tab === tab : panes().some((p) => p.mod === MOD && p.tab === tab);
+  }
 
   // Refreshes on show and every POLL_MS while shown. Never while hidden (D25), except backgroundTick. True when shown.
   watch(cx) {
     if (!this.shownNow()) { this.hidden = true; return false; }
     const showing = this.hidden;
     this.hidden = false;
-    if (showing && this.pendingView) {
-      const pv = this.pendingView;
+    // A toast's view (announce): this copy's own, or the one a toast's click opened this copy for (PENDING).
+    if (showing) this.landPending = true;
+    if (this.landPending && this.profile) {
+      this.landPending = false;
+      const pv = this.pendingView ?? shared(PENDING);
       this.pendingView = null;
-      if (pv.until > Date.now() && this.profile) {
+      if (shared(PENDING) != null) setShared(PENDING, null);
+      if (pv && typeof pv === "object" && pv.until > Date.now()) {
         this.showView(pv.view, cx);
         if (pv.view === "board" && this.profile.boards.some((x) => x.id === pv.boardId)) this.selectBoard(pv.boardId, cx);
       }
     }
-    if (this.profile && due(this.lastRefresh, Date.now(), { showing })) this.refresh(cx);
+    // The first show refreshes; the polling after it is model work, only in the lease holder (D5).
+    if (this.profile && (!this.refreshed || this.holdsWork()) && due(this.lastRefresh, Date.now(), { showing })) this.refresh(cx);
     return true;
   }
 
@@ -593,6 +704,7 @@ export default class Wayfindr extends View {
   // Pull Requests. Plus a Ticket a reload left open.
   refresh(cx) {
     this.lastRefresh = Date.now();
+    this.refreshed = true;
     this.checkSignIn(cx);
     if (this.view === "settings") this.loadSettings(cx, true);
     else if (this.view === "prs") this.fetchPrs(cx);
@@ -751,7 +863,7 @@ export default class Wayfindr extends View {
 
   // Every Task file (#55). An unreadable one, or one whose key isn't its file name, is skipped.
   async loadTasks() {
-    const list = [];
+    const started = Date.now(), list = [];
     let names = [];
     try { names = (await fs.readdir(tasksDir())).map((e) => (typeof e === "string" ? e : e?.name)); } catch { /* no folder yet */ }
     for (const name of names) {
@@ -764,6 +876,7 @@ export default class Wayfindr extends View {
       list.push(task);
     }
     this.taskList = list;
+    this.tasksReadAt = started;
   }
 
   // The Tickets on the loaded Boards and the listed Pull Requests, as deriveTasks takes them.
@@ -818,7 +931,7 @@ export default class Wayfindr extends View {
   // back kicks the Task back, the card's column is remembered (seenColumn), the PR rules apply, and a pending move ask
   // that no longer applies is dropped. Nothing here writes to a tracker.
   alignTick(cx) {
-    if (this.paneFor || this.taskList == null) return;
+    if (!this.holdsWork() || this.taskList == null) return;
     const now = Date.now(), inputs = this.taskInputs();
     let changed = false;
     for (const t of this.taskList) {
@@ -953,12 +1066,12 @@ export default class Wayfindr extends View {
   // Shows a Task's space and hides Wayfindr, as Launch does when the space is open.
   goToSpace(spaceId, cx) {
     run("space.select", { id: spaceId });
-    this.close_(cx);
+    this.leaveForSpace();
   }
 
   // One derivation (D4), on reload and on the 2 s timer, main copy only: the changed Tasks are written.
   deriveTick(cx) {
-    if (this.paneFor || this.taskList == null) return;
+    if (!this.holdsWork() || this.taskList == null) return;
     const r = deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), panes: panes(), ...this.taskInputs(), now: Date.now() });
     this.taskList = r.tasks;
     if (!r.writes.length) return;
@@ -1000,7 +1113,7 @@ export default class Wayfindr extends View {
 
   // The due handoff rewrites (#59 D8), main copy only: at most one per Task per pass, in order with the Task's writes.
   handoffTick(cx) {
-    if (this.paneFor || this.taskList == null || checking()) return;
+    if (!this.holdsWork() || this.taskList == null || checking()) return;
     const keys = Object.keys(this.handoffDue);
     if (!keys.length) return;
     this.handoffDue = {};
@@ -1069,7 +1182,7 @@ export default class Wayfindr extends View {
   // The CLI's requests (#56 D1, D3), oldest first, on the 2 s timer in the main copy. Each is applied to its Task
   // and deleted. One no Task takes stays REQUEST_TTL_MS (its Task may appear late), then is dropped and logged.
   drainInbox(cx) {
-    if (this.paneFor || this.taskList == null || this.draining || checking()) return;
+    if (!this.holdsWork() || this.taskList == null || this.draining || checking()) return;
     this.draining = true;
     cx.spawn(async (cx) => {
       let changed = false;
@@ -1078,6 +1191,7 @@ export default class Wayfindr extends View {
         try { names = (await fs.readdir(inboxDir())).map((e) => (typeof e === "string" ? e : e?.name)); } catch { return; }
         const list = names.map((n) => [n, REQUEST_FILE.exec(String(n))]).filter(([, m]) => m).sort((x, y) => Number(x[1][1]) - Number(y[1][1]) || (x[0] < y[0] ? -1 : 1));
         for (const [name, m] of list) {
+          if (!this.holdsWork()) break; // the lease moved: the new holder takes the rest
           const path = `${inboxDir()}/${name}`, drop = async () => { try { await fs.unlink(path); } catch { /* gone already */ } };
           let req = null;
           try { req = JSON.parse((await readTextFile(path)) ?? ""); } catch { /* not a request */ }
@@ -1277,7 +1391,7 @@ export default class Wayfindr extends View {
         for (const [id, st] of Object.entries(states ?? {})) {
           if (st?.ok !== false || this.signInToasted.has(id)) continue;
           this.signInToasted.add(id);
-          notify({ title: "Wayfindr: sign in needed", body: `${id}: ${st.reason}`, level: "warning", icon: "mods/wayfindr/wayfindr.svg", timeout: 12000, action: { name: "layout.show", args: { id: "wayfindr" } } });
+          notify({ title: "Wayfindr: sign in needed", body: `${id}: ${st.reason}`, level: "warning", icon: "mods/wayfindr/wayfindr.svg", timeout: 12000, action: OPEN_ACTION });
         }
       }
       cx.notify();
@@ -1369,7 +1483,7 @@ export default class Wayfindr extends View {
   // The overlay's fullscreen (#29): the choice stays for the next Pull Request.
   toggleFull() {
     this.prFull = !this.prFull;
-    try { localStorage.setItem(PR_FULL_KEY, this.prFull ? "1" : "0"); } catch { /* kept for this session only */ }
+    save(PR_FULL_KEY, this.prFull ? "1" : "0");
   }
 
   // A Pull Request's clone (D1): the Profile Repo for its repo, else the one clone of it the index found, else
@@ -1741,7 +1855,9 @@ export default class Wayfindr extends View {
   get vim() { return this.state.status === "ok" && this.state.vimKeys === true; }
 
   // What keyAction needs to know in `layer`, with the vim setting.
-  keyFacts(layer) { return { ...this.layerFacts(layer), nextProfile: this.nextProfileName(), vim: this.vim }; }
+  keyFacts(layer) {
+    return { ...this.layerFacts(layer), nextProfile: this.nextProfileName(), vim: this.vim, copy: this.ui ? this.role : undefined, filled: Boolean(this.full) };
+  }
 
   // The Profile P switches to, or null with one Profile.
   nextProfileName() {
@@ -1794,7 +1910,19 @@ export default class Wayfindr extends View {
   // Every key (D5): Esc as the ladder always had it, then nothing while a text box has the keyboard; then a
   // letter toward a Pull Request row in the list, then keyAction. Handled keys stop here.
   onKey(e, cx) {
-    if (e.key === "escape") {
+    if (e.key === "escape") { this.escape(cx); cx.stop_propagation(); cx.notify(); return; }
+    if (this.typing) return; // keys in a text box are for the text
+    this.keyPress(e, cx);
+  }
+
+  // Esc (D5), from a key press or, in the dialog, from STEP_BACK's action (the app closes a dialog on esc before the
+  // mod hears of it, so the dialog binds esc while something is open). One esc acts once; an esc just after a step back
+  // does not close the dialog.
+  escape(cx) {
+    const now = Date.now();
+    if (now - (this.escAt ?? 0) < 40) return;
+    this.escAt = now;
+    {
       this.typed = "";
       const pane = Boolean(this.paneFor), prOn = pane || this.view === "prs", pk = this.selectedPr?.pr.key;
       // In a text box Esc only leaves it: a title edit is cancelled, a comment draft is kept.
@@ -1807,10 +1935,21 @@ export default class Wayfindr extends View {
         if (this.typing === "reply") this.replying = null; // the reply box: cancelled
         this.typing = false;
         this.handle.focus();
-      } else this.closeStep(cx);
-      cx.stop_propagation(); cx.notify(); return;
+      } else {
+        const top = this.atTop();
+        if (top && now - (this.steppedBack ?? 0) < 300) return;
+        if (!top) this.steppedBack = now;
+        this.closeStep(cx, { esc: true });
+      }
     }
-    if (this.typing) return; // keys in a text box are for the text
+  }
+
+  // At the top layer: nothing open that esc would step back from.
+  atTop() {
+    return !this.typing && !this.kicking && !this.help && ["board", "tasks", "prs"].includes(this.layerNow()) && !(this.selectedPr && this.prOpen[this.selectedPr.pr.key]);
+  }
+
+  keyPress(e, cx) {
     if (!this.handle.is_focused()) return; // a Settings box or another element has the keyboard
     const layer = this.layerNow(), m = e.modifiers ?? {};
     // A Pull Request row's letter (D7), as Dockr's panelKey: only letters no key of the list uses.
@@ -1831,7 +1970,7 @@ export default class Wayfindr extends View {
   }
 
   // One step back (Esc and q, D4): the top layer closes; at the top, Wayfindr hides.
-  closeStep(cx) {
+  closeStep(cx, { esc = false } = {}) {
     const layer = this.layerNow(), k = this.selectedPr?.pr.key;
     if (layer === "help") this.help = false;
     else if (layer === "settings") this.showView(this.lastView === "settings" ? "board" : this.lastView, cx);
@@ -1844,7 +1983,7 @@ export default class Wayfindr extends View {
     else if (layer === "review") { this.prShown[k] = null; this.prConfirm = null; } // back to the Overview (D7)
     else if (layer === "pr") { if (!this.paneFor) this.closePr(); } // the pane copy (#30): nothing after its detail steps
     else if (layer === "ticket") this.closeTicket();
-    else this.close_(cx);
+    else this.closeTop(cx, { esc });
   }
 
   // "Copied" in the legend's place for 2 s.
@@ -1859,6 +1998,9 @@ export default class Wayfindr extends View {
     const nav = action === "next" || action === "prev" || action === "first" || action === "last" || action === "open";
     if (action === "help") { this.help = true; return; }
     if (action === "hide") { this.help = false; return; }
+    if (action === "fill") return this.toggleFill(); // the copy's own keys (#60)
+    if (action === "movePane") return this.movePane(cx);
+    if (action === "closeCopy") return this.closeTop(cx);
     if (action === "close" || action === "back" || action === "no") return this.closeStep(cx);
     if (action === "refresh") return layer === "pr" || layer === "review" ? this.fetchPr(cx, { force: true }) : this.reload(cx);
     if (action === "toggleView") { this.showView({ board: "tasks", tasks: "prs", prs: "board" }[this.view] ?? "board", cx); return; } // D9
@@ -2590,7 +2732,7 @@ export default class Wayfindr extends View {
       .child(h_flex().gap(2).items_center()
         .child(iconButton("wf-settings", "settings", t, (cx) => { this.openSettings(cx); cx.notify(); }, { on: this.view === "settings" }))
         .child(iconButton("wf-refresh", "refresh", t, (cx) => this.reload(cx)))
-        .child(iconButton("wf-close", "close", t, (cx) => this.close_(cx))));
+        .child(iconButton("wf-close", "close", t, (cx) => this.closeTop(cx))));
   }
 
   message(t, title, lines) {
@@ -2879,7 +3021,7 @@ export default class Wayfindr extends View {
     // A second Launch selects the space it made (D18), found by the Ticket's id: a title edit renames the Ticket.
     const name = launchSpaceName(tk);
     const open = spaces().find((x) => x.name?.startsWith(`${tk.id} `) || x.name === name);
-    if (open) { run("space.select", { id: open.id }); this.launch = null; this.close_(cx); return; }
+    if (open) { run("space.select", { id: open.id }); this.launch = null; this.leaveForSpace(); return; }
     const boardId = this.selected?.boardId, ref = { profile: p.name, board: boardId, id: String(tk.id) };
     const prior = this.priorTask(ref);
     if (prior?.phase === "done" && !confirmed) { L.confirm = true; return; }
@@ -2918,7 +3060,7 @@ export default class Wayfindr extends View {
         this.recordLaunchTask(name, ref, cx, { spaceId, phases, folders, prior: resume ? prior : null, handoff, notes: made.notes,
           repos: info.map((r) => ({ name: r.id, worktree: r.worktree, branch: r.branch })), cli: made.cli ?? cli });
         if (this.launch === L) this.launch = null;
-        this.close_(cx); // the space is what you came for
+        this.leaveForSpace(); // the space is what you came for
       } catch (e) {
         L.status = "error"; L.error = `Launch failed: ${e.message ?? e}`;
       }
@@ -3047,7 +3189,7 @@ export default class Wayfindr extends View {
       // The pane too, unless the space has a Wayfindr pane already (#30).
       const repo = this.profile?.repos.find((r) => r.prRepo && sameRepo(r.prRepo, pr.repo));
       if (resolveTemplate(DEFAULT_REVIEW, this.state.templates?.review, repo?.review).pane !== false) this.openReviewPane(name, accountId, pr, cx);
-      this.close_(cx); return;
+      this.leaveForSpace(); return;
     }
     // The Profile as the Review started: a reload during an await must not mix in another's.
     const p = this.profile;
@@ -3093,7 +3235,7 @@ export default class Wayfindr extends View {
         const target = spaceTarget(runner, herdrWindow().platform, p.machine, machines().map((m) => m.name), made.path, made.space, agentArgv(tpl));
         run("space.new", { name, ...target, task: reviewPrompt(pr, info, made.path, tpl) });
         if (tpl.pane !== false) this.openReviewPane(name, accountId, pr, cx);
-        this.close_(cx);
+        this.leaveForSpace();
         const notes = [...(st.error ? [st.error] : []), ...(made.notes?.length ? [`Note: ${made.notes.join(" ")}`] : [])];
         if (notes.length) this.reviews[pr.key] = { status: "error", error: notes.join(" ") };
         else delete this.reviews[pr.key];
@@ -3677,7 +3819,7 @@ export default class Wayfindr extends View {
         await this.herdrDo("tab.new", { name: tourTab(task), mod: "tourist", props: tp, space: task.space });
       } catch (e) { return say(`Couldn't open Tourist: ${e.message ?? e}`); }
       if (note) say(note);
-      this.close_(cx);
+      this.leaveForSpace();
       cx.notify();
     });
   }
@@ -3689,7 +3831,7 @@ export default class Wayfindr extends View {
     if (!canDiff(task)) return;
     const spot = taskPaneSpot(spaces(), panes(), agents(), task.space, task.key);
     if (!spot) { this.reviewNote = { key: task.key, text: "The Task's space isn't open." }; return; }
-    if (spot.diff) { run("space.select", { id: task.space }); run("pane.focus", { pane: spot.diff }); this.close_(cx); return; }
+    if (spot.diff) { run("space.select", { id: task.space }); run("pane.focus", { pane: spot.diff }); this.leaveForSpace(); return; }
     if (!spot.pane) { this.reviewNote = { key: task.key, text: "The Task's space has no terminal pane to open the diff beside." }; return; }
     const before = panes().filter((p) => p.mod === "wayfindr").map((p) => p.pane);
     run("pane.split", { pane: spot.pane, direction: "right", mod: "wayfindr", props: { task: task.key, diff: "branch" } });
@@ -4249,14 +4391,22 @@ export default class Wayfindr extends View {
   }
 
   render(cx) {
-    if (this.passing) return div();
-    if (this.hidden && !this.paneFor) this.watch(cx); // just shown: refresh in the background
-    if (!this.paneFor) { this.takeRequest(cx); this.remakeIfAsked(cx); }
+    if (this.role === "launcher") return div();
     const t = theme();
+    // The keeper (D6): one dim line where a layout shows it, nothing else.
+    if (this.role === "keeper" && !this.paneFor) {
+      return div().size_full().px(12).py(8).bg(t.background).text_size(12).text_color(t.dim).child("Wayfindr runs in the background here. ctrl-shift-j opens it.");
+    }
+    if (this.hidden && !this.paneFor) this.watch(cx); // just shown: refresh in the background
+    if (!this.paneFor) this.remakeIfAsked(cx);
     const pane = Boolean(this.paneFor);
     // The handle still answers "focused" in the render after a press elsewhere or a close, so `gone` says so (D9).
     this.kb = (this.handle.is_focused() && !this.gone) || Boolean(this.typing);
-    if (this.kb) this.heldAt = Date.now();
+    // A tab or pane copy learns its own pane while it has the keyboard: Herdr's focused pane is this one.
+    if (this.kb && (this.role === "tab" || this.role === "pane")) {
+      const f = focused();
+      if (f?.pane && f.pane !== this.ownPane && panes().some((p) => p.pane === f.pane && p.mod === MOD)) this.ownPane = f.pane;
+    }
     const root = v_flex().id("wf-root").size_full().bg(t.background).border_1().border_color(this.kb ? t.accent : t.border)
       .track_focus(this.handle)
       // A press anywhere in Wayfindr closes the Move dropdown; its trigger and list stop their own.
@@ -4279,10 +4429,21 @@ export default class Wayfindr extends View {
       if (needs && s.status === "invalid") return root.child(this.message(t, "The configuration has problems", [s.path, ...s.errors]));
       return root.child(v_flex().id("wf-pane-body").flex_1().min_h(0).child(this.prContent(t))).when(Boolean(footer), (el) => el.child(footer));
     }
-    return root
+    const main = root
       .child(this.header(t))
       .when(this.askShown(), (el) => el.child(div().px(16).pt(8).flex_none().child(this.askLine(t))))
       .child(v_flex().id("wf-body").flex_1().min_h(0).child(this.body(t)))
-      .when(Boolean(footer), (el) => el.child(footer));
+      .when(Boolean(footer), (el) => el.child(footer))
+      // Esc with something open steps back from it. Without this the app closes the whole dialog (STEP_BACK).
+      .when(this.role === "dialog" && !this.atTop(), (el) => el.key_context(STEP_BACK)
+        .on_action(BACK_ACTION, (_e, cx) => { this.escape(cx); cx.notify(); }));
+    // A tab, a pane, or the dialog in full screen: Wayfindr fills its room.
+    if (this.role !== "dialog" || this.full) return main;
+    // The dialog's overlay covers the window (D4). A click beside the box closes it, a click in it does not.
+    return div().id("wf-around").size_full().flex().items_center().justify_center()
+      .on_click(() => this.dismiss())
+      .child(div().id("wf-box").w(DIALOG.width).max_w(DIALOG.maxWidth).h(DIALOG.height).flex_none().rounded(8).overflow_hidden().shadow_lg()
+        .on_click((_e, cx) => cx.stop_propagation())
+        .child(main));
   }
 }

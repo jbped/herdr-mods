@@ -346,3 +346,59 @@ test("m in the Task panel asks the card's move when one waits or the Board is be
   assert.equal(a("confirm", "n"), "no");
   assert.equal(a("confirm", "escape", PLAIN), "no");
 });
+
+test("the copy's own keys (#60): f and shift-f in the dialog, shift-f and ctrl-x in a pane, ctrl-x in a tab, vim on or off", () => {
+  for (const vim of [true, false]) {
+    const d = { ...ALL_FACTS, vim, copy: "dialog" }, tb = { ...ALL_FACTS, vim, copy: "tab" }, pn = { ...ALL_FACTS, vim, copy: "pane" };
+    for (const layer of ["board", "ticket", "prs", "settings", "move", "launch", "confirm"]) assert.equal(a(layer, "f", d), "fill", `${layer} vim ${vim}`);
+    for (const layer of ["board", "tasks", "prs", "pr", "settings"]) {
+      assert.equal(a(layer, "shift-f", d), "movePane", layer);
+      assert.equal(a(layer, "shift-f", pn), "movePane", layer);
+      assert.equal(a(layer, "shift-f", tb), null, layer);
+      assert.equal(a(layer, "ctrl-x", tb), "closeCopy", layer);
+      assert.equal(a(layer, "ctrl-x", pn), "closeCopy", layer);
+      assert.equal(a(layer, "ctrl-x", d), null, layer);
+    }
+    assert.equal(a("board", "f", tb), null);
+    assert.equal(a("board", "f", pn), null);
+    assert.equal(a("help", "ctrl-x", tb), null, "the ? list takes only its own keys");
+  }
+});
+
+test("the copy's own keys (#60): a layer's own f wins over the dialog's", () => {
+  const d = { ...ALL_FACTS, copy: "dialog" };
+  assert.equal(a("tasks", "f", d), "filter");
+  assert.equal(a("task", "f", d), "filter");
+  assert.equal(a("pr", "f", d), "full");
+});
+
+test("esc at the top closes the dialog and does nothing in a tab or pane (#60)", () => {
+  for (const layer of ["board", "tasks", "prs"]) {
+    assert.equal(a(layer, "escape", { ...PLAIN, copy: "dialog" }), "close");
+    assert.equal(a(layer, "escape", { ...PLAIN, copy: "tab" }), null);
+    assert.equal(a(layer, "escape", { ...PLAIN, copy: "pane" }), null);
+    assert.equal(a(layer, "q", { ...ALL_FACTS, copy: "tab" }), "close", "q still closes the tab");
+  }
+  assert.equal(a("ticket", "escape", { ...PLAIN, copy: "tab" }), "close", "below the top, esc steps back as before");
+});
+
+test("the legend's close hint: esc in the dialog, ctrl-x in a tab or pane; f and shift-f in the dialog, shift-f in the pane (#60)", () => {
+  for (const vim of [true, false]) {
+    const d = coreHints("board", { ...ALL_FACTS, vim, copy: "dialog" });
+    assert.ok(d.some(([l, w]) => l === "esc" && w === "close"), `dialog vim ${vim}`);
+    assert.ok(d.some(([l, w]) => l === "f" && w === "full screen"));
+    assert.ok(d.some(([l, w]) => l === "shift-f" && w === "to a pane"));
+    assert.ok(!d.some(([l]) => l === "ctrl-x"));
+    const tb = coreHints("board", { ...ALL_FACTS, vim, copy: "tab" });
+    assert.ok(tb.some(([l, w]) => l === "ctrl-x" && w === "close"), `tab vim ${vim}`);
+    assert.ok(!tb.some(([l]) => l === "esc" || l === "f" || l === "shift-f"));
+    const pn = coreHints("board", { ...ALL_FACTS, vim, copy: "pane" });
+    assert.ok(pn.some(([l, w]) => l === "ctrl-x" && w === "close"));
+    assert.ok(pn.some(([l, w]) => l === "shift-f" && w === "to a dialog"));
+    assert.ok(!pn.some(([l]) => l === "esc" || l === "f"));
+  }
+  assert.ok(coreHints("board", { ...ALL_FACTS, copy: "dialog", filled: true }).some(([l, w]) => l === "f" && w === "leave full screen"));
+  assert.ok(keyHints("tasks", { ...ALL_FACTS, copy: "dialog" }).some(([l, w]) => l === "f" && w === "Needs you"));
+  assert.ok(!keyHints("tasks", { ...ALL_FACTS, copy: "dialog" }).some(([l, w]) => l === "f" && w === "full screen"));
+  assert.deepEqual(coreHints("board", ALL_FACTS), coreHints("board", { ...ALL_FACTS, copy: undefined }), "a Review pane's keys are as before");
+});

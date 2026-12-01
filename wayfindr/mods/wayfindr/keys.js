@@ -14,6 +14,10 @@
 // hasMove (#58 D3: `m` asks the Task's pending card move, or the move when the Board is behind). In "pr", f is "full" (the overlay) or "zoom" (the pane copy). In "review", canPost means the review is ready to post.
 // `nextProfile` is a string, the Profile that P switches to, or null with one Profile. `vim` is the "vimKeys" setting (D13). Off, only the keys Wayfindr had before work: arrows, home, end, enter,
 // esc, shift-left/right, ctrl-n/ctrl-p, space (the Launch card's toggle, #59) and v/p/f in the overlay. No letters, q, g/G, ? or letter jumps.
+// `copy` (#60) is how this copy was opened: "dialog", "tab" or "pane" (undefined in a Review or diff pane). The copy's own keys work
+// with vim on or off: f fills the window in the dialog (where the layer has no f of its own), shift-f moves the dialog to a pane and a
+// pane to the dialog, and ctrl-x closes a tab or pane. Esc at the top closes the dialog and does nothing in a tab or pane. `filled`: the
+// dialog fills the window.
 
 /** The letters the "prs" layer's own keys use, so no Pull Request row gets one as its hint. */
 export const RESERVED = "jkghlsoyrqnv";
@@ -27,6 +31,11 @@ const NAV = {
 const HELP = new Set(["?", "shift-/"]);
 const PLAIN = new Set(["up", "down", "left", "right", "home", "end", "enter", "escape", "shift-left", "shift-right", "ctrl-n", "ctrl-p", "space"]);
 const LAYERS = ["board", "ticket", "tasks", "task", "findings", "move", "launch", "prs", "pr", "review", "confirm", "help", "settings"];
+
+// The top layers: esc and q there close Wayfindr itself.
+const TOP = new Set(["board", "tasks", "prs"]);
+// Layers whose own f wins over the dialog's.
+const OWN_F = new Set(["tasks", "task", "pr"]);
 
 const act = (action, arg) => (arg === undefined ? { action } : { action, arg });
 const when = (ok, action) => (ok ? act(action) : null);
@@ -42,6 +51,8 @@ const when = (ok, action) => (ok ? act(action) : null);
  */
 export function keyAction(layer, k, facts = {}) {
   const f = facts ?? {};
+  const own = copyKey(layer, k, f);
+  if (own !== undefined) return own;
   if (!f.vim && !PLAIN.has(k) && !(layer === "pr" && (k === "v" || k === "p" || k === "f"))) return null;
   if (layer === "help") return HELP.has(k) || k === "q" || k === "escape" ? act("hide") : null;
   if (layer === "settings") return k === "q" || k === "escape" ? act("back") : null;
@@ -148,6 +159,21 @@ export function keyAction(layer, k, facts = {}) {
   return null;
 }
 
+/**
+ * The copy's own keys (#60), before the layer's: an action, null (the key does nothing here), or undefined (the layer decides).
+ * @param {string} layer @param {string} k @param {Record<string, any>} f
+ * @returns {{ action: string } | null | undefined}
+ */
+function copyKey(layer, k, f) {
+  if (layer === "help") return undefined;
+  const copy = f.copy;
+  if (k === "ctrl-x" && (copy === "tab" || copy === "pane")) return act("closeCopy");
+  if (k === "shift-f" && (copy === "dialog" || copy === "pane")) return act("movePane");
+  if (k === "f" && copy === "dialog" && !OWN_F.has(layer)) return act("fill");
+  if (k === "escape" && TOP.has(layer) && (copy === "tab" || copy === "pane")) return null;
+  return undefined;
+}
+
 /** The keystroke a hint's label stands for, where the label is not itself one. */
 export const HINT_KEYS = { "j/k": "j", "g/G": "g", "h/l": "h", "H/L": "shift-h", P: "shift-p", "a letter": "a", "?": "?",
   "up/down": "down", "left/right": "left", "home/end": "home", "shift-left/right": "shift-left", esc: "escape" };
@@ -218,6 +244,15 @@ const CORE = {
   settings: ["q"],
 };
 
+// The copy's own hints (#60) where its keys act: f and shift-f in the dialog, shift-f and ctrl-x in a pane, ctrl-x in a tab.
+function copyHints(layer, facts = {}) {
+  const f = facts ?? {}, out = [];
+  if (copyKey(layer, "f", f)?.action === "fill") out.push(["f", f.filled ? "leave full screen" : "full screen"]);
+  if (copyKey(layer, "shift-f", f)?.action === "movePane") out.push(["shift-f", f.copy === "pane" ? "to a dialog" : "to a pane"]);
+  if (copyKey(layer, "ctrl-x", f)?.action === "closeCopy") out.push(["ctrl-x", "close"]);
+  return out;
+}
+
 const works = (layer, label, facts) => keyAction(layer, HINT_KEYS[label] ?? label, facts) != null;
 
 /**
@@ -228,10 +263,13 @@ const works = (layer, label, facts) => keyAction(layer, HINT_KEYS[label] ?? labe
  */
 export function keyHints(layer, facts = {}) {
   const vim = Boolean(facts?.vim);
-  const out = (ALL[layer] ?? []).filter(([label]) => (vim ? !PLAIN_LABELS.has(label) : true) && works(layer, label, facts))
+  // The dialog's esc closes it at the top, so its hint stays with vim on too (#60).
+  const keepEsc = facts?.copy === "dialog" && TOP.has(layer);
+  const out = (ALL[layer] ?? []).filter(([label]) => (vim && !(keepEsc && label === "esc") ? !PLAIN_LABELS.has(label) : true) && works(layer, label, facts))
     .map(([label, what]) => (label === "P" && typeof facts?.nextProfile === "string" ? [label, facts.nextProfile]
       : layer === "ticket" && label === "o" && facts?.hasTask ? [label, "go to space"]
         : layer === "task" && label === "t" && !facts?.canTour ? [label, "open Ticket"] : [label, what]));
+  out.push(...copyHints(layer, facts));
   // esc closes, so it goes last, as q does.
   out.sort((x, y) => (x[0] === "esc") - (y[0] === "esc"));
   if (layer !== "help" && works(layer, "?", facts)) out.push(["?", "all keys"]);
@@ -245,7 +283,7 @@ export function keyHints(layer, facts = {}) {
  * @returns {[string, string][]}
  */
 export function coreHints(layer, facts = {}) {
-  const core = new Set((facts?.vim ? CORE : CORE_PLAIN)[layer] ?? []);
+  const core = new Set([...((facts?.vim ? CORE : CORE_PLAIN)[layer] ?? []), ...copyHints(layer, facts).map(([label]) => label), ...(facts?.copy === "dialog" && TOP.has(layer) ? ["esc"] : [])]);
   const seen = new Set();
   const out = keyHints(layer, facts).filter(([label]) => core.has(label) && label !== "?" && !seen.has(label) && seen.add(label));
   if (layer !== "help" && works(layer, "?", facts)) out.push(["?", "all keys"]);
