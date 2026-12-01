@@ -57,7 +57,7 @@ The keys follow CodeyPacker's mods (`run`, `jump`, `branch`) and Dockr, so they 
 | `r` | refresh (the view, or refetch the open Pull Request) |
 | `q` | close this layer; at the top, close the dialog, tab or pane |
 | `esc` | as `q`, and leaves a text box; at the top it closes the dialog and does nothing in a tab or pane |
-| `f` | the dialog: fill the window, or the centered box again (in the Tasks view and the Pull Request overlay `f` keeps its own meaning) |
+| `f` | the dialog: fill the window, or the centered box again (in the Pull Request overlay, and in the Tasks view with Vim keys on, `f` keeps its own meaning) |
 | `shift-f` | the dialog moves to a pane in the current tab; a pane moves back to the dialog |
 | `ctrl-x` | close the tab or pane and go back to where you came from |
 | `?` | every key that works now |

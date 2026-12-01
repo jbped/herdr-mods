@@ -365,11 +365,13 @@ test("the copy's own keys (#60): f and shift-f in the dialog, shift-f and ctrl-x
   }
 });
 
-test("the copy's own keys (#60): a layer's own f wins over the dialog's", () => {
+test("the copy's own keys (#60): a layer's own f wins over the dialog's where it acts", () => {
   const d = { ...ALL_FACTS, copy: "dialog" };
   assert.equal(a("tasks", "f", d), "filter");
   assert.equal(a("task", "f", d), "filter");
   assert.equal(a("pr", "f", d), "full");
+  assert.equal(a("pr", "f", { ...d, vim: false }), "full");
+  assert.equal(a("tasks", "f", { ...d, vim: false }), "fill", "with vim off the Tasks filter has no f, so the dialog's works");
 });
 
 test("esc at the top closes the dialog and does nothing in a tab or pane (#60)", () => {

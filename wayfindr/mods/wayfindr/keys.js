@@ -34,8 +34,8 @@ const LAYERS = ["board", "ticket", "tasks", "task", "findings", "move", "launch"
 
 // The top layers: esc and q there close Wayfindr itself.
 const TOP = new Set(["board", "tasks", "prs"]);
-// Layers whose own f wins over the dialog's.
-const OWN_F = new Set(["tasks", "task", "pr"]);
+// Where the layer's own f wins over the dialog's: the overlay's fullscreen, and the Tasks filter (a vim key).
+const ownF = (layer, f) => layer === "pr" || ((layer === "tasks" || layer === "task") && Boolean(f.vim));
 
 const act = (action, arg) => (arg === undefined ? { action } : { action, arg });
 const when = (ok, action) => (ok ? act(action) : null);
@@ -169,7 +169,7 @@ function copyKey(layer, k, f) {
   const copy = f.copy;
   if (k === "ctrl-x" && (copy === "tab" || copy === "pane")) return act("closeCopy");
   if (k === "shift-f" && (copy === "dialog" || copy === "pane")) return act("movePane");
-  if (k === "f" && copy === "dialog" && !OWN_F.has(layer)) return act("fill");
+  if (k === "f" && copy === "dialog" && !ownF(layer, f)) return act("fill");
   if (k === "escape" && TOP.has(layer) && (copy === "tab" || copy === "pane")) return null;
   return undefined;
 }
