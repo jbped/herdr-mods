@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, setShared, layout, settings, nextCommand } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand, appHome, readTextFile } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -25,7 +25,12 @@ export default class Tabs extends View {
         if (child) { run("layout.select", { stack: "panel-body", child }); run("layout.show", { id: "panel" }); }
       }
     });
-    setShared("wayfindr.fullscreen", null); // the old Wayfindr fullscreen's key; the layout is the state now
+    // The Wayfindr button shows when Wayfindr is installed, checked once. It opens Wayfindr as its key does.
+    this.wayfindr = false;
+    cx.spawn(async (cx) => {
+      try { this.wayfindr = (await readTextFile(`${appHome()}/mods/wayfindr/mod.json`)) != null; } catch { this.wayfindr = false; }
+      cx.notify();
+    });
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
     this.widths = JSON.parse(localStorage.getItem("panelWidths") ?? "{}");
   }
@@ -73,21 +78,6 @@ export default class Tabs extends View {
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
-  // Wayfindr shown <=> "main" hidden. Showing the "wayfindr" block hides the terminals and the side
-  // panel; hiding it shows the terminals and lets syncPanel put back this space's panel. The layout's
-  // hidden flags are the only state. Deferred: the layout can't change during render.
-  holdWayfindr(cx, wf, main) {
-    if (!wf || this.holding || Boolean(wf.hidden) !== Boolean(main?.hidden)) return;
-    this.holding = true;
-    cx.timer.after(0, () => {
-      this.holding = false;
-      const root = layout(), wf = find(root, "wayfindr"), main = find(root, "main");
-      if (!wf) return;
-      if (!wf.hidden && !main?.hidden) { run("layout.hide", { id: "main" }); run("layout.hide", { id: "panel" }); }
-      else if (wf.hidden && main?.hidden) { run("layout.show", { id: "main" }); this.space = null; }
-    });
-  }
-
   render(cx) {
     const t = theme();
     const space = spaces().find(p => p.active);
@@ -126,18 +116,10 @@ export default class Tabs extends View {
     // Vaultr's block, when the layout's panel holds one: "Vaultr: Open in the side panel" and a Vault button.
     const vault = (body?.children ?? []).find(c => c.content?.mod === "vaultr");
     const enabled = [...wingmen, ...(vault ? [vault] : [])].map(c => c.id);
-    const wf = find(root, "wayfindr"), main = find(root, "main");
-    // Going to another space (a click, a key, a space Wayfindr opened) closes Wayfindr: the space is
-    // what you came for. Deferred: the layout can't change during render.
-    if (wf && !wf.hidden && space && this.seenSpace !== undefined && space.id !== this.seenSpace) cx.timer.after(0, () => run("layout.hide", { id: "wayfindr" }));
-    if (space) this.seenSpace = space.id;
-    this.holdWayfindr(cx, wf, main);
-    // While Wayfindr covers the work area (or until the terminals are back), the panel it hid isn't
-    // a choice: nothing is recorded or restored.
-    if (!wf || (wf.hidden && !main?.hidden)) {
-      this.syncPanel(space, panel, body, enabled);
-      this.fitPanel(panel, body);
-    }
+    this.syncPanel(space, panel, body, enabled);
+    this.fitPanel(panel, body);
+    // Lit while Wayfindr's dialog is open (its kit keeps the overlay id in wayfindr.dialog).
+    const wfOn = typeof shared("wayfindr.dialog") === "string";
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
@@ -155,9 +137,9 @@ export default class Tabs extends View {
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
       .children(wingmen.map(c => panelButton(c.id, { edit: "Edit", changes: "Changes" }[c.content.props?.view] ?? "Review", "mods/wingman/wingman.svg")))
       .when(Boolean(vault), el => el.child(panelButton(vault.id, "Vault", "mods/vaultr/vault.svg")))
-      .when(Boolean(wf), el => el.child(h_flex().id("wayfindr-button").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-        .text_size(12).bg(!wf.hidden ? t.selected : t.chrome).text_color(!wf.hidden ? t.foreground : t.muted)
-        .hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => run("layout.toggle", { id: "wayfindr" }))
+      .when(this.wayfindr, el => el.child(h_flex().id("wayfindr-button").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
+        .text_size(12).bg(wfOn ? t.selected : t.chrome).text_color(wfOn ? t.foreground : t.muted)
+        .hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => run("mod.open", { name: "wayfindr" }))
         .child(svg("mods/wayfindr/wayfindr.svg").size(14)).child("Wayfindr")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs-plus/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs-plus/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
