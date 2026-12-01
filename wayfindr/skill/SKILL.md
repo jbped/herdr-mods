@@ -24,7 +24,7 @@ When your first message names a handoff file, read it first, and again after a k
 1. When your first message did not name a Task, run `task new "<title>"` once, with a short title for the work. Add `--ticket <id>` when you work on a Ticket.
 2. `show` prints this Task: its phase, phases and history.
 3. When a phase is finished: `phase <next> "<note>"`. The phases are plan, build, test, review, pr and done. `show` lists this Task's own.
-4. When you need an answer before you can go on: `ask "<question>"`, then stop and wait.
+4. When you need an answer before you can go on: write the question in full in your reply, with the options and your recommendation, then `ask "<the question in one line>"`, then stop and wait. The person reads the line in Wayfindr and answers in your pane.
 5. Progress worth recording: `report "<text>"`.
 
 Each command prints `queued <command>`. Wayfindr applies it within a few seconds.

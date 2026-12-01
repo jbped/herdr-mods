@@ -282,7 +282,9 @@ test("D0: Herdr's help never replaces the agent's ask; a report clears it and He
 
 test("overlayLine shows the help text on the blocked tone", () => {
   const base = { ...newTask({ space: "s", title: "x", phase: "build", status: "working", now: 0 }), pr: null, agent: { name: "Claude Code", status: "idle" } };
-  assert.deepEqual(overlayLine({ ...base, help: { text: "Which DB?", at: 0, from: "agent" } }, 0), { tone: "blocked", text: "Which DB?" });
+  assert.deepEqual(overlayLine({ ...base, help: { text: "Which DB?", at: 0, from: "agent" } }, 3 * 60_000), { tone: "blocked", text: "asks you · Claude Code · 3m" });
+  assert.deepEqual(overlayLine({ ...base, agent: null, help: { text: "Which DB?", at: 0, from: "agent" } }, 3 * 60_000), { tone: "blocked", text: "asks you · agent · 3m" });
+  assert.deepEqual(overlayLine({ ...base, agent: { name: "Claude Code", status: "blocked" }, help: { text: "Which DB?", at: 0, from: "agent" } }, 0), { tone: "blocked", text: "asks you · Claude Code · now" });
 });
 
 test("nextPhase follows the Task's phases; a does nothing on New, Build and Done", () => {
@@ -388,7 +390,7 @@ test("cardLines: the last report and what the person can do now", () => {
   assert.equal(cardLines({ ...base, phase: "test" }, now).action, "Pass to Review, or kick back");
   assert.equal(cardLines({ ...base, phase: "pr" }, now).action, "Pass to Done, or kick back");
   assert.equal(cardLines({ ...base, phase: "pr", pr: { number: 4, state: "merged" } }, now).action, "PR merged · pass to Done");
-  assert.equal(cardLines({ ...base, phase: "build", help: { text: "Which DB?", at: 0, from: "agent" } }, now).action, "Answer the agent's question");
+  assert.equal(cardLines({ ...base, phase: "build", help: { text: "Which DB?", at: 0, from: "agent" } }, now).action, "Answer in its terminal");
   assert.equal(cardLines({ ...base, phase: "build", help: { text: "waiting on a prompt", at: 0, from: "herdr" } }, now).action, "Answer the prompt in its terminal");
   assert.equal(cardLines({ ...base, phase: "test", moveAsk: { phase: "test", name: "Active" } }, now).action, "Move to Active pending");
   assert.equal(cardLines({ ...base, phase: "build", behind: true, column: "Backlog" }, now).action, "Board is behind: Backlog");

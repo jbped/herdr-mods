@@ -219,7 +219,7 @@ export function handoffText({ heading, ticket = null, ticketBlock = null, templa
     "- Read each repo's AGENTS.md or CLAUDE.md before changing it.",
     "- Commit on the branch as you go, with plain messages.",
     "- Never push, open a Pull Request, merge, or write to the Ticket unless the person tells you to in this terminal.",
-    "- Never ask the person a question in the terminal alone: run `ask` first (Reporting), then stop.");
+    "- When you need an answer: write the question here in full, with the options and your recommendation, then run `ask` with the question in one line (Reporting) and stop. The person sees the line in Wayfindr and answers here.");
   out.push("", "## Your Task");
   if (key) out.push(`Key: ${key}`);
   const marked = phases.map((p) => (p === phase ? `${p} ← you are here` : p));
@@ -267,7 +267,7 @@ export function reportingLines({ cli, key = null, phases = DEFAULT_TEMPLATE_PHAS
   return ["## Reporting", "Report with these commands, run from the worktree:",
     `- ${node} show${task}   (this Task, its phase and history)`,
     `- ${node} phase <next> "<note>"${task}   when a phase is finished; your phases: ${phases.join(", ")}`,
-    `- ${node} ask "<question>"${task}   when you need an answer before you can go on, then stop`,
+    `- ${node} ask "<the question in one line>"${task}   after you wrote the full question here, when you need an answer to go on; then stop`,
     `- ${node} report "<text>"${task}   progress worth recording`];
 }
 

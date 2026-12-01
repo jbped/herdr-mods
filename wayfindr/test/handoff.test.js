@@ -115,7 +115,7 @@ test("handoffText on a first Launch: no Where section and no key yet; the phase 
   assert.match(p, /^Phases: build ← you are here, test, review, pr$/m);
   assert.match(p, /^- build: Do the work and commit it\. When it is ready to test, run `phase test "<what to test and how>"`\. This is the one phase change that is yours\.$/m);
   assert.doesNotMatch(p, /^- plan:/m);
-  assert.match(p, /^- Never ask the person a question in the terminal alone: run `ask` first \(Reporting\), then stop\.$/m);
+  assert.match(p, /^- When you need an answer: write the question here in full, with the options and your recommendation, then run `ask` with the question in one line \(Reporting\) and stop\. The person sees the line in Wayfindr and answers here\.$/m);
   assert.match(p, /## Reporting\nReport with these commands, run from the worktree:\n- node "\/mnt\/c\/h\/wayfindr\.mjs" show /);
   assert.ok(p.endsWith(`${DEFAULT_LAUNCH.prompt}\n`));
 });

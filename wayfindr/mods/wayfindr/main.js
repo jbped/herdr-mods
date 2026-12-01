@@ -150,6 +150,13 @@ const link = (label, url) => url && SAFE_URL.test(String(url)) ? `[${linkText(la
 
 // A Task's agent line (D7, #55): a dot in the agent's color, then what it is doing.
 const toneColor = (tone, t) => tone === "blocked" ? t.blocked : tone === "done" ? t.done : tone === "working" ? t.accent : t.muted;
+// The card's question preview (#59): the first 3 lines, at most 200 characters, with an ellipsis when cut.
+function questionPreview(text) {
+  const lines = String(text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const head = lines.slice(0, 3).join("\n"), cut = lines.length > 3 || head.length > 200;
+  return cut ? `${head.slice(0, 200).trimEnd()}…` : head;
+}
+
 function taskLine(task, t) {
   const o = overlayLine(task, Date.now());
   return h_flex().gap(6).items_center().text_size(11)
@@ -3416,9 +3423,13 @@ export default class Wayfindr extends View {
       .child(taskLine(task, t))
       .when(Boolean(task.kickback) && task.phase === "build", (el) => el.child(div().text_size(11).text_color(t.blocked).truncate()
         .child(`↩ from ${PHASE_LABELS[task.kickback.from] ?? task.kickback.from}: ${task.kickback.text}`)))
-      // The last report and what you can do now (#59).
+      // The agent's question (#59): its first lines, wrapped, in the blocked colour; the panel has it all.
+      .when(task.help?.from === "agent", (el) => el.child(div().text_size(12).text_color(t.blocked).whitespace_normal().child(questionPreview(task.help.text))))
+      // The last report and what you can do now (#59). The answer action goes to the space.
       .when(Boolean(lines.last), (el) => el.child(div().text_size(11).text_color(t.dim).truncate().child(lines.last)))
-      .when(Boolean(lines.action), (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(lines.action)));
+      .when(Boolean(lines.action) && task.help?.from !== "agent", (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(lines.action)))
+      .when(Boolean(lines.action) && task.help?.from === "agent", (el) => el.child(div().id(`wf-task-answer-${task.key}`).text_size(11).text_color(t.accent).truncate().cursor_pointer()
+        .hover((s) => s.text_color(t.foreground)).on_mouse_down("left", stop).on_click((_e, cx) => this.goToSpace(task.space, cx)).child(`${lines.action} →`)));
   }
 
   // The Tasks view (D9): one column per phase, a card per Task; the Needs you filter in the bar.
@@ -3538,7 +3549,12 @@ export default class Wayfindr extends View {
       // The card's column (#58 D2, D3): behind the Task, or with a move ask waiting.
       .when(Boolean(task.column), (el) => el.child(row("Board", task.moveAsk ? `${task.column} · Move to ${task.moveAsk.name} pending${this.vim && panel ? " (m)" : ""}`
         : task.behind ? `Board is behind: ${task.column}` : task.column)))
-      .when(Boolean(task.help), (el) => el.child(row("Needs you", `${task.help.text} (${task.help.from === "agent" ? "the agent asks" : "Herdr"}, ${since(now - task.help.at)})`)))
+      // The agent's question (#59): a block with the text as markdown and the way to answer it; Herdr's help stays a row.
+      .when(task.help?.from === "agent", (el) => el.child(v_flex().gap(6).p(10).rounded(8).bg(t.surface).border_1().border_color(t.blocked)
+        .child(h_flex().gap(8).items_center().text_size(11).text_color(t.blocked).child(div().font_semibold().child("Question")).child(div().text_color(t.dim).child(`${a?.name ?? "agent"} · ${since(now - task.help.at)}`)))
+        .child(div().text_size(13).text_color(t.foreground).child(TextView.markdown(`wf-task-q-${task.key}`, task.help.text).selectable(true)))
+        .child(h_flex().child(button(`wf-task-answer-${task.key}`, "Answer in its terminal", t, (cx) => this.goToSpace(task.space, cx), { on: true })))))
+      .when(Boolean(task.help) && task.help.from !== "agent", (el) => el.child(row("Needs you", `${task.help.text} (Herdr, ${since(now - task.help.at)})`)))
       .when(Boolean(task.kickback), (el) => el.child(row("Kickback", `from ${PHASE_LABELS[task.kickback.from] ?? task.kickback.from}, ${since(now - task.kickback.at)}: ${task.kickback.text}`)))
       .when(!panel && Boolean(last), (el) => el.child(row("Last report", `${PHASE_LABELS[last.phase] ?? last.phase} · ${since(now - (last.at ?? now))} · ${last.text}`)))
       .when(!panel && (task.findings ?? []).length > 0, (el) => el.child(row("Findings", String(task.findings.length))))

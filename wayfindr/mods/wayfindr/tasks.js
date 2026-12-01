@@ -338,11 +338,13 @@ export const orderForInbox = (tasks) => [...(tasks ?? [])].sort((x, y) => inboxR
 
 /**
  * The card's agent line (D7, #56 D8) for a shown Task (deriveTasks' shown: `agent` and `pr` set): { tone, text }.
- * With help set, the help text on the blocked tone.
+ * With the agent's question set, "asks you · <agent> · <age>" on the blocked tone (the question is its own block on
+ * the card, #59); with Herdr's help, its text.
  * tone: "blocked" | "done" | "working" | "idle", which the view colors.
  */
 export function overlayLine(task, now) {
   const a = task.agent, pr = task.pr ? ` · PR #${task.pr.number} ${task.pr.state}` : "";
+  if (task.help?.from === "agent") return { tone: "blocked", text: `asks you · ${a?.name ?? "agent"} · ${since(now - task.help.at)}${pr}` };
   if (task.help) return { tone: "blocked", text: `${task.help.text}${pr}` };
   if (a?.status === "blocked") return { tone: "blocked", text: `waiting on a prompt${pr}` };
   if (a?.status === "done") return { tone: "done", text: `finished · ${a.name}${pr}` };
@@ -361,7 +363,7 @@ export function cardLines(task, now) {
   const last = r ? `${r.from ?? "agent"} · ${since(now - (r.at ?? now))} · ${oneLine(r.text)}` : null;
   const next = nextPhase(task);
   let action = null;
-  if (task.help?.from === "agent") action = "Answer the agent's question";
+  if (task.help?.from === "agent") action = "Answer in its terminal";
   else if (task.help) action = "Answer the prompt in its terminal";
   else if (task.moveAsk) action = `Move to ${task.moveAsk.name} pending`;
   else if (task.pr?.state === "merged" && task.phase === "pr") action = "PR merged · pass to Done";
