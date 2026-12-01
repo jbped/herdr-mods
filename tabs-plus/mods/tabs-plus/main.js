@@ -11,6 +11,21 @@ function find(node, id) {
   return null;
 }
 
+// Wayfindr's hidden keeper block (Wayfindr's open.js keeperToWake, copied: shares import nothing from each other).
+// Herdr loads a hidden block only once it has been shown, so at start a hidden "wayfindr" block with no fresh
+// entry in wayfindr.copies is shown and hidden once, and Wayfindr's keeper runs from app start.
+function wayfindrKeeperToWake(tree, copies, now) {
+  const block = (function walk(n) {
+    if (!n || typeof n !== "object") return null;
+    if (n.content?.mod === "wayfindr") return n;
+    for (const c of n.children ?? []) { const hit = walk(c); if (hit) return hit; }
+    return null;
+  })(tree);
+  if (!block || typeof block.id !== "string" || !block.hidden) return null;
+  const fresh = Object.values(copies && typeof copies === "object" ? copies : {}).some(at => typeof at === "number" && now - at < 30000);
+  return fresh ? null : block.id;
+}
+
 const WIDE = { "wingman-review": 960, "wingman-edit": 960, "wingman-changes": 960, vaultr: 520 }; // a first width for panels that want more than the panel's default
 
 export default class Tabs extends View {
@@ -30,6 +45,10 @@ export default class Tabs extends View {
     cx.spawn(async (cx) => {
       try { this.wayfindr = (await readTextFile(`${appHome()}/mods/wayfindr/mod.json`)) != null; } catch { this.wayfindr = false; }
       cx.notify();
+    });
+    cx.timer.after(1000, () => {
+      const id = wayfindrKeeperToWake(layout(), shared("wayfindr.copies"), Date.now());
+      if (id) { run("layout.show", { id }); run("layout.hide", { id }); }
     });
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
     this.widths = JSON.parse(localStorage.getItem("panelWidths") ?? "{}");
