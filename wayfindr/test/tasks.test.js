@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PHASES, DEFAULT_PHASES, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, prForTask, needsYou, orderForInbox, agentsIn, since, overlayLine, cardLines,
+import { PHASES, DEFAULT_PHASES, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, prForTask, needsYou, orderForInbox, agentsIn, since, overlayLine, cardLines, replyPlan, answerTask,
   pathKey, contains, addFolders, spaceFolders, resolveTask, spaceForCwd, applyRequest, requestError, nextPhase, canKickback, advanceTask, kickbackTask, phasesOf } from "../mods/wayfindr/tasks.js";
 
 const agent = (space, status, name = "Claude Code") => ({ space, status, app: "claude-code", program: { name } });
@@ -395,4 +395,22 @@ test("cardLines: the last report and what the person can do now", () => {
   assert.equal(cardLines({ ...base, phase: "test", moveAsk: { phase: "test", name: "Active" } }, now).action, "Move to Active pending");
   assert.equal(cardLines({ ...base, phase: "build", behind: true, column: "Backlog" }, now).action, "Board is behind: Backlog");
   assert.equal(cardLines({ ...base, phase: "build", last: { status: "done", at: 0 } }, now).action, "Agent finished · check its work");
+});
+
+test("replyPlan: hc send to the agent's terminal only while it waits at its prompt; answerTask clears the question", () => {
+  const base = { ...newTask({ space: "wsl/s9", title: "x", now: 0 }), help: { text: "Which DB?", at: 0, from: "agent" } };
+  const agent = (status) => ({ name: "Claude Code", status, address: "wsl/t4" });
+  assert.deepEqual(replyPlan({ ...base, agent: agent("idle") }, " Use Redis.\nIt is shared. "), { ok: true, argv: ["send", "wsl/t4", "Use Redis.\nIt is shared."] });
+  assert.equal(replyPlan({ ...base, agent: agent("done") }, "ok").ok, true);
+  assert.equal(replyPlan({ ...base, agent: agent("working") }, "ok").ok, false);
+  assert.match(replyPlan({ ...base, agent: agent("blocked") }, "ok").why, /dialog/);
+  assert.match(replyPlan({ ...base, agent: null }, "ok").why, /No agent/);
+  assert.match(replyPlan({ ...base, agent: agent("idle") }, "  ").why, /Write the answer/);
+  assert.equal(replyPlan({ ...base, agent: { name: "x", status: "idle", address: null } }, "ok").ok, false);
+  const a = answerTask({ ...base, phase: "build", reports: [{ phase: "build", text: "step", at: 1, from: "agent" }] }, "Use Redis.\nIt is shared.", 9);
+  assert.equal(a.help, null);
+  assert.deepEqual(a.reports.at(-1), { phase: "build", text: "Answered: Use Redis. It is shared.", at: 9, from: "person" });
+  assert.equal(a.reports.length, 2);
+  // Herdr's own help is not the agent's question: it stays.
+  assert.deepEqual(answerTask({ ...base, help: { text: "waiting on a prompt", at: 0, from: "herdr" } }, "ok", 9).help, { text: "waiting on a prompt", at: 0, from: "herdr" });
 });

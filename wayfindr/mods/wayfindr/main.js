@@ -25,7 +25,7 @@ import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, r
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, isShown, due, POLL_MS } from "./cache.js";
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
-import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, cardLines, needsYou, orderForInbox,
+import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, cardLines, replyPlan, answerTask, needsYou, orderForInbox,
   resolveTask, spaceForCwd, spaceFolders, addFolders, pathKey, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
   orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard, tourFor, tourTab, TOURIST_INSTALL, reviewerTab, openReviewerTabs, reviewerPrompt, recordReviewRun,
   boardBehind, boardKickback, seeColumn, moveAsk, answerMove, columnName, unknownColumns, prSignal, prStep, tasksForView, launchWorktrees, handoffShape } from "./tasks.js";
@@ -417,6 +417,14 @@ export default class Wayfindr extends View {
     this.kickBox.on("focus", () => { this.typing = "kickback"; });
     this.kickBox.on("blur", () => { if (this.typing === "kickback") this.typing = false; });
     this.kickBox.on("submit", (_e, cx) => { this.saveKickback(cx); cx.notify(); }); // ctrl-enter
+    // The reply box (#59): Reply… in a Question block opens it for the Task `replying` names ({ key }); the text goes
+    // to the agent's terminal with hc send. `replyNote` ({ key, text }) says why a send was refused.
+    this.replying = null; this.replyNote = null; this.sending = null;
+    this.replyBox = TextareaState.new({ placeholder: "Your answer. Ctrl+Enter sends it to the agent's terminal.", rows: 3 });
+    this.replyBox.set_auto_grow(3, 8);
+    this.replyBox.on("focus", () => { this.typing = "reply"; });
+    this.replyBox.on("blur", () => { if (this.typing === "reply") this.typing = false; });
+    this.replyBox.on("submit", (_e, cx) => { this.sendReply(cx); cx.notify(); }); // ctrl-enter
     // The Task panel (#57 D1): open on the Tasks cursor's Task. Its Findings table (D2) has the keys while findFocus;
     // findSel: Task key -> Set of findingId, the selected findings (not stored).
     this.taskPanel = false;
@@ -1796,6 +1804,7 @@ export default class Wayfindr extends View {
       } else if (this.typing || this.kicking) {
         if (this.typing === "title") this.editing = null;
         if (this.typing === "kickback" || this.kicking) this.kicking = null; // the kickback box: cancelled
+        if (this.typing === "reply") this.replying = null; // the reply box: cancelled
         this.typing = false;
         this.handle.focus();
       } else this.closeStep(cx);
@@ -3397,6 +3406,50 @@ export default class Wayfindr extends View {
     this.flash(`Back to Build from ${PHASE_LABELS[task.phase]}`, cx);
   }
 
+  // Reply… (#59): opens the reply box under the question and gives it the keyboard.
+  openReply(key, cx) {
+    this.replying = { key }; this.replyNote = null; this.replyBox.set_value("");
+    this.replyBox.focus();
+  }
+
+  // Sends the reply box's text into the agent's terminal (`hc send`, replyPlan), then clears the question and records
+  // the answer as a report from the person. A refusal, by replyPlan or by hc, shows under the box; the text stays.
+  sendReply(cx) {
+    const r = this.replying, text = this.replyBox.value().trim(), task = r && this.viewTasks?.find((x) => x.key === r.key);
+    if (!task || this.sending) return;
+    const plan = replyPlan(task, text);
+    if (!plan.ok) { this.replyNote = { key: task.key, text: plan.why }; return; }
+    this.sending = task.key; this.replyNote = null;
+    cx.spawn(async (cx) => {
+      let failed = null;
+      try {
+        const res = await exec("hc", plan.argv, { timeout: 30_000 });
+        if (res.code !== 0) failed = String(res.stderr || res.stdout || "").trim().split(/\r?\n/)[0] || `hc send exited ${res.code}`;
+      } catch (e) { failed = `hc didn't run: ${e.message ?? e}`; }
+      this.sending = null;
+      if (failed) { this.replyNote = { key: task.key, text: `Not sent: ${failed}` }; cx.notify(); return; }
+      const stored = this.taskList?.find((x) => x.key === task.key);
+      if (stored) await this.putTask(answerTask(stored, text, Date.now()));
+      if (this.replying?.key === task.key) { this.replying = null; this.typing = false; this.replyBox.set_value(""); this.handle.focus(); }
+      this.flash(`Sent to ${task.agent?.name ?? "the agent"}`, cx);
+      cx.notify();
+    });
+  }
+
+  // The reply box (#59): the kickback box pattern, Ctrl+Enter sends, Esc or Cancel closes.
+  replyboxEl(t, task) {
+    const note = this.replyNote?.key === task.key ? this.replyNote.text : null;
+    return v_flex().id(`wf-reply-${task.key}`).gap(6)
+      .child(div().on_mouse_down("left", stop).rounded(6).border(1).border_color(t.input).bg(t.background).p(6).text_size(12).text_color(t.foreground)
+        .on_key_down((e, cx) => { if (e.keystroke === "ctrl-enter" || e.keystroke === "cmd-enter") { cx.stop_propagation(); this.sendReply(cx); cx.notify(); } })
+        .child(Textarea.new(this.replyBox).w_full()))
+      .when(Boolean(note), (el) => el.child(div().text_size(11).text_color(t.blocked).whitespace_normal().child(note)))
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(11).text_color(t.dim).child(this.sending === task.key ? "Sending…" : "Pasted into the agent's terminal, then Enter."))
+        .child(button("wf-reply-cancel", "Cancel", t, (cx) => { this.replying = null; this.replyNote = null; this.typing = false; this.handle.focus(); cx.notify(); }))
+        .child(button("wf-reply-send", "Send", t, (cx) => { this.sendReply(cx); cx.notify(); }, { on: true })));
+  }
+
   // The kickback box (D10): the comment box pattern, Ctrl+Enter sends, Esc or Cancel closes.
   kickboxEl(t, task) {
     return v_flex().id(`wf-kick-${task.key}`).gap(6).p(10).rounded(8).bg(t.surface).border_1().border_color(t.accent)
@@ -3553,7 +3606,10 @@ export default class Wayfindr extends View {
       .when(task.help?.from === "agent", (el) => el.child(v_flex().gap(6).p(10).rounded(8).bg(t.surface).border_1().border_color(t.blocked)
         .child(h_flex().gap(8).items_center().text_size(11).text_color(t.blocked).child(div().font_semibold().child("Question")).child(div().text_color(t.dim).child(`${a?.name ?? "agent"} · ${since(now - task.help.at)}`)))
         .child(div().text_size(13).text_color(t.foreground).child(TextView.markdown(`wf-task-q-${task.key}`, task.help.text).selectable(true)))
-        .child(h_flex().child(button(`wf-task-answer-${task.key}`, "Answer in its terminal", t, (cx) => this.goToSpace(task.space, cx), { on: true })))))
+        .when(this.replying?.key === task.key, (el) => el.child(this.replyboxEl(t, task)))
+        .child(h_flex().gap(8)
+          .when(this.replying?.key !== task.key, (el) => el.child(button(`wf-task-reply-${task.key}`, "Reply…", t, (cx) => { this.openReply(task.key, cx); cx.notify(); }, { on: true })))
+          .child(button(`wf-task-answer-${task.key}`, "Answer in its terminal", t, (cx) => this.goToSpace(task.space, cx))))))
       .when(Boolean(task.help) && task.help.from !== "agent", (el) => el.child(row("Needs you", `${task.help.text} (Herdr, ${since(now - task.help.at)})`)))
       .when(Boolean(task.kickback), (el) => el.child(row("Kickback", `from ${PHASE_LABELS[task.kickback.from] ?? task.kickback.from}, ${since(now - task.kickback.at)}: ${task.kickback.text}`)))
       .when(!panel && Boolean(last), (el) => el.child(row("Last report", `${PHASE_LABELS[last.phase] ?? last.phase} · ${since(now - (last.at ?? now))} · ${last.text}`)))

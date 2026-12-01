@@ -208,7 +208,7 @@ export function deriveTasks({ tasks, spaces, agents, panes, prs, tickets, now })
   }
   const shown = out.filter((t) => !t.archived).map((t) => {
     const s = spaceById.get(t.space), a = agentsIn(agents, t.space)[0];
-    return { ...t, agent: a ? { name: agentName(a), status: a.status } : null, pr: prForTask(t, { prs, tickets, space: s }) };
+    return { ...t, agent: a ? { name: agentName(a), status: a.status, address: a.address ?? null } : null, pr: prForTask(t, { prs, tickets, space: s }) };
   });
   return { tasks: out, shown, writes };
 }
@@ -350,6 +350,28 @@ export function overlayLine(task, now) {
   if (a?.status === "done") return { tone: "done", text: `finished · ${a.name}${pr}` };
   if (a?.status === "working") return { tone: "working", text: `${task.phase} · ${a.name} · ${since(now - (task.last?.at ?? now))}${pr}` };
   return { tone: "idle", text: `idle · space open${pr}` };
+}
+
+/**
+ * A reply to the agent's question (#59): what to run, or why not. The text goes into the agent's terminal through
+ * `hc send <address> <text>` (pasted, then Enter), only when the agent waits at its prompt: idle or done. A working
+ * agent would get the text mid-turn, and hc itself refuses a blocked one (a dialog) without --force, which is never
+ * passed. Returns { ok: true, argv } or { ok: false, why }.
+ */
+export function replyPlan(task, text) {
+  const a = task?.agent, s = String(text ?? "").trim();
+  if (!s) return { ok: false, why: "Write the answer first" };
+  if (!a?.address) return { ok: false, why: "No agent in the space to answer" };
+  if (a.status === "working") return { ok: false, why: `${a.name} is still working; answer in its terminal when it stops` };
+  if (a.status === "blocked") return { ok: false, why: `${a.name} waits at a dialog; answer in its terminal` };
+  return { ok: true, argv: ["send", a.address, s] };
+}
+
+/** The Task after the person answered (#59): the agent's question cleared and a report from the person. A new Task. */
+export function answerTask(task, text, now) {
+  const help = task.help?.from === "agent" ? null : task.help ?? null;
+  const reports = [...(task.reports ?? []), { phase: task.phase, text: `Answered: ${oneLine(text)}`, at: now, from: "person" }].slice(-50);
+  return { ...task, help, reports };
 }
 
 /**
