@@ -65,7 +65,7 @@ const prCacheDir = () => `${appHome()}/${PR_CACHE_DIR}`.replace(/\\/g, "/"); // 
 const commentsDir = () => `${appHome()}/${COMMENTS_DIR}`.replace(/\\/g, "/");
 // Tasks (#55): one file per Task, data/wayfindr/tasks/<key>.json under Herdr's home (tasks.js).
 const tasksDir = () => `${appHome()}/${TASKS_DIR}`.replace(/\\/g, "/");
-// The CLI's requests (#56 D1): data/wayfindr/tasks/inbox/<ms>-<random>.json, applied and deleted by the main copy.
+// The CLI's requests (#56 D1): data/wayfindr/tasks/inbox/<ms>-<random>.json, applied and deleted by the copy holding the lease (open.js).
 const inboxDir = () => `${appHome()}/${INBOX_DIR}`.replace(/\\/g, "/");
 const REQUEST_FILE = /^(\d+)-[A-Za-z0-9]+\.json$/;
 const REVIEW_SCREEN = "__review__"; // prShown's value for the Post review screen (#27): not a file, not in the rail order
@@ -927,7 +927,7 @@ export default class Wayfindr extends View {
       moveAsk: ctx && t.pendingMove?.phase === t.phase ? moveAsk(t, ctx.ticket, ctx.mapping, ctx.columns) : null };
   }
 
-  // The Board's and the PR's reads on every Task (#58 D2, D4), on the 2 s pass and reload, main copy only: a card moved
+  // The Board's and the PR's reads on every Task (#58 D2, D4), on the 2 s pass and reload, lease holder only: a card moved
   // back kicks the Task back, the card's column is remembered (seenColumn), the PR rules apply, and a pending move ask
   // that no longer applies is dropped. Nothing here writes to a tracker.
   alignTick(cx) {
@@ -1069,7 +1069,7 @@ export default class Wayfindr extends View {
     this.leaveForSpace();
   }
 
-  // One derivation (D4), on reload and on the 2 s timer, main copy only: the changed Tasks are written.
+  // One derivation (D4), on reload and on the 2 s timer, lease holder only: the changed Tasks are written.
   deriveTick(cx) {
     if (!this.holdsWork() || this.taskList == null) return;
     const r = deriveTasks({ tasks: this.taskList, spaces: spaces(), agents: agents(), panes: panes(), ...this.taskInputs(), now: Date.now() });
@@ -1111,7 +1111,7 @@ export default class Wayfindr extends View {
     return this.writeTask(t);
   }
 
-  // The due handoff rewrites (#59 D8), main copy only: at most one per Task per pass, in order with the Task's writes.
+  // The due handoff rewrites (#59 D8), lease holder only: at most one per Task per pass, in order with the Task's writes.
   handoffTick(cx) {
     if (!this.holdsWork() || this.taskList == null || checking()) return;
     const keys = Object.keys(this.handoffDue);
@@ -1179,7 +1179,7 @@ export default class Wayfindr extends View {
     } catch { /* the next change writes again */ }
   }
 
-  // The CLI's requests (#56 D1, D3), oldest first, on the 2 s timer in the main copy. Each is applied to its Task
+  // The CLI's requests (#56 D1, D3), oldest first, on the 2 s timer in the lease holder. Each is applied to its Task
   // and deleted. One no Task takes stays REQUEST_TTL_MS (its Task may appear late), then is dropped and logged.
   drainInbox(cx) {
     if (!this.holdsWork() || this.taskList == null || this.draining || checking()) return;
