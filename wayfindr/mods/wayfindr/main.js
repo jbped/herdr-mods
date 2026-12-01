@@ -8,7 +8,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
 import * as fs from "fs/promises";
-import { run, exec, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
+import { run, exec, layout, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
 import { parseConfig, defaultRunner } from "./config.js";
 import { parseWranglr } from "./wranglr.js";
 import { createRunner } from "./runner.js";
@@ -34,7 +34,7 @@ import { assignLetters, letterBadge, navigateByLetter } from "./kit/letters.js";
 import { legend } from "./kit/legend.js";
 import { launch, toggleDialog, dialogClosed, closeTab, opensAsTab, onOpenAsChange, OPEN_AS } from "./kit/open-as.js";
 import { opensAsPane, setOpensAsPane, dialogOpen, togglePane, closePane, paneIn } from "./openpane.js";
-import { MOD, LEASE, FULL, DIALOG, UI_ROLES, roleOf, leaseStep, leaseOnClose, howOf, closeAction } from "./open.js";
+import { MOD, LEASE, FULL, DIALOG, UI_ROLES, COPIES, COPY_WINDOW_MS, roleOf, leaseStep, leaseOnClose, howOf, closeAction, wakeKeeper } from "./open.js";
 
 /** How Wayfindr opens: a tab, or a dialog that fills the window (kit/open-as.js, #60). */
 const HOW = howOf(toggleDialog);
@@ -81,7 +81,6 @@ const configPath = () => `${appHome()}/data/wayfindr.json`;
 const ORPHAN = "wayfindr.orphan", REMAKE = "wayfindr.remake";
 // Every copy started without pr or overlay props registers here: { [copy id]: when }. One such copy is the main
 // one; a second means a Review pane lost its props. The id is this copy's own (localStorage), so a reload keeps it.
-const COPIES = "wayfindr.copies", COPY_WINDOW_MS = 30_000;
 // Wranglr's config: its worktree rule is the default Worktree Placement when Wranglr is set up.
 const wranglrPath = () => `${appHome()}/wranglr.json`;
 
@@ -317,6 +316,7 @@ export default class Wayfindr extends View {
     if (this.role === "dialog") cx.bind_keys([{ keystroke: "escape", action: BACK_ACTION, context: STEP_BACK }]);
     if (this.role === "launcher") {
       if (checking()) return;
+      try { wakeKeeper({ layout, shared, run }); } catch { /* no layout to read */ } // a hidden keeper block loads only once shown
       if (opensAsPane(MOD) && !dialogOpen(MOD)) { try { togglePane(MOD); } catch { /* no pane to split */ } closeOverlay(props()?.overlay); }
       else launch(MOD, HOW, cx);
       return;
@@ -466,6 +466,8 @@ export default class Wayfindr extends View {
     let drawn = 0;
     cx.timer.every(2_000, (cx) => {
       if (this.paneFor) return; // became a Review pane late (lookForOrphans)
+      // The keeper renews its entry in the copies map, so a launcher doesn't wake it again (wakeKeeper).
+      if (this.role === "keeper" && this.copyId && Date.now() - (this.copyTouched ?? 0) >= 10_000) { this.copyTouched = Date.now(); this.touchCopies((m) => { m[this.copyId] = Date.now(); }); }
       const was0 = this.holding;
       this.holding = this.leaseTick();
       if (this.holding && !was0) this.takeWork(cx);
@@ -629,12 +631,12 @@ export default class Wayfindr extends View {
   // A tab or pane copy's own pane, as learned while it held the keyboard, or null.
   ownPaneInfo() { return this.ownPane ? panes().find((p) => p.pane === this.ownPane) ?? null : null; }
 
-  // ctrl-x and q in the tab copy. kit/open-as.js closes the first Wayfindr pane's tab; when that is another tab (a PR
-  // Review pane's), this copy closes its own tab instead, so an agent's tab is never closed.
+  // ctrl-x and q in the tab copy. kit/open-as.js closes the tab named "Wayfindr" (HOW.match); a tab renamed since is
+  // closed by its own pane, so an agent's tab is never closed.
   closeOwnTab() {
-    const own = this.ownPaneInfo(), first = panes().find((p) => p.mod === MOD);
-    if (own && first && first.tab !== own.tab) run("tab.close", { id: own.tab, confirmed: true });
-    else closeTab(MOD);
+    const own = this.ownPaneInfo(), named = own && spaces().flatMap((x) => x.tabs).find((t) => t.id === own.tab)?.name === HOW.match;
+    if (own && !named) run("tab.close", { id: own.tab, confirmed: true });
+    else closeTab(MOD, HOW.match);
   }
 
   // ctrl-x and q in the pane copy. openpane.js closes the first Wayfindr pane in the focused tab; when that is another

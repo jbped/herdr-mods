@@ -68,7 +68,45 @@ export function leaseOnClose(lease, copy) {
  * @param {(mod: string, spec: any) => unknown} toggleDialog kit/open-as.js's
  */
 export function howOf(toggleDialog) {
-  return { name: "Wayfindr", tab: { tab: true }, dialog: () => toggleDialog(MOD, DIALOG_SPEC) };
+  // match: the kit finds Wayfindr's tab by its name, never a PR Review or diff pane's tab.
+  return { name: "Wayfindr", tab: { tab: true }, match: "Wayfindr", dialog: () => toggleDialog(MOD, DIALOG_SPEC) };
+}
+
+// Every copy without props (the keeper, or a Review pane that lost its props) registers in this shared map,
+// { [copy id]: when }, and the keeper renews its entry; an entry older than COPY_WINDOW_MS is gone.
+export const COPIES = "wayfindr.copies", COPY_WINDOW_MS = 30_000;
+
+/** The first layout node whose content runs Wayfindr, or null. @param {any} node */
+export function keeperBlock(node) {
+  if (!node || typeof node !== "object") return null;
+  if (node.content?.mod === MOD) return node;
+  for (const c of node.children ?? []) { const hit = keeperBlock(c); if (hit) return hit; }
+  return null;
+}
+
+/**
+ * The keeper block's id to wake, or null. Herdr loads a hidden block only once it has been shown, so a hidden
+ * Wayfindr block with no fresh entry in the copies map has no running keeper yet.
+ * @param {any} tree layout() @param {any} copies shared(COPIES) @param {number} now
+ */
+export function keeperToWake(tree, copies, now) {
+  const block = keeperBlock(tree);
+  if (!block || typeof block.id !== "string" || !block.hidden) return null;
+  const fresh = Object.values(copies && typeof copies === "object" ? copies : {}).some((at) => typeof at === "number" && now - at < COPY_WINDOW_MS);
+  return fresh ? null : block.id;
+}
+
+/**
+ * Loads the keeper (#60 Q1): shows the hidden block and hides it again, once, when keeperToWake says so.
+ * Takes Herdr's calls, so this file stays free of the herdr module. Returns the woken block's id, or null.
+ * @param {{ layout: () => any, shared: (k: string) => unknown, run: (c: string, a?: any) => unknown }} h
+ */
+export function wakeKeeper(h) {
+  const id = keeperToWake(h.layout(), h.shared(COPIES), Date.now());
+  if (!id) return null;
+  h.run("layout.show", { id });
+  h.run("layout.hide", { id });
+  return id;
 }
 
 /** What the close key, `q` at the top and the header's close button do in each role. */

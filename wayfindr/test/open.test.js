@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { roleOf, leaseFresh, leaseStep, leaseOnClose, howOf, closeAction, LEASE_MS, DIALOG_SPEC, MOD } from "../mods/wayfindr/open.js";
+import { roleOf, leaseFresh, leaseStep, leaseOnClose, howOf, closeAction, keeperBlock, keeperToWake, wakeKeeper, COPY_WINDOW_MS, LEASE_MS, DIALOG_SPEC, MOD } from "../mods/wayfindr/open.js";
 
 test("roleOf: each copy's role from its props", () => {
   assert.equal(roleOf({ overlay: "o1" }), "launcher");
@@ -57,6 +57,7 @@ test("howOf: the tab's props and the dialog's overlay", () => {
   const how = howOf((mod, spec) => { calls.push([mod, spec]); return "id"; });
   assert.equal(how.name, "Wayfindr");
   assert.deepEqual(how.tab, { tab: true });
+  assert.equal(how.match, "Wayfindr", "the kit finds the tab by this name");
   assert.equal(how.dialog(), "id");
   assert.deepEqual(calls, [[MOD, DIALOG_SPEC]]);
   assert.deepEqual(DIALOG_SPEC, { mod: "wayfindr", props: { dialog: true }, kind: "dialog", width: 1, height: 1, frame: "none" });
@@ -70,4 +71,35 @@ test("closeAction: esc dismisses a dialog only; q and ctrl-x close a tab or pane
   assert.equal(closeAction("pane"), "closePane");
   assert.equal(closeAction("pane", { esc: true }), null);
   assert.equal(closeAction("keeper"), null);
+});
+
+const tree = (hidden = true, extra = {}) => ({ id: "root", type: "column", children: [
+  { id: "work-body", type: "row", children: [{ id: "main", type: "block", content: { tab: "active" } }, { id: "wayfindr", type: "block", content: { mod: "wayfindr" }, hidden, ...extra }] },
+] });
+
+test("keeperBlock: the layout node that runs Wayfindr", () => {
+  assert.equal(keeperBlock(tree()).id, "wayfindr");
+  assert.equal(keeperBlock({ id: "root", children: [{ id: "x", content: { mod: "tabs-plus" } }] }), null);
+  assert.equal(keeperBlock(null), null);
+});
+
+test("keeperToWake: a hidden Wayfindr block with no fresh copy registered", () => {
+  const now = 100_000;
+  assert.equal(keeperToWake(tree(), undefined, now), "wayfindr");
+  assert.equal(keeperToWake(tree(), {}, now), "wayfindr");
+  assert.equal(keeperToWake(tree(), { a: now - COPY_WINDOW_MS }, now), "wayfindr", "a stale entry is no keeper");
+  assert.equal(keeperToWake(tree(), { a: now - 1000 }, now), null, "a fresh entry: the keeper runs");
+  assert.equal(keeperToWake(tree(false), {}, now), null, "a shown block is loaded already");
+  assert.equal(keeperToWake({ id: "root", children: [] }, {}, now), null, "no block, nothing to wake");
+  assert.equal(keeperToWake(tree(true, { id: 7 }), {}, now), null);
+});
+
+test("wakeKeeper: shows then hides the block once, only when it should", () => {
+  const calls = [];
+  const h = (copies) => ({ layout: () => tree(), shared: () => copies, run: (c, a) => calls.push([c, a]) });
+  assert.equal(wakeKeeper(h({})), "wayfindr");
+  assert.deepEqual(calls, [["layout.show", { id: "wayfindr" }], ["layout.hide", { id: "wayfindr" }]]);
+  calls.length = 0;
+  assert.equal(wakeKeeper(h({ k: Date.now() })), null);
+  assert.deepEqual(calls, []);
 });

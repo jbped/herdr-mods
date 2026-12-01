@@ -1,7 +1,9 @@
 // Wayfindr as a pane in the current tab, beside the terminals: the third way it opens, after the
 // dialog and the tab (kit/open-as.js). The key (mod.open:wayfindr) splits the focused pane the first
 // time, then moves the keyboard to Wayfindr's pane, and from it back to the pane you came from. The
-// close key closes the pane. Only pane ids and a yes or no are kept in shared state. Copied from Brunr.
+// close key closes the pane. Only pane ids and a yes or no are kept in shared state. Copied from Brunr,
+// unchanged but this header: pane.split takes no name, so a Wayfindr pane can't be told from a PR Review or diff
+// pane here (kit/open-as.js tells the tab apart by its name).
 import { shared, setShared, focused, panes, run } from "herdr";
 
 /** The settings row's id. */

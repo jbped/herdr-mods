@@ -1,3 +1,7 @@
+// Wayfindr's copy of Brunr's kit/open-as.js. The one difference: the mod's tab can be found by its tab's name
+// (`name` on modTab and closeTab, `match` on toggleTab and HOW), so a pane of the same mod in another tab (a PR
+// Review or diff pane) is never taken for it. Without a name it behaves as Brunr's. A renamed tab is not found.
+//
 // A mod that opens as a full-screen dialog or as its own tab, as each person chooses in its
 // settings. The choice and the mod's settings live in Herdr's shared state, not localStorage:
 // every dialog is a new copy of the mod with its own localStorage, and so is every tab.
@@ -56,7 +60,7 @@ export function openAsOption(mod) {
 
 /**
  * How the mod opens: the tab's name and props, and `dialog`, which opens the dialog.
- * @typedef {{ name: string, tab: Record<string, unknown>, dialog: () => unknown }} How
+ * @typedef {{ name: string, tab: Record<string, unknown>, dialog: () => unknown, match?: string }} How
  */
 
 /**
@@ -70,12 +74,12 @@ export function onOpenAsChange(mod, id, on, how) {
   const overlay = props()?.overlay;
   if (on && overlay !== undefined) {
     // The tab opens first: closing the dialog ends this copy.
-    toggleTab(mod, how.name, how.tab);
+    toggleTab(mod, how.name, how.tab, how.match);
     if (shared(dialogKey(mod)) === overlay) setShared(dialogKey(mod), null);
     closeOverlay(overlay);
-  } else if (!on && overlay === undefined && modTab(mod)?.tab === focused()?.tab) {
+  } else if (!on && overlay === undefined && modTab(mod, how.match)?.tab === focused()?.tab) {
     // The dialog opens first: closing the tab ends this copy.
-    Promise.resolve(how.dialog()).finally(() => closeTab(mod));
+    Promise.resolve(how.dialog()).finally(() => closeTab(mod, how.match));
   }
 }
 
@@ -85,9 +89,10 @@ export function isLauncher() {
   return p.overlay !== undefined && !p.dialog;
 }
 
-/** The tab showing the mod, when there is one: `{ space, tab }`. @param {string} mod */
-function modTab(mod) {
-  const pane = panes().find((p) => p.mod === mod);
+/** The tab showing the mod, when there is one: `{ space, tab }`. @param {string} mod @param {string} [name] only a tab with this name */
+function modTab(mod, name) {
+  const tabName = (/** @type {string} */ id) => spaces().flatMap((s) => s.tabs).find((t) => t.id === id)?.name;
+  const pane = panes().find((p) => p.mod === mod && (name === undefined || tabName(p.tab) === name));
   if (!pane) return null;
   const space = spaces().find((s) => s.tabs.some((t) => t.id === pane.tab));
   return space ? { space: space.id, tab: pane.tab } : null;
@@ -108,9 +113,9 @@ function show(spot) {
  * Goes to the mod's tab, making it the first time, or from it back to the tab you came from.
  * @param {string} mod @param {string} name the new tab's name @param {Record<string, unknown>} tabProps
  */
-export function toggleTab(mod, name, tabProps) {
+export function toggleTab(mod, name, tabProps, match) {
   const here = focused();
-  const own = modTab(mod);
+  const own = modTab(mod, match);
   if (own && here?.tab === own.tab) {
     const back = shared(backKey(mod));
     if (stillOpen(back) && back.tab !== own.tab) show(back);
@@ -121,9 +126,9 @@ export function toggleTab(mod, name, tabProps) {
   else run("tab.new", { name, mod, props: tabProps });
 }
 
-/** Closes the mod's tab and goes back to the tab you came from. @param {string} mod */
-export function closeTab(mod) {
-  const own = modTab(mod);
+/** Closes the mod's tab and goes back to the tab you came from. @param {string} mod @param {string} [name] only a tab with this name */
+export function closeTab(mod, name) {
+  const own = modTab(mod, name);
   if (!own) return;
   const back = shared(backKey(mod));
   if (stillOpen(back) && back.tab !== own.tab) show(back);
@@ -163,7 +168,7 @@ export function launch(mod, how, cx) {
       // An open dialog closes first, even when the setting changed to a tab while it was open.
       const open = shared(dialogKey(mod));
       if (typeof open === "string") { setShared(dialogKey(mod), null); closeOverlay(open); }
-      else if (opensAsTab(mod)) toggleTab(mod, how.name, how.tab);
+      else if (opensAsTab(mod)) toggleTab(mod, how.name, how.tab, how.match);
       else await how.dialog();
     } catch {
       // Nothing to show: the launcher closes either way.
