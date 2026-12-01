@@ -45,6 +45,9 @@ test("board: columns, moving a card, browser, copy, launch, views", () => {
   assert.equal(a("board", "s"), "launch");
   assert.equal(a("board", "s", { ...ALL_FACTS, canLaunch: false }), null);
   assert.equal(a("board", "tab"), "toggleView");
+  assert.equal(a("board", "shift-tab"), "prevView");
+  assert.equal(a("ticket", "shift-tab"), "prevView");
+  assert.equal(a("board", "shift-tab", PLAIN), null, "shift-tab is a vim key, as tab is");
   assert.equal(a("board", "shift-p"), "profile");
   assert.equal(a("board", "shift-p", { ...ALL_FACTS, nextProfile: null }), null);
   assert.equal(a("board", "b"), null);
@@ -96,6 +99,7 @@ test("prs: browser, copy, review, views and a letter per row", () => {
   assert.equal(a("prs", "s"), "review");
   assert.equal(a("prs", "s", { ...ALL_FACTS, canReview: false }), null);
   assert.equal(a("prs", "tab"), "toggleView");
+  assert.equal(a("prs", "shift-tab"), "prevView");
   assert.equal(a("prs", "shift-p"), "profile");
   assert.equal(a("prs", "b"), "letter");
   assert.equal(a("prs", "p"), "letter");
@@ -253,6 +257,9 @@ test("the legend names the Profile P switches to, and drops P with one Profile",
   assert.deepEqual(keyHints("board", ALL_FACTS).find(([k]) => k === "tab"), ["tab", "Tasks"]);
   assert.deepEqual(keyHints("ticket", ALL_FACTS).find(([k]) => k === "tab"), ["tab", "Tasks"]);
   assert.deepEqual(keyHints("tasks", ALL_FACTS).find(([k]) => k === "tab"), ["tab", "Pull Requests"]);
+  assert.deepEqual(keyHints("tasks", ALL_FACTS).find(([k]) => k === "shift-tab"), ["shift-tab", "Board"]);
+  assert.deepEqual(keyHints("prs", ALL_FACTS).find(([k]) => k === "shift-tab"), ["shift-tab", "Tasks"]);
+  assert.deepEqual(keyHints("board", ALL_FACTS).find(([k]) => k === "shift-tab"), ["shift-tab", "Pull Requests"]);
 });
 
 test("tasks: columns, cards, open, go to space, the Needs you filter, views (#55)", () => {
@@ -264,6 +271,8 @@ test("tasks: columns, cards, open, go to space, the Needs you filter, views (#55
   assert.equal(a("tasks", "o"), "space");
   assert.equal(a("tasks", "f"), "filter");
   assert.equal(a("tasks", "tab"), "toggleView");
+  assert.equal(a("tasks", "shift-tab"), "prevView");
+  assert.equal(a("task", "shift-tab"), "prevView");
   assert.equal(a("tasks", "q"), "close");
   assert.equal(a("tasks", "escape", PLAIN), "close");
   assert.equal(a("tasks", "?"), "help");

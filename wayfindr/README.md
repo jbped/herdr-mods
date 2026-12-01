@@ -54,6 +54,7 @@ Open it with `ctrl-shift-j` or the Wayfindr button in the tab bar. It opens as a
 | `ctrl-x` | close the tab or pane |
 | arrows, `enter` | move, open |
 | `tab` | the next view: Board, Tasks, Pull Requests |
+| `shift-tab` | the view before |
 | `o` | go to the Task's space, in the Tasks view or a Ticket with a Task |
 | `shift-left` / `shift-right` | move the card one Column |
 | `esc` | close this layer, then close the dialog |

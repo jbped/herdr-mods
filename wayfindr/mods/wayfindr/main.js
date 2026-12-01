@@ -2035,6 +2035,7 @@ export default class Wayfindr extends View {
     if (action === "close" || action === "back" || action === "no") return this.closeStep(cx);
     if (action === "refresh") return layer === "pr" || layer === "review" ? this.fetchPr(cx, { force: true }) : this.reload(cx);
     if (action === "toggleView") { this.showView({ board: "tasks", tasks: "prs", prs: "board" }[this.view] ?? "board", cx); return; } // D9
+    if (action === "prevView") { this.showView({ board: "prs", tasks: "board", prs: "tasks" }[this.view] ?? "board", cx); return; } // shift-tab: the view before
     const onTasks = layer === "tasks" || layer === "task" || layer === "findings";
     if (action === "advance" || action === "kickback") {
       const shown = onTasks ? this.cursorTask() : this.selected && this.taskForTicket(this.selected.boardId, this.selected.summary.id);

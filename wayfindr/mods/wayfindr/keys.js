@@ -101,6 +101,7 @@ export function keyAction(layer, k, facts = {}) {
     if (k === "y") return when(f.url, "copy");
     if (k === "s") return when(f.canReview, "review");
     if (k === "tab") return act("toggleView");
+    if (k === "shift-tab") return act("prevView");
     if (k === "shift-p") return when(Boolean(f.nextProfile), "profile");
     if (k === ",") return act("settings");
     if (k === "r") return act("refresh");
@@ -129,6 +130,7 @@ export function keyAction(layer, k, facts = {}) {
     if (k === "m") return when(layer === "task" && f.hasMove, "move"); // the card's move ask (#58 D3)
     if (k === "f") return act("filter");
     if (k === "tab") return act("toggleView");
+    if (k === "shift-tab") return act("prevView");
     if (k === "q" || k === "escape") return act("close");
     return null;
   }
@@ -145,6 +147,7 @@ export function keyAction(layer, k, facts = {}) {
     if (k === "y") return when(f.url, "copy");
     if (k === "s") return when(f.canLaunch, "launch");
     if (k === "tab") return act("toggleView");
+    if (k === "shift-tab") return act("prevView");
     if (k === "shift-p") return when(Boolean(f.nextProfile), "profile");
     if (k === ",") return act("settings");
     if (k === "r") return act("refresh");
@@ -184,24 +187,24 @@ const PLAIN_LABELS = new Set(["up/down", "left/right", "home/end", "shift-left/r
 const ALL = {
   board: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["shift-left/right", "move card"], ["esc", "close"],
     ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["H/L", "move card"],
-    ["s", "launch"], ["o", "browser"], ["y", "copy URL"], ["tab", "Tasks"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
+    ["s", "launch"], ["o", "browser"], ["y", "copy URL"], ["tab", "Tasks"], ["shift-tab", "Pull Requests"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
   ticket: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["shift-left/right", "move card"], ["esc", "close"],
     ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["H/L", "move card"],
     ["c", "comment"], ["e", "edit title"], ["m", "move to"], ["a", "advance Task"], ["b", "kick back"], ["s", "launch"], ["o", "browser"], ["y", "copy URL"],
-    ["tab", "Tasks"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
+    ["tab", "Tasks"], ["shift-tab", "Pull Requests"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
   tasks: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["esc", "close"],
     ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "open"], ["o", "go to space"], ["a", "advance"], ["b", "kick back"],
-    ["d", "diff"], ["t", "tour"], ["v", "review board"], ["f", "Needs you"], ["tab", "Pull Requests"], ["q", "close"]],
+    ["d", "diff"], ["t", "tour"], ["v", "review board"], ["f", "Needs you"], ["tab", "Pull Requests"], ["shift-tab", "Board"], ["q", "close"]],
   task: [["up/down", "card"], ["left/right", "column"], ["home/end", "first / last"], ["esc", "close panel"],
     ["j/k", "card"], ["h/l", "column"], ["g/G", "first / last"], ["enter", "findings"], ["o", "go to space"], ["a", "advance"], ["b", "kick back"],
-    ["d", "diff"], ["t", "tour"], ["v", "review board"], ["m", "move card"], ["f", "Needs you"], ["tab", "Pull Requests"], ["q", "close panel"]],
+    ["d", "diff"], ["t", "tour"], ["v", "review board"], ["m", "move card"], ["f", "Needs you"], ["tab", "Pull Requests"], ["shift-tab", "Board"], ["q", "close panel"]],
   findings: [["up/down", "finding"], ["home/end", "first / last"], ["esc", "back"], ["j/k", "finding"], ["g/G", "first / last"], ["x", "select"],
     ["b", "kick back with them"], ["q", "back"]],
   move: [["up/down", "column"], ["esc", "close"], ["j/k", "column"], ["g/G", "first / last"], ["enter", "move here"], ["q", "close"]],
   launch: [["up/down", "repo"], ["home/end", "first / last"], ["esc", "close"], ["j/k", "repo"], ["g/G", "first / last"], ["space", "toggle"], ["x", "toggle"],
     ["enter", "launch"], ["q", "close"]],
   prs: [["up/down", "move"], ["home/end", "first / last"], ["esc", "close"], ["j/k", "move"], ["a letter", "open that row"], ["g/G", "first / last"], ["enter", "open"], ["s", "review"],
-    ["o", "browser"], ["y", "copy URL"], ["tab", "Board"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
+    ["o", "browser"], ["y", "copy URL"], ["tab", "Board"], ["shift-tab", "Tasks"], ["P", "profile"], [",", "Settings"], ["r", "refresh"], ["q", "close"]],
   pr: [["up/down", "file"], ["home/end", "Overview / last file"], ["esc", "close"], ["j/k", "file"], ["g/G", "Overview / last file"], ["v", "viewed"], ["c", "checks"], ["p", "post review"],
     ["s", "review"], ["f", "fullscreen"], ["o", "browser"], ["y", "copy URL"], ["r", "refetch"], ["q", "close"]],
   review: [["up/down", "file"], ["esc", "back"], ["p", "post"], ["enter", "post"], ["j/k", "file"], ["r", "refetch"], ["q", "back"]],
