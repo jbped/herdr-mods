@@ -350,6 +350,27 @@ export function overlayLine(task, now) {
   return { tone: "idle", text: `idle · space open${pr}` };
 }
 
+/**
+ * The card's two lines under the agent line (#59): `last`, the newest report as "<from> · <age> · <text>", and
+ * `action`, what the person can do now, each null when there is nothing. action, the first that applies: the agent's
+ * question, Herdr's prompt, the pending move ask, a merged PR in pr, the Board behind, the gate's next phase, a
+ * finished agent. `moveAsk`, `behind` and `column` are the view's reads on a shown Task.
+ */
+export function cardLines(task, now) {
+  const r = (task.reports ?? []).at(-1);
+  const last = r ? `${r.from ?? "agent"} · ${since(now - (r.at ?? now))} · ${oneLine(r.text)}` : null;
+  const next = nextPhase(task);
+  let action = null;
+  if (task.help?.from === "agent") action = "Answer the agent's question";
+  else if (task.help) action = "Answer the prompt in its terminal";
+  else if (task.moveAsk) action = `Move to ${task.moveAsk.name} pending`;
+  else if (task.pr?.state === "merged" && task.phase === "pr") action = "PR merged · pass to Done";
+  else if (task.behind) action = `Board is behind: ${task.column}`;
+  else if (next) action = `Pass to ${PHASE_LABELS[next] ?? next}, or kick back`;
+  else if (task.last?.status === "done") action = "Agent finished · check its work";
+  return { last, action };
+}
+
 // Review (#57): the findings table, the review board, the Tour and the diff's base. Pure.
 
 const SEVERITY_RANK = { high: 0, medium: 1, low: 2 };

@@ -25,7 +25,7 @@ import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, r
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, isShown, due, POLL_MS } from "./cache.js";
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
-import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, needsYou, orderForInbox,
+import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, cardLines, needsYou, orderForInbox,
   resolveTask, spaceForCwd, spaceFolders, addFolders, pathKey, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
   orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard, tourFor, tourTab, TOURIST_INSTALL, reviewerTab, openReviewerTabs, reviewerPrompt, recordReviewRun,
   boardBehind, boardKickback, seeColumn, moveAsk, answerMove, columnName, unknownColumns, prSignal, prStep, tasksForView, launchWorktrees, handoffShape } from "./tasks.js";
@@ -3403,6 +3403,7 @@ export default class Wayfindr extends View {
   }
 
   taskCard(task, t, cursor) {
+    const lines = cardLines(task, Date.now());
     return v_flex().id(`wf-task-${task.key}`).gap(6).p(10).rounded(8).bg(cursor ? t.hover : t.surface).border_1().border_color(cursor ? t.foreground : t.border)
       .cursor_pointer().hover((s) => s.border_color(t.input))
       .on_mouse_down("left", stop).on_click((_e, cx) => {
@@ -3413,7 +3414,10 @@ export default class Wayfindr extends View {
       .child(div().text_size(13).text_color(t.foreground).child(task.title))
       .child(taskLine(task, t))
       .when(Boolean(task.kickback) && task.phase === "build", (el) => el.child(div().text_size(11).text_color(t.blocked).truncate()
-        .child(`↩ from ${PHASE_LABELS[task.kickback.from] ?? task.kickback.from}: ${task.kickback.text}`)));
+        .child(`↩ from ${PHASE_LABELS[task.kickback.from] ?? task.kickback.from}: ${task.kickback.text}`)))
+      // The last report and what you can do now (#59).
+      .when(Boolean(lines.last), (el) => el.child(div().text_size(11).text_color(t.dim).truncate().child(lines.last)))
+      .when(Boolean(lines.action), (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(lines.action)));
   }
 
   // The Tasks view (D9): one column per phase, a card per Task; the Needs you filter in the bar.

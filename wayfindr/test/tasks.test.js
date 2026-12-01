@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PHASES, DEFAULT_PHASES, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, prForTask, needsYou, orderForInbox, agentsIn, since, overlayLine,
+import { PHASES, DEFAULT_PHASES, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, prForTask, needsYou, orderForInbox, agentsIn, since, overlayLine, cardLines,
   pathKey, contains, addFolders, spaceFolders, resolveTask, spaceForCwd, applyRequest, requestError, nextPhase, canKickback, advanceTask, kickbackTask, phasesOf } from "../mods/wayfindr/tasks.js";
 
 const agent = (space, status, name = "Claude Code") => ({ space, status, app: "claude-code", program: { name } });
@@ -377,4 +377,20 @@ test("reviewerPrompt: the prompt, the spec reviewer's Ticket and reports, the sc
   assert.ok(reviewerPrompt({ name: "spec", prompt: "p" }, task, scope, "c", null).includes("Ticket 8175, which Wayfindr hasn't loaded"));
   const q = reviewerPrompt({ name: "quality", prompt: "Q." }, task, scope, "c", ticket);
   assert.ok(!q.includes("ticket-data") && !q.includes("## The Task's reports"));
+});
+
+test("cardLines: the last report and what the person can do now", () => {
+  const base = { ...newTask({ space: "wsl/s9", title: "x", now: 0 }), phases: ["build", "test", "review", "pr"], last: { status: "working", at: 0 } };
+  const now = 10 * 60000;
+  assert.deepEqual(cardLines({ ...base, phase: "build" }, now), { last: null, action: null });
+  const reports = [{ phase: "build", text: "step 1", at: 0, from: "agent" }, { phase: "build", text: "tests\npass", at: 5 * 60000, from: "agent" }];
+  assert.deepEqual(cardLines({ ...base, phase: "build", reports }, now), { last: "agent · 5m · tests pass", action: null });
+  assert.equal(cardLines({ ...base, phase: "test" }, now).action, "Pass to Review, or kick back");
+  assert.equal(cardLines({ ...base, phase: "pr" }, now).action, "Pass to Done, or kick back");
+  assert.equal(cardLines({ ...base, phase: "pr", pr: { number: 4, state: "merged" } }, now).action, "PR merged · pass to Done");
+  assert.equal(cardLines({ ...base, phase: "build", help: { text: "Which DB?", at: 0, from: "agent" } }, now).action, "Answer the agent's question");
+  assert.equal(cardLines({ ...base, phase: "build", help: { text: "waiting on a prompt", at: 0, from: "herdr" } }, now).action, "Answer the prompt in its terminal");
+  assert.equal(cardLines({ ...base, phase: "test", moveAsk: { phase: "test", name: "Active" } }, now).action, "Move to Active pending");
+  assert.equal(cardLines({ ...base, phase: "build", behind: true, column: "Backlog" }, now).action, "Board is behind: Backlog");
+  assert.equal(cardLines({ ...base, phase: "build", last: { status: "done", at: 0 } }, now).action, "Agent finished · check its work");
 });
