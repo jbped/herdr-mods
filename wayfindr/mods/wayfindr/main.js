@@ -2386,6 +2386,23 @@ export default class Wayfindr extends View {
       ]));
     }
 
+    // Window (D9, #60): how ctrl-shift-j opens Wayfindr, kept in Herdr's shared state (kit/open-as.js, openpane.js).
+    const asTab = opensAsTab(MOD), asPane = opensAsPane(MOD), full = shared(FULL) === true;
+    out.push(heading("Window"), card("wf-set-window", [
+      checkRow("wf-open-tab", asTab, "Open as a tab (off: a full-screen dialog)", t, (cx) => { onOpenAsChange(MOD, OPEN_AS, !asTab, HOW); cx.notify(); }),
+      checkRow("wf-open-pane", asPane, "Open as a pane in the current tab", t, (cx) => {
+        setOpensAsPane(MOD, !asPane);
+        if (!asPane && this.role === "dialog") this.movePane(cx); // as the tab row moves it, at once
+        cx.notify();
+      }),
+      checkRow("wf-open-full", full, "Open the dialog in full screen", t, (cx) => {
+        setShared(FULL, !full);
+        if (this.role === "dialog") this.full = !full;
+        cx.notify();
+      }),
+      note("ctrl-shift-j opens Wayfindr this way. The pane setting wins over the tab setting."),
+    ]));
+
     // Profiles: order is the switcher's order.
     const names = s.profileNames ?? [];
     out.push(heading("Profiles"), note("Each Profile is a separate set of Accounts and Boards. Wayfindr shows one at a time, and the switcher lists them in this order."));
