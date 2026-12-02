@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "Command Centr",
+  "focusable": true,
+  "overlay": { "kind": "dialog", "width": 1000, "height": 0.8 },
+  "palette": [
+    { "title": "Command Centr: Open", "command": "mod.open", "args": { "name": "command-centr" }, "about": "See the Items of your tickets' Registers in a dialog (ctrl-shift-s). Again closes it", "words": "decisions register questions risks tickets" },
+    { "title": "Command Centr: Open in a tab", "command": "tab.new", "args": { "name": "Command Centr", "mod": "command-centr" }, "about": "See the Items of your tickets' Registers in a tab of this space" },
+    { "title": "Command Centr: Open beside this pane", "command": "pane.split", "args": { "direction": "right", "mod": "command-centr" }, "about": "See the Items of your tickets' Registers beside the focused pane" },
+    { "title": "Command Centr: Reload", "command": "command-centr.reload", "about": "Read the vault's Registers again" },
+    { "title": "Command Centr: Choose vault", "command": "command-centr.vault", "about": "Choose the Obsidian vault folder Command Centr reads" }
+  ]
+}

@@ -1,0 +1,191 @@
+// What Command Centr lists: the ticket a space names, the scope and filters, the order, the header
+// count and where the cursor starts. Pure, so node can test it.
+import { LETTERS } from "./register.js";
+
+// The session hook's rule for a ticket in a branch or a path.
+const TICKET = /(?:^|\/)(\d{4,6})-[a-z0-9]/;
+export const STATUSES = ["all", "open", "settled", "superseded"];
+export const TYPE_NAMES = { Q: "Questions", R: "Risks", O: "Options", D: "Decisions", F: "Findings" };
+
+// A branch or a folder -> the ticket id it names, or null.
+export function ticketIn(s) {
+  if (!s) return null;
+  const m = TICKET.exec(String(s).replace(/\\/g, "/"));
+  return m ? m[1] : null;
+}
+
+// space: { branch, folder }. paneCwds: the live folders of the space's panes. known: ticket ids
+// that have a Register. The first of branch, folder, pane folders that names a known ticket.
+export function spaceTicket(space, paneCwds, known) {
+  if (!space) return null;
+  for (const s of [space.branch, space.folder, ...(paneCwds ?? [])]) {
+    const id = ticketIn(s);
+    if (id && known.has(id)) return id;
+  }
+  return null;
+}
+
+// state: { scope: "ticket" | "all", status: { ticket, all }, unseen: { ticket, all },
+// query: { ticket, all }, hidden: letters }. Immutable.
+// Each scope's default Status: This ticket shows all, All tickets shows open Items.
+const DEFAULT_STATUS = { ticket: "all", all: "open" };
+
+export function initialState(ticket) {
+  return { scope: ticket ? "ticket" : "all", status: { ...DEFAULT_STATUS }, unseen: { ticket: false, all: false }, query: { ticket: "", all: "" }, hidden: [] };
+}
+
+// The filters of the shown scope.
+export const filtered = (s) => ({ status: s.status[s.scope], unseen: Boolean(s.unseen?.[s.scope]), query: s.query?.[s.scope] ?? "", hidden: s.hidden });
+
+const words = (q) => String(q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+
+// True when every word of query is in the Item's Code, sentence or Evidence cell, without case.
+// An unreadable Item is matched on its Code and its raw line. An empty query matches every Item.
+export function matches(item, query) {
+  const ws = words(query);
+  if (!ws.length) return true;
+  const cells = (item.ok ? [item.code, item.text, item.evidence] : [item.code, item.raw]).map((c) => String(c ?? "").toLowerCase());
+  return ws.every((w) => cells.some((c) => c.includes(w)));
+}
+
+// /: the search text, kept per scope like the Status filter.
+export const setQuery = (s, q) => ({ ...s, query: { ...s.query, [s.scope]: q } });
+export const clearSearch = (s) => setQuery(s, "");
+export const isSearched = (s) => words(s.query?.[s.scope]).length > 0;
+
+export function cycleStatus(s) {
+  const next = STATUSES[(STATUSES.indexOf(s.status[s.scope]) + 1) % STATUSES.length];
+  return { ...s, status: { ...s.status, [s.scope]: next } };
+}
+
+// u: only unseen Items, kept per scope like the Status filter.
+export function toggleUnseen(s) {
+  return { ...s, unseen: { ...s.unseen, [s.scope]: !s.unseen?.[s.scope] } };
+}
+
+export function toggleScope(s, ticket) {
+  if (!ticket) return s;
+  return { ...s, scope: s.scope === "ticket" ? "all" : "ticket" };
+}
+
+export function toggleType(s, letter) {
+  const hidden = s.hidden.includes(letter) ? s.hidden.filter((l) => l !== letter) : [...s.hidden, letter];
+  return { ...s, hidden };
+}
+
+// Escape: the filters back to the scope's default (This ticket: All; All tickets: Open).
+export function clearFilters(s) {
+  return { ...s, hidden: [], status: { ...s.status, [s.scope]: DEFAULT_STATUS[s.scope] }, unseen: { ...s.unseen, [s.scope]: false } };
+}
+
+// True when the filters differ from the scope's default, so Escape on the default view closes.
+export const isFiltered = (s) => s.hidden.length > 0 || s.status[s.scope] !== DEFAULT_STATUS[s.scope] || Boolean(s.unseen?.[s.scope]);
+
+const typeRank = (l) => { const i = LETTERS.indexOf(l); return i < 0 ? LETTERS.length : i; };
+const byTicket = (a, b) => Number(b.ticket) - Number(a.ticket) || (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0);
+// Every Register in scope, unreadable ones included. readable: those with Items.
+const inScope = (registers, s, ticket) => (s.scope === "ticket" && ticket ? registers.filter((r) => r.ticket === ticket) : registers);
+const readable = (registers) => registers.filter((r) => !r.error);
+const openCount = (r) => r.items.filter((i) => i.ok && i.status === "open").length;
+
+const never = () => false;
+
+// Open Items in scope, and open Q and R Items that are unseen, whatever the filters.
+// isUnseen(reg, item) -> true when the Item is new or changed since the user last looked.
+export function headerCount(registers, s, ticket, isUnseen = never) {
+  let open = 0, unseen = 0;
+  for (const r of readable(inScope(registers, s, ticket))) {
+    open += openCount(r);
+    unseen += r.items.filter((i) => i.ok && i.status === "open" && (i.letter === "Q" || i.letter === "R") && isUnseen(r, i)).length;
+  }
+  return { open, unseen };
+}
+
+// The line under the ticket heading of a Register that cannot be read. read() gives the over 1 MiB
+// case its whole sentence.
+export function readProblem(reg) {
+  return /^decisions\.md is over/.test(reg.error) ? reg.error : `Cannot read decisions.md: ${reg.error}`;
+}
+
+function listWords(words) {
+  return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} or ${words.at(-1)}`;
+}
+
+// registers: parsed Registers (and { path, error } for one that could not be read). folded: the
+// paths of folded ticket headings (All tickets only).
+// -> { rows, items, total, empty }
+// rows: { kind: "ticket", key, reg, ticket, open, problem } | { kind: "type", key, letter, label }
+//     | { kind: "item", key, reg, item, group }. items: the item rows alone, in order.
+// total: Items in scope. empty: why no item is listed, or null. isUnseen(reg, item): as headerCount.
+// A Register that cannot be read shows its ticket heading with the problem in either scope, whatever
+// the filters, and no Items.
+export function view(registers, s, ticket, folded = new Set(), isUnseen = never) {
+  const { status, unseen, query, hidden } = filtered(s);
+  const all = s.scope === "all" || !ticket;
+  const regs = [...inScope(registers, s, ticket)].sort(byTicket);
+  const shows = (reg) => (i) => !hidden.includes(i.letter) && (!i.ok || status === "all" || i.status === status)
+    && (!unseen || isUnseen(reg, i)) && matches(i, query);
+  const rows = [], items = [];
+  let total = 0, group = -1;
+  for (const reg of regs) {
+    if (reg.error) {
+      rows.push({ kind: "ticket", key: `t:${reg.path}`, reg, ticket: reg.ticket, open: 0, problem: readProblem(reg) });
+      continue;
+    }
+    total += reg.items.length;
+    const keep = reg.items.filter(shows(reg));
+    if (all && !keep.length) continue;
+    group++;
+    if (all) rows.push({ kind: "ticket", key: `t:${reg.path}`, reg, ticket: reg.ticket, open: openCount(reg), problem: null });
+    if (all && folded.has(reg.path)) continue;
+    // Occurrences make a duplicate Code's key unique, and keep the selection on re-reads.
+    const seen = new Map();
+    const keyed = reg.items.map((item) => { const n = seen.get(item.code) ?? 0; seen.set(item.code, n + 1); return { item, key: `${reg.path}|${item.code}|${n}` }; });
+    const sorted = keyed.filter((k) => shows(reg)(k.item)).sort((a, b) => typeRank(a.item.letter) - typeRank(b.item.letter) || a.item.num - b.item.num || a.item.line - b.item.line);
+    let letter = null;
+    for (const { item, key } of sorted) {
+      const l = LETTERS.includes(item.letter) ? item.letter : "?";
+      if (l !== letter) {
+        letter = l;
+        const count = sorted.filter((k) => (LETTERS.includes(k.item.letter) ? k.item.letter : "?") === l).length;
+        rows.push({ kind: "type", key: `y:${reg.path}:${l}`, letter: l, label: `${TYPE_NAMES[l] ?? "Other"} ${count}` });
+      }
+      const row = { kind: "item", key, reg, item, group };
+      rows.push(row); items.push(row);
+    }
+  }
+  // The empty line comes from the Items shown: a problem heading neither hides it nor counts as an Item.
+  // When no readable Register in scope has an Item, a problem heading already says why.
+  let empty = null;
+  const problems = rows.some((r) => r.problem);
+  if (!items.length && rows.every((r) => r.problem) && !(problems && total === 0)) {
+    if (!registers.length) empty = "No decisions.md in the vault yet. Agents create one with the decision skill.";
+    else if (!all && total === 0) empty = `No Items in ${ticket} yet.`;
+    else if (words(query).length) empty = `Nothing matches "${query.trim()}". Press Escape to clear.`;
+    else if (unseen) empty = "Nothing unseen. Press u to show all.";
+    // In All tickets Escape also sets the Status back to Open, so the hint names that result.
+    else if (status !== "all") empty = `Nothing ${status}.${hidden.length ? (all ? " Press Escape to return to open Items." : " Press escape to clear the filters.") : " Press f to show all."}`;
+    else if (hidden.length) empty = `No ${listWords(LETTERS.filter((l) => !hidden.includes(l)).map((l) => TYPE_NAMES[l].toLowerCase()))} here. ${all ? "Press Escape to return to open Items." : "Press escape to show every type."}`;
+    else if (all) empty = "No Items yet.";
+  }
+  return { rows, items, total, empty };
+}
+
+// The key the cursor starts on: the first open Q, then the first open R, of the current ticket;
+// else the first open Item shown; else the first Item shown. Null when nothing is shown.
+export function cursorStart(v, ticket) {
+  const mine = v.items.filter((r) => r.reg.ticket === ticket && r.item.ok && r.item.status === "open");
+  const pick = mine.find((r) => r.item.letter === "Q") ?? mine.find((r) => r.item.letter === "R")
+    ?? v.items.find((r) => r.item.ok && r.item.status === "open") ?? v.items[0];
+  return pick?.key ?? null;
+}
+
+// The first item of the ticket group before (by -1) or after (by 1) the one holding `key`.
+// Stays on `key` at either end.
+export function stepTicket(v, key, by) {
+  const at = v.items.find((r) => r.key === key);
+  if (!at) return v.items[0]?.key ?? null;
+  const target = by > 0 ? v.items.find((r) => r.group > at.group)
+    : v.items.find((r) => r.group === Math.max(...v.items.filter((x) => x.group < at.group).map((x) => x.group)));
+  return target?.key ?? key;
+}

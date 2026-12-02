@@ -13,6 +13,7 @@ import { openExternal, copyFile, fileUrl } from "./platform.js";
 
 const VAULT = "vaultr.vault";   // shared: every copy reads the same vault
 const VAULTS = "vaultr.vaults"; // shared: the vaults to switch between
+const CLOSED = "vaultr.closed"; // shared: goes up each time the dialog closes, so the mod that opened it can take the keyboard back
 const NARROW = 620;           // below this width the list and the note take turns
 const ROW_H = 24;
 // The legend: [key, what]. CORE is the footer line, KEYS the list "?" shows.
@@ -37,6 +38,11 @@ function save(key, value) {
 }
 
 export default class Vaultr extends View {
+  // The dialog has closed, by its ✕, Escape or anything else: Herdr calls this once as the overlay goes.
+  async close() {
+    if (props()?.overlay != null) setShared(CLOSED, (Number(shared(CLOSED)) || 0) + 1);
+  }
+
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.listScroll = ScrollHandle.new();
