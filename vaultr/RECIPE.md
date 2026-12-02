@@ -41,6 +41,7 @@ Narrower than 620px there is one column: the list or the note. The list then has
 
 - `mods/vaultr/mod.json`: `place` "none", `focusable` true, `overlay` `{ "kind": "dialog", "width": 1100, "height": 0.85 }`, and eight `palette` entries (open as dialog, tab, pane, side panel; next vault; previous vault; vaults; reload). The side panel entry sends `tabs-plus.vaultr` and needs the setup in the mod's README.
 - `mods/vaultr/main.js`: one `View`. Props: `vault` and `note`, both optional, and `overlay` from Herdr.
+- `close()`: when the copy is a dialog (`props().overlay` set), it adds 1 to shared state `vaultr.closed`, so the mod that opened it can take the keyboard back. Herdr calls it whatever closed the dialog, the ✕ or Escape.
 - `mods/vaultr/md.js`, no Herdr imports: splits frontmatter, and turns the body into segments, `{type: "md", text, heading?}` or `{type: "image", target}`. A heading line starts a new segment. Wikilinks and relative markdown links become `[label](vaultr://open/<encoded target>)`. Callout first lines become bold. Fenced code and code spans are left alone.
 - `mods/vaultr/vault.js`, no Herdr imports: `makeIndex(files)`, `resolve(index, name, from)`, `rows(index, open, query)`, `vaultKey(path)`, `vaultList(saved, current)`, `nextVault(list, current, by)`.
 - `mods/vaultr/platform.js`: `openExternal(url)` and `copyFile(fromDir, toDir, name)`.
