@@ -20,6 +20,18 @@ close_fence='```'
 fail() { echo "FAIL  $1: $2" >&2; fails=$((fails + 1)); }
 note() { echo "todo  $1: $2"; }
 
+# Work data must never reach this public repo. The deny-list holds one term per line (ticket
+# numbers, work repo names, home paths); blank lines and lines starting with # are skipped. It
+# lives outside the repo, at $HERDR_MODS_DENY or ~/.config/herdr-mods/deny.txt, and the check is
+# skipped when neither exists. Terms match as whole words (fixed strings, ignoring case).
+deny=${HERDR_MODS_DENY:-${HOME:-}/.config/herdr-mods/deny.txt}
+deny_terms=""
+if [ -f "$deny" ]; then
+  deny_terms=$(mktemp)
+  grep -v -e '^[[:space:]]*$' -e '^#' "$deny" > "$deny_terms" || true
+  [ -s "$deny_terms" ] || { rm -f "$deny_terms"; deny_terms=""; }
+fi
+
 for dir in */; do
   share=${dir%/}
   [ -d "$share/mods" ] || continue
@@ -62,6 +74,12 @@ for dir in */; do
   fi
   [ -f "$share/RECIPE.md" ] || note "$share" "no RECIPE.md, so not ready for herdr.dev/mods"
 
+  # Only file:line is printed, so the output itself never repeats the work data.
+  if [ -n "$deny_terms" ]; then
+    hits=$(grep -rnIiwF -f "$deny_terms" "$share" | cut -d: -f1,2 | tr '\n' ' ' || true)
+    [ -z "$hits" ] || fail "$share" "work data from the deny-list at $hits"
+  fi
+
   install="Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/jbped/herdr-mods/tree/main/$share"
   entries="$entries### [$title]($share/)
 
@@ -94,5 +112,6 @@ else
   fail "README.md" "the '$start' and '$end' lines are missing"
 fi
 
+[ -z "$deny_terms" ] || rm -f "$deny_terms"
 [ "$fails" -eq 0 ] || { echo "$fails failed" >&2; exit 1; }
 echo "ok"

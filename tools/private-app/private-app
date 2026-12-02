@@ -248,12 +248,12 @@ load_instance() {
   local vals
   vals=$(py -c 'import json,sys
 d=json.load(open(sys.argv[1]))
-for k in ("session","home","home_native","core_state","app_pid","app_ticks","core_pid","core_ticks","keep_home","started_ticks"):
+for k in ("session","home","home_native","core_state","app_pid","app_ticks","core_pid","core_ticks","keep_home","started_ticks","wsl_session"):
     v=d.get(k); print("" if v is None else v)
 print(":".join(d.get("blank",[])))
 print(" ".join(d.get("pre_apps",[])))' "$f")
   { read -r I_SESSION; read -r I_HOME; read -r I_HOME_NATIVE; read -r I_CORE_STATE; read -r I_APP_PID; read -r I_APP_TICKS
-    read -r I_CORE_PID; read -r I_CORE_TICKS; read -r I_KEEP_HOME; read -r I_STARTED_TICKS; read -r blank; read -r pre; } <<<"$vals"
+    read -r I_CORE_PID; read -r I_CORE_TICKS; read -r I_KEEP_HOME; read -r I_STARTED_TICKS; read -r I_WSL_SESSION; read -r blank; read -r pre; } <<<"$vals"
   I_PRE_APPS=()
   [ -z "$pre" ] || read -r -a I_PRE_APPS <<<"$pre"
   I_BLANK=()
@@ -318,13 +318,16 @@ start_lock() {
 start_unlock() { flock -u 8 2>/dev/null || true; exec 8>&-; }
 
 cmd_start() {
-  local name="" mods=() layout="" keep=false
+  local name="" mods=() layout="" keep=false shared=() keys=() wsl=false
   while [ $# -gt 0 ]; do
     case $1 in
       --name) name=${2:-}; shift ;;
       --mod) mods+=("${2:-}"); shift ;;
       --layout) layout=${2:-}; shift ;;
       --keep-home) keep=true ;;
+      --shared) shared+=("${2:-}"); shift ;;
+      --keys) keys+=("${2:-}"); shift ;;
+      --wsl-agents) wsl=true ;;
       *) die "start: unknown argument '$1'" ;;
     esac
     shift
@@ -337,6 +340,17 @@ cmd_start() {
     b=$(basename "$(realpath "$m")")
     [[ $b =~ ^[A-Za-z0-9._-]+$ ]] || die "--mod $m: unexpected folder name '$b'"
   done
+  for m in "${shared[@]}"; do
+    [[ $m =~ ^[A-Za-z0-9._-]+=.*$ ]] || die "--shared $m: expected KEY=VALUE"
+  done
+  for m in "${keys[@]}"; do
+    [ -f "$m" ] || die "--keys $m: no such file"
+    py -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+assert isinstance(d,dict) and all(isinstance(v,dict) for v in d.values())' "$m" 2>/dev/null ||
+      die "--keys $m: not a keys.json (an object of sections, each an object of key: action)"
+  done
+  if $wsl; then wsl_agents_check "$name"; fi
   if [ -n "$layout" ]; then
     [ -f "$layout" ] || die "--layout $layout: no such file"
     b=$(basename "$layout" .json)
@@ -369,7 +383,11 @@ open(a[1],"w").write(json.dumps(d,indent=2)+"\n")' "$I_ROOT/instance.json" "$nam
   py -c 'import json,sys
 d={"frame.welcomed": True}
 if sys.argv[2]: d["layout"]=sys.argv[2]
-open(sys.argv[1],"w").write(json.dumps(d)+"\n")' "$I_HOME/shared.json" "${layout:+$(basename "$layout" .json)}"
+for kv in sys.argv[3:]:
+    k,v=kv.split("=",1)
+    try: d[k]=json.loads(v)
+    except ValueError: d[k]=v
+open(sys.argv[1],"w").write(json.dumps(d)+"\n")' "$I_HOME/shared.json" "${layout:+$(basename "$layout" .json)}" "${shared[@]}"
   [ -z "$version" ] || printf '{"last_run": "%s", "presented": []}\n' "$version" >"$I_HOME/update-notes.json"
   # Mods and the layout go in before the first start (see README: the app keeps them as they are).
   mkdir -p "$I_HOME/mods" "$I_HOME/layouts"
@@ -418,7 +436,69 @@ open(sys.argv[1],"w").write(json.dumps(d)+"\n")' "$I_HOME/shared.json" "${layout
     diff -rq -x jsconfig.json -x '*.d.ts' "$(realpath "$m")" "$I_HOME/mods/$b" >/dev/null ||
       die "mod $b changed after the app started: diff -r $m $I_HOME/mods/$b"
   done
+  [ ${#keys[@]} -eq 0 ] || merge_keys "${keys[@]}"
+  if $wsl; then wsl_agents_add; fi
+  echo "home=$I_HOME_NATIVE" >&2
   echo "$name"
+}
+
+# --keys: merged into the keys.json the app writes at its first start, so Herdr's own keys stay.
+# A section from the file replaces nothing else: its keys are added to that section, and win.
+# Written by PowerShell from a staged copy, like push. The app reads keys.json live.
+merge_keys() {
+  local k=$I_HOME/keys.json stage=$I_ROOT/keys.merged.json
+  poll 20 test -s "$k" || die "--keys: the app wrote no keys.json in 20 s"
+  py -c 'import json,sys
+d=json.load(open(sys.argv[2]))
+for f in sys.argv[3:]:
+    for sec,binds in json.load(open(f)).items():
+        d.setdefault(sec,{}).update(binds)
+open(sys.argv[1],"w").write(json.dumps(d,indent=2)+"\n")' "$stage" "$k" "$@"
+  win_ps "\$ErrorActionPreference='Stop'; Copy-Item -LiteralPath $(win_q "$(plat path_native "$stage")") -Destination $(win_q "$(plat path_native "$k")") -Force; 'ok'" |
+    grep -qx ok || die "--keys: could not write $k"
+  rm -f -- "$stage"
+  say "keys merged into keys.json: $*"
+}
+
+# --wsl-agents: the Windows core never counts a terminal as an agent, so a stand-in agent runs on
+# a Linux core in this WSL distro, added to the instance as machine "wsl" with its own session
+# pa-<name>-wsl (never "default"). stop removes the machine, stops that core and deletes its state.
+PA_WSL_HC=${PA_WSL_HC:-$(command -v hc || echo "$HOME/.local/bin/hc")}
+PA_WSL_STATE_BASE=${PA_WSL_STATE_BASE:-${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core}
+wsl_session_of() { echo "$PA_SESSION_PREFIX$1-wsl"; }
+need_wsl_session() { [[ ${1:-} =~ ^pa-[a-z0-9][a-z0-9-]{0,30}-wsl$ ]] || die "refusing: unexpected WSL core session '${1:-}'"; }
+wsl_agents_check() {
+  [ "$PLAT" = wsl ] || die "--wsl-agents needs WSL"
+  [ -x "$PA_WSL_HC" ] || die "--wsl-agents: no hc in WSL (PA_WSL_HC=$PA_WSL_HC)"
+  [[ ${WSL_DISTRO_NAME:-} =~ ^[A-Za-z0-9._-]+$ ]] || die "--wsl-agents: WSL_DISTRO_NAME is not set"
+  local s; s=$(wsl_session_of "$1"); need_wsl_session "$s"
+  [ ! -e "$PA_WSL_STATE_BASE/$s" ] || die "--wsl-agents: core state for $s already exists ($PA_WSL_STATE_BASE/$s)"
+}
+# hc in WSL for the instance's own Linux session only: every inherited HC_*/HERDR_* removed.
+wsl_hc() {
+  local s=$1; shift
+  need_wsl_session "$s"
+  local args=() v
+  for v in $(compgen -e | grep -E '^(HC_|HERDR_)' || true); do args+=(-u "$v"); done
+  env "${args[@]}" HC_SESSION="$s" "$PA_WSL_HC" "$@"
+}
+wsl_agents_add() {
+  local s; s=$(wsl_session_of "$I_NAME")
+  record wsl_session "\"$s\""
+  plat exec "$PA_HC_EXE" machine add --name wsl --session "$s" --via "wsl.exe -d $WSL_DISTRO_NAME -e sh -c" >/dev/null ||
+    die "--wsl-agents: machine add failed; stop with: private-app stop $I_NAME"
+  say "machine wsl added (WSL core session $s)"
+}
+# stop: the machine (while the instance's core lives), then the Linux core and its state.
+wsl_agents_remove() {
+  local s=$1
+  need_wsl_session "$s"
+  if core_alive; then plat exec "$PA_HC_EXE" machine rm wsl >/dev/null 2>&1 || true; fi
+  if [ -e "$PA_WSL_STATE_BASE/$s" ]; then
+    say "WSL core $s stop: $(wsl_hc "$s" server stop 2>&1 | tr -d '\n' || true)"
+    [ "$(realpath -m "$(dirname "$PA_WSL_STATE_BASE/$s")")" = "$(realpath -m "$PA_WSL_STATE_BASE")" ] || die "refusing to remove $PA_WSL_STATE_BASE/$s"
+    poll 20 rm -rf -- "${PA_WSL_STATE_BASE:?}/$s" || { say "could not remove $PA_WSL_STATE_BASE/$s"; return 1; }
+  fi
 }
 
 # The app's version from the file itself (running the app for it would be an unguarded run).
@@ -512,8 +592,10 @@ stop_one() {
     fi
   fi
   if [ -n "$I_APP_PID" ]; then kill_verified "$I_APP_PID" herdr-app.exe "$I_APP_TICKS" "" app || ok=false; fi
-  # 2. The core: its terminals, then the server. hc is only called while the core is alive
-  #    (any other hc call in the session would start a core again).
+  # 2. The core: its WSL machine (--wsl-agents) and that Linux core, its terminals, then the
+  #    server. hc is only called while the core is alive (any other hc call in the session would
+  #    start a core again).
+  if [ -n "$I_WSL_SESSION" ]; then wsl_agents_remove "$I_WSL_SESSION" || ok=false; fi
   if core_alive; then
     local t
     for t in $(plat exec "$PA_HC_EXE" ls --json 2>/dev/null | py -c 'import json,sys
@@ -565,7 +647,14 @@ remove_files() {
 cmd_app() { load_instance "${1:-}"; shift; plat exec "$PA_APP_EXE" "$@"; }
 cmd_hc() { load_instance "${1:-}"; shift; plat exec "$PA_HC_EXE" "$@"; }
 
+# FILE is a WSL path. A Windows or \\wsl.localhost path (with '\' or ':') would be made as a file
+# of that literal name in the current folder.
+need_shot_path() {
+  [[ $1 != *\\* && $1 != *:* ]] || die "shot: '$1' looks like a Windows path; give a WSL path such as /mnt/c/... or leave FILE out"
+}
+
 cmd_shot() {
+  [ -z "${2:-}" ] || need_shot_path "$2"
   load_instance "${1:-}"
   local f=${2:-$I_ROOT/shots/shot-$(date +%H%M%S)-$RANDOM.png} out
   mkdir -p "$(dirname "$f")"
@@ -684,6 +773,58 @@ cmd_type() {
   plat input -Op type -Text64 "$(printf '%s' "$text" | base64 -w0)"
 }
 
+# push <name> <mod dir> [file...]: copy changed files of a mod into the instance's copy, which the
+# app then reloads in place (a save reloads every copy). Without files: every file that differs
+# from the instance's copy. Files are staged under the instance root and copied by PowerShell
+# from the C:\ path (a \\wsl.localhost source is refused, and a WSL write may not wake a
+# Windows watch). main.js goes last, after a pause, so the app reloads once with the rest in place.
+cmd_push() {
+  load_instance "${1:-}"; shift
+  local dir=${1:-}; shift || true
+  [ -n "$dir" ] && [ -f "$dir/main.js" ] || die "push <name> <mod dir> [file...]: no main.js in '$dir'"
+  dir=$(realpath "$dir")
+  local b; b=$(basename "$dir")
+  [[ $b =~ ^[A-Za-z0-9._-]+$ ]] || die "push: unexpected folder name '$b'"
+  local dest=$I_HOME/mods/$b
+  [ -d "$dest" ] || die "push: the instance has no mod '$b' (start it with --mod)"
+  local files=() f
+  if [ $# -gt 0 ]; then
+    for f in "$@"; do
+      f=${f#./}
+      [ -f "$dir/$f" ] || die "push: no file '$f' in $dir"
+      files+=("$f")
+    done
+  else
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      case $(basename "$f") in jsconfig.json|*.d.ts) continue ;; esac
+      cmp -s "$dir/$f" "$dest/$f" || files+=("$f")
+    done < <(cd "$dir" && find . -type f ! -path '*/node_modules/*' ! -name '.*' | sed 's|^\./||' | sort)
+  fi
+  [ ${#files[@]} -gt 0 ] || { say "push: nothing differs from the instance's copy of $b"; return 0; }
+  for f in "${files[@]}"; do
+    [[ $f =~ ^[A-Za-z0-9._/-]+$ && /$f/ != */../* ]] || die "push: unexpected file path '$f'"
+  done
+  # main.js last
+  local ordered=() main=""
+  for f in "${files[@]}"; do if [ "$f" = main.js ]; then main=$f; else ordered+=("$f"); fi; done
+  local stage=$I_ROOT/push
+  rm -rf -- "$stage"; mkdir -p "$stage"
+  for f in "${ordered[@]}" ${main:+"$main"}; do mkdir -p "$stage/$(dirname "$f")"; cp "$dir/$f" "$stage/$f"; done
+  push_ps() { # copy the staged files given, by PowerShell
+    local script="" f src dst
+    for f in "$@"; do
+      src=$(plat path_native "$stage/$f"); dst=$(plat path_native "$dest/$f")
+      script+="New-Item -ItemType Directory -Force -Path (Split-Path -Parent $(win_q "$dst")) | Out-Null; Copy-Item -LiteralPath $(win_q "$src") -Destination $(win_q "$dst") -Force; "
+    done
+    win_ps "\$ErrorActionPreference='Stop'; $script 'ok'" | grep -qx ok || die "push: copying into $dest failed"
+  }
+  [ ${#ordered[@]} -eq 0 ] || push_ps "${ordered[@]}"
+  if [ -n "$main" ]; then [ ${#ordered[@]} -eq 0 ] || sleep 1; push_ps main.js; fi
+  rm -rf -- "$stage"
+  printf 'pushed %s\n' "${ordered[@]}" ${main:+"$main"}
+}
+
 cmd_alive() { load_instance "${1:-}"; app_alive; }
 cmd_crashinfo() { load_instance "${1:-}"; plat crashinfo; }
 cmd_procs() { load_instance "${1:-}"; inst_procs; }
@@ -710,15 +851,21 @@ cmd_env() {
     "$I_SESSION" "$I_HOME_NATIVE" "$PA_RELEASES_URL"
   printf 'export WSLENV=%q\n' "$( (IFS=:; echo "${I_BLANK[*]}${I_BLANK[*]:+:}${PA_VARS[*]}") )"
   printf '# then: %q ... / %q ...\n' "$PA_APP_EXE" "$PA_HC_EXE"
+  printf '# home=%s\n' "$I_HOME_NATIVE"
 }
+
+# The instance's app home as the app sees it (C:\...\home), unquoted, for `app N check`.
+cmd_home() { load_instance "${1:-}"; printf '%s\n' "$I_HOME_NATIVE"; }
 
 usage() {
   cat <<'EOF'
 private-app: a private Herdr app instance for testing mods (see README.md)
-  start [--name N] [--mod DIR]... [--layout FILE.json] [--keep-home]   prints the name
+  start [--name N] [--mod DIR]... [--layout FILE.json] [--keep-home] [--shared K=V]...
+        [--keys FILE]... [--wsl-agents]      prints the name (and home=... on stderr)
   app N ARGS...        herdr-app with the instance's environment (status, ls, do, check, ...)
   hc N ARGS...         hc with the instance's environment
-  shot N [FILE]        screenshot, prints its path
+  shot N [FILE]        screenshot, prints its path (FILE: a WSL path)
+  push N DIR [FILE]... copy a mod's changed files into the instance; the app reloads the mod
   click N X Y [--button left|right|middle] [--double|--triple] [--mods ctrl,shift]
   drag N X1 Y1 X2 Y2 [--mods ctrl,shift]
   wheel N X Y DELTA [--mods ctrl,shift]   DELTA: 120 per notch, negative scrolls down
@@ -733,6 +880,7 @@ private-app: a private Herdr app instance for testing mods (see README.md)
   stop N|--all [--keep-home]
   list
   env N                export lines for ad-hoc use
+  home N               the instance's app home as the app sees it (C:\...\home)
 EOF
 }
 
@@ -748,6 +896,8 @@ main() {
     app) cmd_app "$@" ;;
     hc) cmd_hc "$@" ;;
     shot) cmd_shot "$@" ;;
+    push) cmd_push "$@" ;;
+    home) cmd_home "$@" ;;
     click) cmd_click "$@" ;;
     drag) cmd_drag "$@" ;;
     wheel) cmd_wheel "$@" ;;
