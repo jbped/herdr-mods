@@ -99,12 +99,39 @@ async function patFrom(account, io) {
   return pat;
 }
 
-// The Authorization header: the PAT when the Account names one, else a fresh az token (R3).
-// patEnv rides along so a refusal names the right fix.
+// The Authorization header: the PAT when the Account names one, else an az token (R3), kept in memory until
+// shortly before it expires so one `az account get-access-token` (a process in the runner, seconds) serves the
+// list, the details and the Boards of the next hour. A refusal forgets it (rest). patEnv rides along so a
+// refusal names the right fix.
 async function token(account, io) {
   if (account.patEnv) return { header: `Basic ${base64(`:${await patFrom(account, io)}`)}`, patEnv: account.patEnv };
-  return { header: `Bearer ${await azToken(account, io)}`, patEnv: null };
+  const key = `${io.profile}|${orgUrl(account)}`, now = Date.now();
+  let header = tokens.get(key, now);
+  if (!header) {
+    const t = await azToken(account, io);
+    header = `Bearer ${t.token}`;
+    tokens.put(key, header, t.until ?? now + TOKEN_TTL, now);
+  }
+  return { header, patEnv: null, key };
 }
+
+const TOKEN_TTL = 30 * 60 * 1000; // when az doesn't say when the token expires
+const TOKEN_SLACK = 5 * 60 * 1000; // a token this close to its end isn't reused
+
+/** The az tokens in memory by Profile and organization: { header, until }. Pure, for tests. */
+export function tokenCache() {
+  const m = new Map();
+  return {
+    get: (key, now) => { const e = m.get(key); return e && e.until - TOKEN_SLACK > now ? e.header : null; },
+    put: (key, header, until, now) => { if (until - TOKEN_SLACK > now) m.set(key, { header, until }); },
+    forget: (key) => { m.delete(key); },
+    keys: () => m.keys(),
+    size: () => m.size,
+  };
+}
+const tokens = tokenCache();
+/** Drops every kept token. For tests. */
+export const resetTokens = () => { for (const k of [...tokens.keys()]) tokens.forget(k); };
 
 const refused = (status, tok, io) => (tok.patEnv
   ? `Azure DevOps refused the PAT in ${tok.patEnv}. Make a new one and export it again.`
@@ -115,12 +142,21 @@ async function send(io, url, opts) {
   try { return await io.fetch(url, opts); } catch { throw new Error("The request to Azure DevOps failed before it was answered"); }
 }
 
+// The token and when it ends (ms), from az: `expires_on` is epoch seconds in az 2.54 and later, null before.
 async function azToken(account, io) {
-  const r = await az(io, ["account", "get-access-token", "--resource", RESOURCE, "--query", "accessToken", "-o", "tsv"]);
-  const t = r.stdout.trim();
+  const r = await az(io, ["account", "get-access-token", "--resource", RESOURCE, "--query", "[accessToken,expires_on]", "-o", "tsv"]);
   if (r.code === 127) throw new Error(`az isn't reachable through the runner: ${firstLine(r)}`);
+  const t = parseAzToken(r.stdout);
   if (r.code !== 0 || !t) throw new Error(`Not signed in to Azure for this Profile. Run: ${loginCommand(io.profile)}`);
   return t;
+}
+
+/** az's tsv answer (token, then expires_on) into { token, until: ms | null }, or null without a token. Pure. */
+export function parseAzToken(stdout) {
+  const [token, exp] = String(stdout ?? "").split(/\r?\n/).map((x) => x.trim());
+  if (!token) return null;
+  const n = Number(exp);
+  return { token, until: /^\d+$/.test(exp ?? "") && n > 0 ? n * 1000 : null };
 }
 
 // GET (or POST with a body, or `method` with it) a path under the organization. Rejects with a message fit to show.
@@ -132,7 +168,7 @@ async function rest(org, tok, io, path, body, version = API_VERSION, method = bo
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const text = await res.text();
-  if (res.status === 401 || res.status === 203) throw new Error(refused(res.status, tok, io));
+  if (res.status === 401 || res.status === 203) { if (tok.key) tokens.forget(tok.key); throw new Error(refused(res.status, tok, io)); }
   let data;
   try { data = JSON.parse(text); } catch { throw new Error(`Azure DevOps answered ${res.status}: ${text.slice(0, 200)}`); }
   if (!res.ok) throw new Error(data?.message ?? `Azure DevOps answered ${res.status}`);
@@ -147,7 +183,7 @@ async function patchItem(org, tok, io, id, ops) {
     body: JSON.stringify(ops),
   });
   const text = await res.text();
-  if (res.status === 401 || res.status === 203) throw new Error(refused(res.status, tok, io));
+  if (res.status === 401 || res.status === 203) { if (tok.key) tokens.forget(tok.key); throw new Error(refused(res.status, tok, io)); }
   let data = null;
   try { data = JSON.parse(text); } catch { /* not JSON */ }
   if (!res.ok) throw new Error(data?.message ?? `Azure DevOps answered ${res.status}`);

@@ -77,6 +77,17 @@ test("each Account loads on its own; one failing doesn't stop the others", async
   ]);
 });
 
+test("each Account's result is handed over as it lands, the slow one last", async () => {
+  const registry = {
+    slow: { capabilities: ["pullRequests"], pullRequests: () => new Promise((ok) => setTimeout(() => ok({ me: "s", mine: [], needsReview: [], more: { mine: 0, needsReview: 0 } }), 20)) },
+    fast: { capabilities: ["pullRequests"], pullRequests: async () => ({ me: "f", mine: [], needsReview: [], more: { mine: 0, needsReview: 0 } }) },
+  };
+  const seen = [];
+  const all = await loadPullRequests({ accounts: [{ id: "a", provider: "slow" }, { id: "b", provider: "fast" }] }, {}, registry, (r) => seen.push(r.account));
+  assert.deepEqual(seen, ["b", "a"]);
+  assert.deepEqual(all.map((r) => r.account), ["a", "b"], "the list keeps the Profile's order");
+});
+
 test("PRs cache per Profile, only for the same Accounts, beside Boards", () => {
   const accounts = [{ id: "gh", provider: "github", login: "ann" }];
   const key = prsKey(accounts);

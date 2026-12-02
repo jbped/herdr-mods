@@ -1,6 +1,8 @@
-import { test } from "node:test";
+import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { azure, azArgs, azDir, loginCommand, validOrg, boardWiql, boardShape, mapWorkItems } from "../mods/wayfindr/providers/azure.js";
+import { azure, azArgs, azDir, loginCommand, validOrg, boardWiql, boardShape, mapWorkItems, tokenCache, parseAzToken, resetTokens } from "../mods/wayfindr/providers/azure.js";
+
+beforeEach(() => resetTokens()); // az tokens are kept in module memory; each test starts without one
 import { parseConfig } from "../mods/wayfindr/config.js";
 import { signInStates } from "../mods/wayfindr/flow.js";
 import { byColumn } from "../mods/wayfindr/providers/contract.js";
@@ -78,7 +80,7 @@ function fakeIo(profile, routes, { tokenCode = 0 } = {}) {
     run: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (tokenCode) return { code: tokenCode, stdout: "", stderr: "ERROR: Please run 'az login' to setup account." };
-      return { code: 0, stdout: args.includes("accessToken") ? "tok\n" : "2026-11-09 15:00:00\n", stderr: "" };
+      return { code: 0, stdout: args.some((a) => String(a).includes("accessToken")) ? "tok\n4102444800\n" : "2026-11-09 15:00:00\n", stderr: "" };
     },
     fetch: async (url, opts) => {
       calls.push(`${opts.method} ${url}`);
@@ -135,10 +137,22 @@ test("two Profiles' sign-in checks use different az folders", async () => {
   assert.equal(home.calls[0][4], "home");
 });
 
-test("a refused login tells how to sign in", async () => {
+test("a refused login tells how to sign in, and the kept token goes", async () => {
   const io = fakeIo("work", {});
   io.fetch = async () => ({ status: 401, ok: false, text: async () => "" });
   await assert.rejects(azure.board({ org: ORG }, { project: "P", team: "T", board: "Stories" }, io), /refused the login.*az login/);
+  await assert.rejects(azure.board({ org: ORG }, { project: "P", team: "T", board: "Stories" }, io), /refused the login/);
+  assert.equal(io.calls.filter((c) => Array.isArray(c)).length, 2, "az was asked again after the refusal");
+});
+
+test("one az token serves a Profile's calls until it nears its end", async () => {
+  const io = fakeIo("work", {});
+  await azure.boards({ org: ORG }, io).catch(() => {});
+  await azure.boards({ org: ORG }, io).catch(() => {});
+  assert.equal(io.calls.filter((c) => Array.isArray(c)).length, 1, "the second call reused the token");
+  const other = fakeIo("home", {});
+  await azure.boards({ org: ORG }, other).catch(() => {});
+  assert.equal(other.calls.filter((c) => Array.isArray(c)).length, 1, "another Profile asks its own az");
 });
 
 import { linkedPrs, mapPr, mapComments, mapTicket, ticketFields, fieldLabel } from "../mods/wayfindr/providers/azure.js";
@@ -247,4 +261,25 @@ test("a custom process's Bug: the text comes from its Custom.* text field, and t
   assert.equal(r.description, "steps"); assert.equal(r.descriptionLabel, "Repro steps");
   assert.equal(fieldLabel("Custom.Steps_ToRepro"), "Steps to repro");
   assert.deepEqual(ticketFields({}), []);
+});
+
+test("an az token is reused until five minutes before it ends, and forgotten on a refusal", () => {
+  const c = tokenCache(), m = 60_000;
+  c.put("p|org", "Bearer x", 100 * m, 40 * m);
+  assert.equal(c.get("p|org", 50 * m), "Bearer x");
+  assert.equal(c.get("p|org", 94 * m), "Bearer x");
+  assert.equal(c.get("p|org", 96 * m), null, "too close to its end");
+  assert.equal(c.get("q|org", 50 * m), null, "another Profile has its own");
+  c.forget("p|org");
+  assert.equal(c.get("p|org", 50 * m), null);
+  c.put("p|org", "Bearer y", 44 * m, 40 * m);
+  assert.equal(c.size(), 0, "a token about to end isn't kept");
+});
+
+test("az's token answer: the token, then expires_on in seconds when az gives it", () => {
+  assert.deepEqual(parseAzToken("abc\n1764700000\n"), { token: "abc", until: 1764700000000 });
+  assert.deepEqual(parseAzToken("abc\nNone\n"), { token: "abc", until: null });
+  assert.deepEqual(parseAzToken("abc"), { token: "abc", until: null });
+  assert.equal(parseAzToken(""), null);
+  assert.equal(parseAzToken("\n1764700000"), null);
 });

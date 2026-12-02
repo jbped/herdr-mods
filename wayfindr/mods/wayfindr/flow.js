@@ -46,16 +46,20 @@ export async function signInStates(profile, io, registry = PROVIDERS) {
 // Every Account's Pull Requests, in Profile order: [{ account (id), ...PullRequests } | { account, error }].
 // Accounts whose Provider has none are left out, and one failing never stops the others. An Account with
 // a repo filter (prRepos) shows only the PRs it keeps.
-export async function loadPullRequests(profile, io, registry = PROVIDERS) {
+// `onAccount(result)` hears each Account's result as it lands, so the view can show it before the slow ones.
+export async function loadPullRequests(profile, io, registry = PROVIDERS, onAccount = null) {
   const accounts = profile.accounts.filter((a) => can(providerFor(a, registry), "pullRequests"));
   return Promise.all(accounts.map(async (account) => {
+    let out;
     try {
       const r = await providerFor(account, registry).pullRequests(account, io);
       const keep = (list) => list.filter((pr) => keepsRepo(account, pr.repo));
-      return { account: account.id, ...r, mine: keep(r.mine), needsReview: keep(r.needsReview) };
+      out = { account: account.id, ...r, mine: keep(r.mine), needsReview: keep(r.needsReview) };
     } catch (e) {
-      return { account: account.id, error: String(e.message ?? e) };
+      out = { account: account.id, error: String(e.message ?? e) };
     }
+    onAccount?.(out);
+    return out;
   }));
 }
 

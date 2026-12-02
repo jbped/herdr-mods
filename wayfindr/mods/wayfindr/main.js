@@ -1350,13 +1350,20 @@ export default class Wayfindr extends View {
     this.cursor = n ? { ...c, col, row: Math.min(c.row, n - 1) } : null;
   }
 
-  // One request per Account. Accounts that fail show their error and the rest still list (D19).
+  // One request per Account. Accounts that fail show their error and the rest still list (D19). Each Account's
+  // rows show as they land, in the Profile's Account order, the others' kept from the last list until theirs come.
   fetchPrs(cx) {
     const prev = this.prs, profile = this.profile, tried = Date.now();
     this.prs = { status: "loading", data: prev?.data ?? null, at: prev?.at ?? null, tried };
     const io = this.io();
     cx.spawn(async (cx) => {
-      const data = await loadPullRequests(profile, io);
+      const parts = new Map((prev?.data ?? []).map((r) => [r.account, r]));
+      const data = await loadPullRequests(profile, io, undefined, (r) => {
+        if (this.profile?.name !== profile.name || this.prs?.tried !== tried) return;
+        parts.set(r.account, r);
+        this.prs = { ...this.prs, data: profile.accounts.map((a) => parts.get(a.id)).filter(Boolean) };
+        cx.notify();
+      });
       if (this.profile?.name !== profile.name) return; // a reload replaced the Profile meanwhile
       const at = Date.now();
       if (profile.notifications.enabled) {
