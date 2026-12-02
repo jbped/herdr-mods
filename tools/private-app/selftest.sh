@@ -51,8 +51,23 @@ trap 'exit 130' INT TERM
 # The person's own Herdr: every herdr-app.exe and herdr-core.exe now ("pid ticks name").
 # hc.exe is left out: the person's mods start short-lived hc.exe calls all the time.
 # `herdr-core.exe exec` is left out too: one-shot calls the person's mods run (seen: a docker poll every few seconds).
+# Other sessions' private apps are left out (they may stop mid-run): an app recorded in any
+# instance.json (pid and creation time), its children, and holders of any pa-* session.
 owner_snapshot() {
-  win_ps "Get-CimInstance Win32_Process -Filter \"Name='herdr-app.exe' or Name='herdr-core.exe'\" | Where-Object { -not (\$_.Name -eq 'herdr-core.exe' -and \$_.CommandLine -match '\\sexec\\s') } | ForEach-Object { '{0} {1} {2}' -f \$_.ProcessId,\$_.CreationDate.ToUniversalTime().Ticks,\$_.Name }" | grep -E '^[0-9]+ [0-9]+ herdr-(app|core)\.exe$' || true
+  local all
+  all=$(win_ps "Get-CimInstance Win32_Process -Filter \"Name='herdr-app.exe' or Name='herdr-core.exe'\" | Where-Object { -not (\$_.Name -eq 'herdr-core.exe' -and \$_.CommandLine -match '\\sexec\\s') } | ForEach-Object { '{0} {1} {2} {3} {4}' -f \$_.ProcessId,\$_.CreationDate.ToUniversalTime().Ticks,\$_.Name,\$_.ParentProcessId,[int](\$_.CommandLine -and \$_.CommandLine.ToLowerInvariant().Contains('herdr-core-$PA_PIPE_USER-pa-')) }")
+  py -c 'import glob,json,os,sys
+private=set()
+for f in glob.glob(os.path.join(sys.argv[1], "*", "instance.json")):
+    try: d=json.load(open(f))
+    except Exception: continue
+    if d.get("app_pid") and d.get("app_ticks"): private.add((str(d["app_pid"]), str(d["app_ticks"])))
+rows=[l.split() for l in sys.stdin.read().splitlines()]
+rows=[r for r in rows if len(r)==5 and r[0].isdigit() and r[1].isdigit() and r[2] in ("herdr-app.exe","herdr-core.exe")]
+apps={r[0] for r in rows if r[2]=="herdr-app.exe" and (r[0],r[1]) in private}
+for p,t,n,pp,pa in rows:
+    if p in apps or pp in apps or pa=="1": continue
+    print(p,t,n)' "$PA_BASE" <<<"$all"
 }
 alive_set() { plat procs | awk -F'\t' '{ print $1, $4 }'; }
 owner=$(owner_snapshot)

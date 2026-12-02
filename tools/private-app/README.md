@@ -8,17 +8,19 @@ Only WSL driving the Windows app is implemented. The platform-specific parts are
 
 ```sh
 P=tools/private-app/private-app
-n=$($P start --mod path/to/mods/my-mod)      # prints the instance name (or --name N)
+n=$($P start --mod path/to/mods/my-mod)      # prints the instance name (or --name N); home=C:\... on stderr
 $P status "$n"                               # app alive, core alive, layout, errors
-$P app "$n" check 'C:\...\home\mods\my-mod'  # any herdr-app command: status, ls, do, check
+$P app "$n" check "$($P home "$n")\mods\my-mod"  # any herdr-app command: status, ls, do, check
 $P app "$n" do space.new '{"name":"t"}'
+$P push "$n" path/to/mods/my-mod             # copy changed files in; the app reloads the mod
 $P hc "$n" ls --json                         # any hc command, in the instance's session
 $P wait "$n" 15 app status                   # poll until it succeeds (also: hc, shot, status, alive, a program)
 $P shot "$n" [file.png]                      # prints the PNG's WSL path
 $P alive "$n"                                # exit 0 while the private app process exists
 $P crashinfo "$n"                            # Application Error events for this app's pid, then app.log's tail
 $P procs "$n"                                # the instance's processes now
-$P env "$n"                                  # export lines for ad-hoc use
+$P env "$n"                                  # export lines for ad-hoc use, and a "# home=" line
+$P home "$n"                                 # the app home as the app sees it, unquoted
 $P list
 $P stop "$n" [--keep-home]   |   $P stop --all
 ```
@@ -39,8 +41,15 @@ $P type "$n" 'some text'                     # into what has the keyboard; a new
 - `--mod DIR`: repeatable. The folder is copied to `<home>/mods/<basename>`.
 - `--layout FILE.json`: installed and shown.
 - `--keep-home`: `stop` keeps the files.
+- `--shared KEY=VALUE`: repeatable. Sets a shared-state key before the first start, for example a mod's folder setting: `--shared 'command-centr.vault="C:/notes"'`. The value is read as JSON when it parses, else as a string.
+- `--keys FILE`: repeatable. A share's `keys.json`, merged into the `keys.json` the app writes at its first start, so the mod's open key works and Herdr's own keys stay. `--mod` copies only the mod folder, never the share's `keys.json`.
+- `--wsl-agents`: adds a Linux core in this WSL distro as machine `wsl`, with its own session `pa-<name>-wsl`. The Windows core never counts a terminal as an agent, so a stand-in agent runs there (see Stand-in agent). `stop` removes the machine, stops that core and deletes its state folder.
 
-`start` returns once `status` answers, in about 13 s.
+`start` returns once `status` answers, in about 13 s. It prints the name on stdout and `home=<app home>` on stderr.
+
+`shot FILE` takes a WSL path. It refuses a path with `\` or `:` (`C:\...`, `\\wsl.localhost\...`), which would otherwise be made as a file of that literal name in the current folder. Leave FILE out for the instance's `shots/` folder.
+
+`push N DIR [FILE...]` copies a mod's files into the instance's copy: the files given (relative to DIR), or every file that differs. The app reloads a mod when a file in it is saved, and a reload restarts the mod's state. Files go in by PowerShell from a staged `C:\` copy, `main.js` last. A file deleted from DIR stays in the instance. Editing the worktree alone changes nothing on screen, because `start` copied the mod.
 
 ## Where an instance lives
 
@@ -74,7 +83,7 @@ $P type "$n" 'some text'                     # into what has the keyboard; a new
 - **Home seeding.** `shared.json` gets `{"frame.welcomed": true}` (no welcome screen). `update-notes.json` gets `{"last_run": "<app version>", "presented": []}` (no "Updated" toast). The app writes the rest.
 - **stop** works in this order:
   1. End the app. If no pid was recorded because `start` failed, it uses the same "new since start, exactly one" rule.
-  2. `hc kill` each core terminal and run `hc server stop`. These run only while the recorded core is alive, because other hc calls would start a new core.
+  2. With `--wsl-agents`: `hc machine rm wsl`, then `hc server stop` in session `pa-<name>-wsl` (refused for any other session name) and delete `~/.local/state/herdr-core/pa-<name>-wsl`. Then `hc kill` each core terminal and run `hc server stop`. These run only while the recorded core is alive, because other hc calls would start a new core.
   3. End any holder left for the session.
   4. End any remaining descendant from the pre-stop snapshot, re-verified.
   5. Delete the home and the core state folder, retrying while files are locked.
@@ -88,7 +97,7 @@ $P type "$n" 'some text'                     # into what has the keyboard; a new
 - **How.** Window messages are posted to that window handle: `WM_MOUSEMOVE`, button down and up, `WM_MOUSEWHEEL` (with screen coordinates, as Windows sends it), `WM_KEYDOWN`/`WM_KEYUP` (`WM_SYSKEY*` with alt). The app turns a key into its keystroke and, for a typing key, into `WM_CHAR` itself, as with a real key. Modifiers (ctrl, shift, alt) are set in the keyboard state of the app's own input thread for that one key or click (`AttachThreadInput` + `SetKeyboardState`), then put back as they were and detached. The app reads modifiers from that state, not from the message.
 - **Never:** `SendInput`, `keybd_event`, `mouse_event`, `SetCursorPos`, `SetForegroundWindow` or any activation, or the clipboard. The real pointer doesn't move, the window doesn't come to the front, and the focused window stays the person's (the selftest checks that the private window did not come to the front).
 - **Text** goes to PowerShell as base64 (at most 4000 characters a call), never as code. Each character is sent through its key on the current keyboard layout (with shift when it needs it), so a mod's key handler and a text box both see it; a character the layout has no key for is sent as `WM_CHAR` alone, which a text box takes and a key handler doesn't see.
-- **Keys:** `a`–`z`, `0`–`9`, `f1`–`f24`, `escape enter tab space backspace delete insert up down left right home end pageup pagedown`, and the US punctuation keys `` ` - = [ ] \ ; ' , . / ``, after any of `ctrl-`, `shift-`, `alt-`.
+- **Keys:** `a`–`z`, `0`–`9`, `f1`–`f24`, `escape enter tab space backspace delete insert up down left right home end pageup pagedown`, and the US punctuation keys `` ` - = [ ] \ ; ' , . / ``, after any of `ctrl-`, `shift-`, `alt-`. An uppercase letter is `shift-<letter>` (`shift-g`, not `G`), and punctuation is the character itself (`]`, not `bracketright`). An unknown key exits non-zero and sends nothing, so check each `key` call's exit code.
 - The app's own keys apply as for a real key: `ctrl--` zooms the private app out, and Herdr's global keys reach Herdr before a mod.
 
 Limits:
@@ -98,11 +107,34 @@ Limits:
 - A key's modifiers are held only in the app's thread's keyboard state. A keystroke pressed on the real keyboard while that private window is in front during the same ~0.1 s would see them.
 - Input methods that compose characters (IME) aren't used. Characters outside the Basic Multilingual Plane (emoji) arrive as two `WM_CHAR` halves.
 
+## Driving a test
+
+- `do` argument shapes: `mod.open {"name": ...}` (it toggles: a second open closes the mod), `space.new {"name", "folder", "machine", "argv"}`, `space.close {"id", "confirmed": true}`, `pane.focus {"pane"}` or `{"terminal"}`. There is no `hc agents`: read agents from `app N ls` (each terminal's `status` and `app`).
+- `pane.focus` on a mod pane does not give the mod the keyboard. Click inside the mod first.
+- A mod's `console.log` reaches neither `app.log` nor `status`. To probe, have the mod write a file under its app home (`appHome()`) and read it from WSL.
+- A call can fail once with `UtilAcceptVsock ... accept4 failed 110` (WSL interop). Run it again once.
+- `type` with a backtick followed by letters once sent the next letter as a capital (`` `npm `` arrived as `` `Npm ``). It did not repeat with the probe on a US layout. If text arrives with the wrong case, send the backtick in its own `type` call.
+
+### Stand-in agent
+
+A terminal counts as an agent once its program prints an OSC 7501 report in the colon form, and only on a Linux core:
+
+```sh
+n=$($P start --mod <mod> --wsl-agents)
+$P app "$n" do space.new '{"name":"standin","machine":"wsl","folder":"/tmp","argv":["sh","-c","printf \"\\033]7501;state=idle:app=standin\\007\"; exec cat >> /tmp/standin.log"]}'
+$P app "$n" ls        # the terminal shows "status": "idle", "app": "standin"
+```
+
+- The stand-in appends every line sent to it to its log, so a test reads what an agent received.
+- `hc send` to an idle stand-in takes 3 to 10 s to show. Wait up to 15 s before a shot.
+- Killing a space's only terminal closes the space. To restart a stand-in, make the space again.
+- The space that has focus when a mod opens can set the mod's scope, and a new space can take focus. Select the space a step needs (`space.select`) before `mod.open`.
+
 ## Self-test
 
 `tools/private-app/selftest.sh [--ref REV] [--only N,...]` does the following (`--only 4` runs only the fourth part):
 
-- Records your `herdr-app.exe` and `herdr-core.exe` processes (not one-shot `herdr-core.exe exec` calls, which your mods start and end all the time).
+- Records your `herdr-app.exe` and `herdr-core.exe` processes (not one-shot `herdr-core.exe exec` calls, which your mods start and end all the time). Other sessions' private apps are left out, since they may stop during the run: an app recorded in any `instance.json`, its children, and holders of any `pa-*` session.
 - Runs an instance with no mod: start, status without errors, screenshot, stop, nothing left.
 - Runs an instance with Wingman from `git archive REV` (default `HEAD`, never the working tree): start, status without errors, `check` passes, opens Wingman in a tab, status without errors, screenshot, no crash events, stop, nothing left.
 - Starts two instances at the same moment: each records its own app (different pids), both answer without errors, both stop with nothing left.
@@ -117,6 +149,7 @@ Limits:
 Verified on Windows 11 with WSL2, app 0.1.15 and core 0.1.21, beside a running Herdr:
 
 - The selftest passed on three runs (the first after one fix to its own crash check) and left your Herdr processes alive.
+- `--keys` (a merged key ran its command, Herdr's keys stayed), `--wsl-agents` (the stand-in above registered as an agent; `stop` left no Linux core process, socket or state folder), `push` (the probe mod reloaded), `shot`'s path refusals.
 - `--layout`, the stop fallback without a recorded app pid, a core terminal (`space.new`) cleaned up by `stop`, `wait`, `env`, `list` and `crashinfo`.
 
 Not verified:
