@@ -28,6 +28,17 @@ Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/jbped/
 ```
 
 ---
+### [Command Centr](command-centr/)
+
+[<img src="command-centr/preview.png" width="720" alt="Command Centr">](command-centr/)
+
+See the open questions, risks and decisions your agents logged for a ticket, and the note behind each, from the `decisions.md` files in your Obsidian vault.
+
+```text
+Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/jbped/herdr-mods/tree/main/command-centr
+```
+
+---
 ### [Dockr](dockr/)
 
 [<img src="dockr/preview.png" width="720" alt="Dockr">](dockr/)

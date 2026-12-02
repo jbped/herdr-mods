@@ -1,0 +1,251 @@
+# Command Centr
+
+Lists the Items of each ticket's Register, the `decisions.md` that agents write with the `decision` skill, as a Herdr mod, with the selected Item's Evidence beside the list. `s` settles or reopens an Item, `n` adds one and `x` supersedes one, and `t` sends an agent one line about one. A dot marks what is new or changed since you last looked.
+
+## Install
+
+1. Copy `mods/command-centr/` to `~/.config/herdr-app/mods/command-centr/`.
+2. Merge `keys.json` into `~/.config/herdr-app/keys.json`. It binds `ctrl-shift-s` to `mod.open:command-centr`, which opens the dialog and closes it again.
+3. Run `herdr-app check ~/.config/herdr-app/mods/command-centr`.
+
+## The vault
+
+Command Centr reads the folder in Herdr's shared state `command-centr.vault`, else Vaultr's `vaultr.vault`. With neither, it says "No vault set. Press v to choose your Obsidian vault folder." `v`, the vault name at the bottom right, or the `command-centr.vault` command opens the system's folder picker and saves the choice as `command-centr.vault`, so every copy reads the same vault.
+
+The folder must be inside your home folder. Herdr only lets a mod read files there.
+
+## Registers
+
+At open it walks the vault, skipping dot folders and `node_modules`, and reads every file named `decisions.md` whose folder matches `^\d{4,6}-[a-z0-9]` (the session hook's rule). The ticket id is the folder's leading digits and the repo is the folder above it. A front matter `ticket:` that disagrees shows in the ticket heading's tooltip.
+
+A row is an Item when its first cell is a Code (`^[A-Z]\d+$`). Cells split on `|` that is not escaped (`\|`) and not inside a closed `[[…]]` or a closed backtick span, so `[[note#Heading\|alias]]` is one cell. A `[[` or backtick with no closer protects nothing, so the pipe after `see [[note` still splits. Every other line is ignored. An Item it cannot read is listed dimmed with the first reason:
+
+| Problem | Reason shown |
+|---|---|
+| a letter other than `D Q O F R` | `unknown type X` |
+| not 4 or 5 cells | `3 cells, expected 5` |
+| a Status other than `open`, `settled`, `superseded by <Code>` (any case) | `status 'pending'` |
+| a date that is not a real `YYYY-MM-DD` | `date '11/11'` |
+| a Code that appeared above | `duplicate of line N` |
+
+Unreadable Items show under every Status filter, so nothing in the file is hidden.
+
+## Scope and order
+
+- **This ticket.** The focused space's ticket: the first of its branch, its folder and its panes' live folders that matches `(?:^|/)(\d{4,6})-[a-z0-9]` and has a Register. It starts with the Status filter at All.
+- **All tickets.** Every Register, starting at Open, so it lists every ticket with an open Item. It is the default when the space names no ticket, and then `a` does nothing and the scope chip says "This space names no ticket."
+- Each scope keeps its own Status filter. The type toggles apply to both. When the focused space changes ticket, Command Centr starts again on that ticket.
+- Order: tickets by id, newest first; then Questions, Risks, Options, Decisions, Findings (unknown letters last, under Other); then the Code's number.
+- The header counts the open Items in scope, whatever the filters, then " · N Q/R unseen" for the open questions and risks in scope that are unseen. That part is left out when N is 0.
+- `u` lists only unseen Items. Like the Status filter, each scope keeps its own.
+
+## Search
+
+The 30px field at the top of the list says "Search Items" with `/` on the right. `/` gives it the keyboard and its border turns `accent`. The list then shows only the Items in scope that pass the filters and hold every word typed, without case, in their Code, sentence or Evidence cell. An unreadable row is matched on its Code and its raw line. Each scope keeps its own search, like the Status filter, and a new ticket in the focused space starts with none.
+
+- Enter selects the first match and gives the list the keyboard. `tab` gives the list the keyboard and keeps the selection.
+- Escape clears the text. Escape in an empty field gives the list the keyboard.
+- From the list, Escape clears the search before it returns the filters to the scope's default.
+- While the field has the keyboard, letters are its text: `s` in the field settles nothing.
+- The cursor starts on the first open question of the space's ticket, else its first open risk, else the first open Item shown, else the first Item. It stays on the same Code when the file is read again. When a filter hides it, it moves back to that start.
+
+## Evidence
+
+The right side shows the selected Item: its Code, Status, full date and Register path, the full sentence, an "Open in Vaultr" button (`o`), the Evidence cell as a link, and then what it links to.
+
+The Evidence cell is read as the first of:
+
+| Cell | Read as |
+|---|---|
+| `[[note]]`, `[[note#Heading]]`, `[[note#Heading\|alias]]` | a note, and a heading in it |
+| `[text](path#Heading)` | a note (the path is URL-decoded) |
+| `[text](https://…)` or a bare `http(s)://` URL | a web link |
+| anything else, such as `specs/spec.md#Heading` | a path to a note |
+
+A note resolves as Vaultr resolves a link: a path from the vault root, then from the Register's folder, then the base name anywhere in the vault. When several notes share the base name, the one under the Register's ticket folder wins, then the first in path order.
+
+What it shows:
+
+| When | It shows |
+|---|---|
+| The link has a heading | That heading's line through the line before the next heading of the same or a higher level |
+| The link has no heading | The whole note without its front matter |
+| The heading is not in the note | `No heading "<Heading>" in <note>. Showing the whole note.`, then the whole note |
+| The note is not in the vault | `Evidence not found: <link>` and "o opens the Register in Vaultr" |
+| The cell is empty | This Item has no Evidence link. |
+| A web link | Opens in the browser: <url> |
+| An unreadable row | Its raw line and the reason |
+| While the note is read | Reading <note>… |
+
+The section is Markdown, with Obsidian's wikilinks, callouts, `==highlights==` and `%%comments%%` turned into plain Markdown. Images show as links, not pictures. A link in the section opens its note in Vaultr, or an `http:` or `https:` page in the browser. Any other link, such as `file:`, is not opened, and the banner says "Not opened: file links are blocked."
+
+`o`, the button and a click on the Evidence link open the note in Vaultr as a dialog (1100px by 85%), at the note's top. When Vaultr closes, by its ✕ or Escape, Command Centr has the keyboard again. When the note is not found, or the Item has no Evidence, they open the Register. A web link opens in the default browser. Without Vaultr in `mods/`, the banner says "Vaultr is not installed."
+
+A note is read only when its Item is selected. The last 20 are kept, and one is read again when the watch reports it changed.
+
+Below 620px wide the list and the Evidence take turns, the header's filter chips drop to a second row that wraps, the count moves under the title when the first row is too short for it, and the footer's key hints wrap onto more lines. `enter` or `tab` shows the Evidence with a "← Back to the list" row at its top. `tab`, Escape or a click on that row returns.
+
+## Settle and reopen
+
+`s`, the "Settle s" / "Reopen s" button in the Evidence pane, or Settle / Reopen in the row menu changes the selected Item's Status: `open` becomes `settled`, `settled` becomes `open`. The Date cell becomes today's local date. Nothing else in the file changes: not the other cells of the row, not the spaces around the cells, not another line, not the line endings.
+
+The write is guarded. Command Centr writes with `writeTextFile(path, text, expected)`, where `expected` is the text the list was built from. If the file changed on disk since then (an agent wrote a row in the last 300 ms, before Command Centr read it again), the write is refused and the other change stays. Command Centr reads the file again, keeps the cursor on the same Code, and shows the banner "<ticket> changed on disk. Your change was not saved. Press s again." It never retries on its own. The banner stays until the next save succeeds or you press its ✕. Herdr's refusal says the file changed, so this banner shows even when Command Centr had already read the newer file. A write that fails for another reason (the file is locked, say) shows "Could not save <Code>: <message>".
+
+While a write runs, the row shows a spinner in place of its Status, and another `s` on the same Register waits ("A save to this Register is still running.").
+
+A superseded Item and an unreadable row cannot be settled. `s` on one does nothing but say why in the footer, such as "Z9 can't be read, so it can't be settled." Their button and menu item are disabled.
+
+When the Status filter hides the Item once it is settled, the cursor moves to the next row.
+
+Only a `decisions.md` in a ticket folder (the walk's rule) is ever written.
+
+## New Items
+
+`n` opens the ask strip in place of the footer, for the selected Item's Register (in This ticket with no Item yet, the ticket's Register). It has three steps, each with its title on the left and "Esc" on the right:
+
+1. "New Item: type". Press `d`, `q`, `o`, `f` or `r`, or click its button.
+2. "New Q5: sentence". The field takes the sentence. A word count shows under it and turns `working` above 25 words, without stopping you. Enter with an empty field says "Write a sentence first."
+3. "New Q5: Evidence". The field starts with the selected Item's Evidence. Change it, empty it or keep it.
+
+Enter goes to the next step and saves at the last. Escape goes back a step, then closes the strip. The Code is the highest number used with that letter in the Register, readable or not, superseded or not, plus one. A question, risk or option starts `open`, a decision or finding `settled`. The date is today's local date.
+
+The row `| Q5 | open | 2026-12-02 | <sentence> | <Evidence> |` goes after the last row of the table, with the file's line ending. When the table ends the file and the file has no final line ending, one is added first. When the file has no table, the header row `| Code | Status | Date | Decision and why | Evidence |` and the separator `|---|---|---|---|---|` go at its end first, after a blank line unless the file ends on a heading. No other line moves or changes. A `|` in the sentence or Evidence is written as `\|`, a backslash typed before `|`, a backtick, `[` or another backslash as `\\`, each backtick or `[` that starts a span with no closer as `` \` `` or `\[` (so `[[[` becomes `\[\[[`), and a line break as a space. The row always reads back with the same cells, and the sentence and Evidence show exactly as typed: they are shown without these escapes. One exception, in the Evidence only: `\|` typed inside a closed `[[…]]` is the Obsidian alias pipe, written once, so `[[a\|b]]` and `[[a|b]]` both write `[[a\|b]]` and show `[[a|b]]`. After the save the cursor is on the new Item, and the list scrolls to show it.
+
+## Supersede
+
+`x`, the "Supersede x" button in the Evidence pane or Supersede in the row menu opens "Supersede D3 with". The first choice is "New decision (D11)", then every other readable Item of the same type that is not superseded. `j`/`k` or the arrows move, Enter or a click picks.
+
+- An existing Code: one write sets D3's Status to `superseded by D5` and its date to today.
+- New: the sentence and Evidence steps of `n` follow, the Evidence starting with D3's. Then two writes: D11 is added with D3's Status, then D3 becomes `superseded by D11`. The second write expects the text of the first.
+
+If the second write is refused, D11 stays and the banner says "D11 was added. D3 was not marked superseded: press x and pick D11."
+
+`x` on a superseded or unreadable Item does nothing but say why in the footer, such as "D1 is already superseded by D12." Its button and menu item are disabled.
+
+## Talk
+
+`t`, the "Talk t" button in the Evidence pane or Talk in the row menu opens "Talk about Q4" in the ask strip. It sends one agent exactly one line:
+
+```text
+Q4 in C:/vault/repo/51234-dup-check/decisions.md#Q4: check this
+```
+
+With the field left empty the line ends at `#Q4`. It never holds the Item's sentence, Evidence or any other part of the row: the agent reads the row from the file. A line break typed into the field becomes a space.
+
+- **The path** is the Register's path as the agent's machine reads it. When the agent's pane is in a POSIX folder (`/…`), a drive path `C:/x` is sent as `/mnt/c/x`, as WSL mounts it. Otherwise it is sent as Command Centr read it.
+- **The target** is shown above the field: "To: <program> · <space> · <tab>" with the agent's status dot. By default it is an agent in a space whose branch, folder or pane folders name the Item's ticket: the focused one, else the one that changed most recently (`seq`). `tab` or a click on the line opens the agent list, "In <ticket> spaces" then "Other agents", each most recent first. `j`/`k` or the arrows move, Enter or a click picks, and `tab` or Escape goes back to the field.
+- **No agent in the ticket's spaces:** the list opens with "No agent in a <ticket> space. Pick one."
+- **No agent at all:** the banner "No agent to talk to. Start one in the ticket's space." shows, no strip opens and nothing starts.
+- **Sending:** Enter or Send runs `hc send <agent> <line>`, which pastes the line and presses Enter. The Send button spins until it returns, which can take a few seconds. Then the strip closes and the banner says "Sent Q4 to <program> in <space>." A failed send keeps the text and shows "Could not send: <hc's message>" under the field. An agent that is gone by then opens the list with "That agent is gone. Pick another."
+
+The banner of a refused write is kept: the talk messages then show in the footer.
+
+## Guarded writes for n and x
+
+Each write is guarded like `s`. A refused first write shows "<ticket> changed on disk. Your change was not saved. Press n again." (or `x`), and nothing is saved. The strip closes, but its sentence and Evidence come back when you press the same key on the same Item. A write that fails for another reason shows "Could not save <Code>: <message>". While the save runs, the Save button spins, and for `x` the old row's Status does too.
+
+## The row menu
+
+A right-click on an Item row selects it and opens a menu at the pointer: Settle or Reopen (`s`), Supersede (`x`), Talk (`t`) and Open in Vaultr, or Open in the browser for a web link (`o`). `j`/`k` or the arrows move, `enter` or the item's letter picks, and Escape or a click outside closes it. Settle and Supersede are disabled for a superseded or unreadable Item. Mark seen (`m`) is last, and disabled for an Item that is already seen.
+
+## Seen
+
+Command Centr keeps the copy of each Item you last looked at: `localStorage` key `seen:<register path>`, value `{ "<Code>": [status, date, sentence] }`. Every copy opens without props, so the dialog, tab and pane share it.
+
+- An Item with no stored copy is new. One whose Status, date or sentence differs from its copy is changed. Both carry a 6px `accent` dot before the Code.
+- The selected Item shows a "Changed since you looked" box under its sentence, with each changed field's old value ("was") and its value now. A new Item shows "New since you looked." instead.
+- An Item is stored as seen when the cursor leaves it, on `m` (the selected Item, or the row menu's Mark seen) and `M` (every Item shown), and when Command Centr writes it with `s`, `n` or `x`, so its own changes carry no dot.
+- The very first run (no baseline recorded) stores every Item of every Register as seen, shows no dots, and records the baseline in the key `seen:baseline`. After that, a Register that appears (a new ticket's `decisions.md`) shows all its Items as new. A store kept from before the baseline key existed counts as no baseline: that run is silent too.
+- Unreadable rows never carry a dot.
+- When `localStorage` fails to read or write, Command Centr shows the view without the lost marks. It never stops on it.
+
+## Following the files
+
+One `watchFolder` on the vault. Changes are collected for 300 ms, so an agent's burst of writes is read once. A changed Register is read again, and a changed note is dropped from the Evidence kept read. A new `decisions.md`, a new or removed note, a changed folder or a whole-vault change walks the vault again. A deleted Register leaves the list. Changes inside `.obsidian/` and `.git/` are ignored.
+
+When the watch is refused (Linux with more than 4096 folders, or Herdr's 64-folder limit), a banner says "<vault> is too big to watch. Command Centr checks every 10 seconds." It then reads the known Registers again every 10 seconds while the window is visible. `r` walks the vault again to find new ones.
+
+A Register that cannot be read shows the banner "Cannot read decisions.md in <ticket>: <message>". When it was never read, the list shows its ticket heading, in either scope and whatever the filters, with "Cannot read decisions.md: <message>" under it on one line (the full text in its tooltip), or "decisions.md is over 1 MiB. Command Centr reads up to 1 MiB." for a file over 1 MiB. When it was read before, as when another program holds the file for a moment, its last good Items and the cursor stay until the next read. A Register leaves the list only when its file is gone. `readTextFile` reads up to 1 MiB, about 5,000 rows, but see Limits for long Registers.
+
+## Where it opens
+
+| How | Command |
+|---|---|
+| A dialog over the window, 1000px by 80% | `mod.open {"name": "command-centr"}` (`ctrl-shift-s`) |
+| A tab | `tab.new {"name": "Command Centr", "mod": "command-centr"}` |
+| Beside the focused pane | `pane.split {"direction": "right", "mod": "command-centr"}` |
+
+All three are in the palette as "Command Centr: Open", "Command Centr: Open in a tab" and "Command Centr: Open beside this pane". The palette also has "Command Centr: Reload" (`command-centr.reload`) and "Command Centr: Choose vault" (`command-centr.vault`), which act on the copy that is showing. Every copy opens without props.
+
+## Keys
+
+The keys work while Command Centr has the keyboard and the search field does not. While the Evidence has it, `j`, `k`, `space` and the page keys scroll the Evidence instead, and the footer says so.
+
+The footer shows `j/k move · / search · s settle · x supersede · n new · t talk · o open · a scope · f filter · ? keys`, or the Evidence's keys while it has the keyboard. Each hint can be clicked and does what its key does: `j/k` moves down a row, `j/k scroll` scrolls down, `space page` pages down. `?` replaces that line with a panel on `raised` listing every key and mouse action in groups, with a clickable "? hide keys".
+
+| Key | Action |
+|---|---|
+| `j` / `down`, `k` / `up` | move one row |
+| `g` / `home`, `G` / `end` | first / last row |
+| `pageup` / `pagedown` | 10 rows |
+| `ctrl-u` / `ctrl-d` | half a page |
+| `[` / `]` | previous / next ticket (All tickets) |
+| `/` | give the search field the keyboard |
+| `enter` | in the search field: the first match, and the list gets the keyboard |
+| `tab` | in the search field: the list gets the keyboard |
+| `escape` | in the search field: clear the text, then the list gets the keyboard |
+| `enter` / `tab` | give the keyboard to the Evidence (narrow: show it) |
+| `tab` | back to the list (from the Evidence) |
+| `j` / `down`, `k` / `up` | in the Evidence: scroll one block |
+| `space` / `shift-space`, `pagedown` / `pageup`, `ctrl-d` / `ctrl-u` | in the Evidence: about a page |
+| `g` / `home`, `G` / `end` | in the Evidence: top / bottom |
+| `s` | settle an open Item, reopen a settled one (from the list or the Evidence) |
+| `n` | new Item in the selected Item's Register |
+| `x` | supersede the selected Item |
+| `t` | talk to an agent about the selected Item |
+| `tab` | in the talk ask: open or close the agent list |
+| `j` / `k`, `down` / `up`, `enter` | in the agent list: move, pick |
+| `d` `q` `o` `f` `r` | in the ask's type step: the type |
+| `j` / `k`, `down` / `up`, `enter` | in the supersede choices: move, pick |
+| `enter` | in the ask: next step, or save (send) at the last |
+| `o` | open the Evidence in Vaultr (the Register when there is no note), or a web link in the browser |
+| `a` | this ticket / all tickets |
+| `f` | Status filter: all, open, settled, superseded |
+| `u` | only unseen Items |
+| `m` | mark the selected Item seen |
+| `M` | mark every shown Item seen |
+| `shift-q` `shift-r` `shift-o` `shift-d` `shift-f` | hide or show questions, risks, options, decisions, findings |
+| `r` | read the vault again |
+| `v` | choose the vault |
+| `?` | show or hide the list of every key |
+| `q` | close (the dialog only) |
+| `escape` | close the row menu, else step back in the ask (then close it), else the search field's escape, else back to the list from the Evidence, else hide the key list, else clear the search, else return the filters to the scope's default (This ticket: All; All tickets: Open; every type shown, unseen off), else close (the dialog only). Escape on the default view closes at once. |
+| right-click a row | the row menu (`j`/`k`, `up`/`down`, `enter`, `s`, `x`, `t`, `o`, `m`, Escape) |
+
+## Empty and filtered lists
+
+| When | It says |
+|---|---|
+| No vault | No vault set. Press v to choose your Obsidian vault folder. |
+| The vault cannot be read | Cannot read <vault>: <message>, and "v to choose another" |
+| No Register in the vault | No decisions.md in the vault yet. Agents create one with the decision skill. |
+| This ticket's Register has no Items | No Items in <ticket> yet. |
+| The Status filter hides everything | Nothing open. Press f to show all. (or settled, superseded) |
+| The type toggles hide everything | No <types> here. Press escape to show every type. (All tickets: Press Escape to return to open Items.) |
+| The Status filter and the type toggles hide everything | Nothing settled. Press escape to clear the filters. (All tickets: Press Escape to return to open Items.) |
+| `u` hides everything | Nothing unseen. Press u to show all. |
+| The search matches nothing | Nothing matches "<q>". Press Escape to clear. |
+
+## Limits
+
+- A row written by hand, not by Command Centr, with an unclosed backtick in its sentence and a backtick in its Evidence reads as one cell: the sentence's backtick pairs with the Evidence's. Reading cannot tell which cell such a backtick belongs to. A row Command Centr writes escapes the unclosed backtick.
+- A hand-written Evidence cell with a backslash before `\`, `[`, a backtick or `|` shows without that backslash, and `n` and `x` copy it without it: `C:\dev\[x]` shows and is copied as `C:\dev[x]`.
+- Herdr stops a mod whose work runs too long at once, and shows "This view could not be re-rendered; showing the last version that worked" with "interrupted". In testing, Registers of 600 to 1,200 rows opened every time, and 600 rows followed a burst of appends. One of 1,500 rows crossed the limit on its first open in one try of two, and 2,000 rows always did. The list builds only the rows on screen, but reading a Register and counting its Items still take time in proportion to its rows.
+- Search matches whole cells as written: `[[note#Heading]]` is matched on that text, not on the note's content.
+- Talk reaches only agents Herdr lists, the terminals that report a status. It cannot start one.
+- Seen marks live in this Herdr's storage, so another computer starts with its own baseline. An Item's sentence and Evidence cannot be edited.
+- The guard is Herdr's `writeTextFile(path, text, expected)`. In testing, a row another program appended in the few milliseconds between the guard's check and its write was lost (2 of 6 tries with a row appended the moment the first write of `x` landed). A write is refused only when the change lands before the check.
+- Vaultr opens a note at its top, not at the Evidence heading: Vaultr takes no heading.
+- The Evidence scrolls by blocks (a paragraph, a list, a code block). A block taller than the pane is passed over by `j`. The mouse wheel scrolls freely.
+- Images in the Evidence show as links.
+- Registers on another machine are not read: the vault is read on this computer only.
