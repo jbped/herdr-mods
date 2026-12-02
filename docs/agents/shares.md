@@ -13,6 +13,8 @@ A share is a top-level folder that a visitor installs as one unit:
 
 `./check.sh` holds the page's rules and writes the list of shares in the root `README.md` from each page's title, summary and `preview.png`. Change that list only through the pages.
 
+The repo is public. `./check.sh` also fails a share whose files hold a term from a private deny-list (work ticket numbers, work repo names, home paths), kept outside the repo at `$HERDR_MODS_DENY` or `~/.config/herdr-mods/deny.txt`, one term per line. Tests, fixtures and examples use made-up names such as `12345` and `<repo>`.
+
 ## Two READMEs
 
 - **The page**, `<share>/README.md`, answers what a visitor asks before installing: what is it, what does it do, what does it need and touch, how do I install it. Copy the shape of `palette/README.md`.
@@ -30,9 +32,9 @@ Writing the page:
 
 ## Updating a mod
 
-Mods are edited in `~/.config/herdr-app/mods/`, where Herdr hot-reloads them, then copied here.
+Mods are edited in the worktree, in `<share>/mods/<name>/`, and tested in a private Herdr app (`tools/private-app/private-app`). Never edit or copy into `~/.config/herdr-app/mods/`: the user's Herdr gets a mod only through a merged PR. `./sync.sh <share>` is only for pulling back a change the user made by hand in their config folder.
 
-1. `./sync.sh <share>` copies the mod from the config folder into the worktree.
+1. Edit the mod in the worktree and test it in a private app.
 2. Update the reference for what changed.
 3. Update the page when the change adds, removes or alters a feature, a day-one key, a need, something it touches or an install step.
 4. Retake `preview.png` when the look changed.
@@ -41,7 +43,7 @@ Mods are edited in `~/.config/herdr-app/mods/`, where Herdr hot-reloads them, th
 
 ## Adding a share
 
-1. Create `<share>/mods/<name>/`, then `./sync.sh <share>`.
+1. Create `<share>/mods/<name>/` in the worktree.
 2. Choose its keys from `docs/agents/keys.md`. Add `keys.json` with the keys it expects, and a `LICENSE` when the mod is cloned from someone else's.
 3. Write the reference, then the page.
 4. Take `preview.png`.

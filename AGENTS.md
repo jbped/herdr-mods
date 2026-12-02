@@ -12,6 +12,10 @@ Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, 
 
 Single-context: root `CONTEXT.md` plus `docs/adr/`. See `docs/agents/domain.md`.
 
+## Mod work
+
+Any mod work in this repo (a new mod, a change, a tweak, a bug) runs the `herdr-modding` flow: `.agents/skills/herdr-modding/SKILL.md`.
+
 ## Shares
 
 Each top-level folder with `mods/` is one share. Before adding a share, or changing a mod's features, keys, config, install steps or look, read `docs/agents/shares.md`. `./check.sh` prints `ok` before every commit that touches a share.
