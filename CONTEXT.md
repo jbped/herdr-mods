@@ -226,6 +226,35 @@ _Avoid_: new version, release
 A repo Moddr tracks a mod from by name alone, even when the mod's files match none of its versions: one a README links, one another mod is tracked from, or one the user listed.
 _Avoid_: known repo, allowed repo
 
+### Command Centr
+
+**Command Centr**:
+The mod that lists the Items of each ticket's Register, shows their Evidence, changes their Status, adds Items and sends an agent a pointer to one.
+
+**Register**:
+The `decisions.md` file in one ticket's vault folder (`<repo>/<ticket-id>-<slug>/`), holding every Item of that ticket as one markdown table. Agents write it with the `decision` skill, Command Centr writes it one row at a time.
+_Avoid_: decision log, ledger, tracker file
+
+**Item**:
+One row of a Register: a decision, question, option, finding or risk. Its Code says which.
+_Avoid_: decision (for any type), entry, record, row (outside the parser)
+
+**Code**:
+An Item's type letter (`D`, `Q`, `O`, `F`, `R`) and number, such as `Q4`. Unique in its Register and never reused, even after the Item is superseded.
+_Avoid_: id, key
+
+**Status**:
+Where an Item stands: `open`, `settled`, or `superseded by <Code>`. An Item's date is the day its Status or sentence last changed.
+_Avoid_: state, resolution
+
+**Evidence**:
+The one link in an Item that holds its reasoning: a wikilink to a note or a heading in it, a path, or a URL. Command Centr shows only the linked section, never a copy in the Register.
+_Avoid_: source, proof, reference
+
+**Unseen**:
+An Item that is new, or whose Status, date or sentence changed, since the user last had it selected in Command Centr.
+_Avoid_: unread, new, dirty
+
 ### Tiling
 
 **Dwindle**:

@@ -46,6 +46,7 @@ Three shares carry a copy of CodeyPacker's kit (`<mod>/kit/`): dockr and wayfind
 7. Field errors show under the field in 12px `t.blocked` and border the field in `t.blocked` (gitr `gitr/mods/gitr/main.js:646`, wranglr `wranglr/mods/wranglr/main.js:1613`).
 8. Overflow: one-line text truncates (`min_w(0).truncate()`) and carries a `tooltip` with the full text when the text matters (dockr paths and images `dockr/mods/dockr/main.js:721`, wranglr tooltips, brunr). Long lists say how many are hidden ("and 3 older", `moddr/mods/moddr/main.js:458`; "3 more match. Search to narrow the list.", `wayfindr/mods/wayfindr/main.js:1795`).
 9. Narrow width: each resizable mod picks one threshold and swaps to one column below it, with a way back. Vaultr 620px, list and note take turns with a "Back to <note>" row (`vaultr/mods/vaultr/main.js:16`, `:432`). Brunr 760px, the tree goes above the Request (`brunr/mods/brunr/main.js:80`). Wingman drops button labels, then buttons, to fit (`wingman/mods/wingman/main.js:5670`), and shows the column in the editor's place (`wingman/mods/wingman/columns.js:8`). Sidebars switch to an icon rail under 160px (`wranglr/mods/wranglr/main.js:32`, `agents-plus/mods/agents-plus/main.js:37`). Fixed-width overlays (gitr, palette, moddr, notifyr) have no narrow layout.
+10. A file that agents also write is changed one line at a time: read it, change or append one line in the text, and write with `writeTextFile(path, text, expected)`, where `expected` is the text the view was built from. Every other byte stays. When the write is refused, re-read, keep the selection, and show the banner "<thing> changed on disk. Your change was not saved. Press <key> again." Never retry on your own. Single-share: Command Centr.
 
 ## 4. Keyboard
 
@@ -96,6 +97,7 @@ Three shares carry a copy of CodeyPacker's kit (`<mod>/kit/`): dockr and wayfind
 7. Icons: `svg()` so they take the text color, 11 to 14px, in `t.dim` or `t.muted`. Shares reuse Herdr's `mods/workspace-chrome/*.svg` (search, spinner, chevron-down, chevron-right, check, git-branch, folder, layers) in gitr, palette, wranglr, agents-plus, tabs-plus and wayfindr, and ship their own in `icons/` (brunr, dockr, wayfindr, notifyr) or at the mod root (moddr). Some use text glyphs instead (8.29).
 8. Status dots are 6 to 8px circles in the status color (gitr `gitr/mods/gitr/main.js:548`, dockr, notifyr unread dot, tabs-plus).
 9. Single-share: Brunr fades its fills to match see-through terminals when a background picture is on (`brunr/mods/brunr/kit/theme.js:22`).
+10. An item that is new or changed since the user last selected it carries a 6px `t.accent` dot before its first text, and the header counts them. The copy last seen is kept in `localStorage` and updates when the cursor leaves the item, so the selected item can show what changed. Single-share: Command Centr. Notifyr's unread state is the closest neighbour.
 
 ## 7. Feedback
 
