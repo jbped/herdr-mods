@@ -473,7 +473,7 @@ test("panelItems, keyAction and keyHints follow the run mod's keys", () => {
   assert.ok(m.keyHints(row, up).some(([k, w]) => k === "x" && w === "stop"));
   assert.ok(!m.keyHints(row, up).some(([k]) => k === "s"));
   assert.ok(m.keyHints(head).some(([k, w]) => k === "enter" && w === "fold"));
-  assert.deepEqual(m.coreHints(row, up).map(([k]) => k), ["j/k", "enter", "a", "t", "r", "x", "c", "b", "m", "?"]);
+  assert.deepEqual(m.coreHints(row, up).map(([k]) => k), ["j/k", "enter", "a", "t", "r", "x", "del", "c", "b", "m", "?"]);
   assert.ok(m.coreHints(row, up).some(([k, w]) => k === "enter" && w === "logs"));
   assert.deepEqual(m.coreHints(row, down).map(([k]) => k).slice(0, 4), ["j/k", "enter", "a", "s"]);
   assert.ok(!m.coreHints(row, down).some(([k]) => k === "t" || k === "S"));
@@ -580,4 +580,17 @@ test("p opens the build output only while a build or bring-up has a terminal ope
   assert.deepEqual(m.keyAction("p", item, { output: true }), { on: "row", action: "output" });
   assert.equal(m.keyAction("p", item, {}), null);
   assert.ok(m.coreHints(item, { output: true }).some(([k, what]) => k === "p" && what === "build output"));
+});
+
+test("delete removes a created container or a named group's containers, and D reaches groups not in dockr.json", () => {
+  const act = (k, item, facts) => { const a = m.keyAction(k, item, facts); return a ? `${a.on}:${a.action}` : null; };
+  const listed = { name: "p", managed: true }, other = { name: "q", managed: false }, loose = { name: null, managed: false };
+  assert.equal(act("delete", { kind: "row", group: listed }, { created: true }), "row:remove");
+  assert.equal(act("delete", { kind: "row", group: listed }, { created: false }), null);
+  assert.equal(act("delete", { kind: "group", group: other }, { anyCreated: true }), "group:down");
+  assert.equal(act("delete", { kind: "group", group: other }, { anyCreated: false }), null);
+  assert.equal(act("delete", { kind: "group", group: loose }, { anyCreated: true }), null);
+  assert.equal(act("shift-d", { kind: "row", group: other }, { anyCreated: true }), "group:down");
+  assert.equal(act("shift-d", { kind: "row", group: loose }, { anyCreated: true }), null);
+  assert.ok(m.coreHints({ kind: "row", group: listed }, { created: true, running: true }).some(([k, w]) => k === "del" && w === "remove"));
 });

@@ -243,6 +243,15 @@ export async function plain(machine, verb, names) {
   return r.code === 0 ? null : explain(r.stderr || r.stdout, machine);
 }
 
+/**
+ * Stops and removes containers by name (docker rm -f), run to its end. No -v: volumes are kept.
+ * Returns an error line or null.
+ */
+export async function remove(machine, names) {
+  const r = await exec("docker", ["rm", "-f", ...names], { ...on(machine), timeout: 180000 }).catch(failed);
+  return r.code === 0 ? null : explain(r.stderr || r.stdout, machine);
+}
+
 /** A short compose command (start, stop, restart) run to its end. Returns an error line or null. */
 export async function compose(machine, stack, has, args) {
   const r = await exec("docker", [...composeArgs(stack, has), ...args], { ...on(machine), timeout: 180000 }).catch(failed);

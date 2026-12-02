@@ -342,6 +342,17 @@ test("a container outside every Stack starts, stops and restarts by name, and a 
     const shell = store.prepareShell(find());
     assert.match(shell.script, new RegExp(`docker exec -it '${name}'`));
     assert.match(await store.plain("start", [{ ...find().container, name: `${name}-nope` }]), /^start: /);
+    // Remove takes a running container away and leaves its volume.
+    const vol = `${name}-vol`, kept = `${name}-kept`;
+    sh(root, "docker", "run", "-d", "--name", kept, "--stop-timeout", "0", "-v", `${vol}:/data`, "busybox:1.36", "sh", "-c", "while true; do sleep 1; done");
+    try {
+      await look();
+      const c = store.containers().find((x) => x.name === kept);
+      assert.equal(await store.remove([c, find().container]), null);
+      assert.equal(store.containers().some((x) => x.name === kept || x.name === name), false);
+      assert.equal(sh(root, "docker", "volume", "ls", "-q", "--filter", `name=${vol}`).trim(), vol);
+      assert.equal(await store.remove([c]), null); // one already gone is not an error
+    } finally { spawnSync("docker", ["rm", "-f", kept], { stdio: "ignore" }); spawnSync("docker", ["volume", "rm", vol], { stdio: "ignore" }); }
   } finally { spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" }); }
   await look();
   if (!row("web").container || row("web").container.state !== "running") { const r = run(await store.prepareStack(NAME, "up")); assert.equal(r.status, 0, r.stderr); await look(); }

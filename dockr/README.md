@@ -10,7 +10,7 @@ A dialog that lists Docker containers and sets which checkout each compose servi
 - **Dashboard.** A second tab with CPU, memory, network and disk in all, their history, every container's use, what needs a look, and Docker's disk use.
 - **Container actions.** Start, stop, restart, rebuild the image, open a terminal, copy the name, ID or image.
 - **Container window.** Logs with search (plain or `/regex/`), follow and timestamps. Inspect. CPU, memory, network and disk Stats.
-- **Group actions.** Start all, stop all, every container's logs in one stream, and Remove containers, which asks first.
+- **Group actions.** Start all, stop all, every container's logs in one stream, and Remove, for a group or one container, which asks first and keeps volumes.
 - **Links.** A container's configured links or published ports open in the browser.
 - **Checkout picker.** Move a service to one of its worktrees, or check a branch with no worktree out in the main checkout. Each choice says whether it costs a recreate or a rebuild, and Undo goes back. It offers to move the other services that have a worktree on the same branch.
 - **Failures explained.** The row says why a container failed, with its last three log lines. Three exits in a minute show as a restart loop. A building or booting service shows the step it is on.
