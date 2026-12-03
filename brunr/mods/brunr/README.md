@@ -500,6 +500,16 @@ The gear or `,` opens them:
 - The last Run is held in memory, in module code, so it outlives the dialog.
 - Runs and Responses are never written to disk. The report and progress files are the only exception, and they live for the length of one Run.
 
+## WSL mode
+
+When Settings > Machines runs This computer in a WSL distro (Herdr 0.1.19 or later), this computer is Linux for Brunr, though the window is Windows:
+
+- `bru`, file listings and the trash are the Linux ones: plain `bru` through `sh`, `sh` listings and `gio trash`. There is no Recycle Bin from WSL mode.
+- A path on this computer given in Windows form (`C:\dev\shop` or `C:/dev/shop`), in `brunr.json` or a workspace file, is used as `/mnt/c/dev/shop`. Paths compare with case.
+- The default workspace is `~/.config/bruno/default-workspace/workspace.yml` in the distro. When it is missing, Bruno's Windows one under the Windows user folder (taken from the app home, as `/mnt/c/Users/<you>/...`) is used.
+- Open Bruno starts `bruno` on the distro's PATH, else the Windows `Bruno.exe` through `cmd.exe`.
+- A Collection under `/mnt/<drive>/` is watched as on Windows. Herdr cannot watch a folder only in the distro (such as `~/x` or `/tmp/x`), so Brunr compares that folder's files (path, modified time, size, with `find`) every 3 s while the window is visible, and reloads when they differ.
+
 ## Limits
 
 - Requests with prompt variables are skipped by the CLI.

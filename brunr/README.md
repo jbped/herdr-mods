@@ -24,7 +24,7 @@ A dialog that lists your Bruno Collections as a tree, edits the selected Request
 - Herdr.
 - The Bruno CLI (`npm i -g @usebruno/cli`, which needs Node 18 or later) on every Machine that holds a Collection.
 - Bruno desktop is optional. Its workspace file is where Collections on this computer are found.
-- It runs `bru`, `node` and a file-listing command (`sh`, or `powershell` on Windows) on a Collection's Machine. On another Machine it also runs `cat` and `rm`. A delete runs the system trash: PowerShell's Recycle Bin call on Windows, `trash` on macOS and `gio trash` on Linux. Open Bruno starts the desktop app.
+- It runs `bru`, `node` and a file-listing command (`sh`, or `powershell` on Windows) on a Collection's Machine. On another Machine it also runs `cat` and `rm`. A delete runs the system trash: PowerShell's Recycle Bin call on Windows, `trash` on macOS and `gio trash` on Linux. Open Bruno starts the desktop app. When This computer runs in WSL, it runs the Linux programs there, and reads a Collection folder that is only in the distro with `find` every 3 s.
 - It reads Collection files, Bruno desktop's `workspace.yml` and `brunr.json`. It writes the files you save, create, move or delete inside a Collection on this computer, and a temporary report file per Run. It reads `.env` only in its editor.
 - A Run sends the Collection's requests to whatever they point at.
 
