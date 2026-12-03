@@ -1,4 +1,8 @@
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import {
   windowsHere, windowsForm, linuxForm, openCommand, outsidePath, obsidianUrl, copyCommand, pollsVault,
@@ -110,10 +114,25 @@ test("only a Linux-only vault in WSL mode is polled", () => {
   assert.equal(pollsVault(WSL, "/mnt/c/Users/me/vault"), false);
   assert.equal(pollsVault(WSL, "/mnt/c"), false);
   assert.equal(pollsVault(WSL, "C:/Users/me/vault"), false);
+  assert.equal(pollsVault(WSL, "C:\\Users\\me\\vault"), false);
+  assert.equal(pollsVault(WSL, "/mnt/D/vault"), true);
   assert.equal(pollsVault(WIN, "C:/Users/me/vault"), false);
   assert.equal(pollsVault(WIN, "//wsl.localhost/Ubuntu/home/me/vault"), false);
   assert.equal(pollsVault(LINUX, "/home/me/vault"), false);
   assert.equal(pollsVault(MAC, "/Users/me/vault"), false);
+});
+
+// review RF9: the same Linux form readPlan reads by, so a Windows drive given by its WSL share path is
+// watched like the drive.
+test("a Windows drive is watched in any path form, as readPlan reads it with fs", () => {
+  for (const v of ["//wsl.localhost/Ubuntu/mnt/c/x", "\\\\wsl$\\Ubuntu\\mnt\\c\\x", "//WSL.LOCALHOST/ubuntu/mnt/d"]) {
+    assert.equal(readPlan(WSL, v).fs, true, v);
+    assert.equal(pollsVault(WSL, v), false, v);
+  }
+  assert.equal(pollsVault(WSL, "//wsl.localhost/Debian/mnt/c/x"), true);
+  for (const v of ["/home/me/v", "/mnt/D/v", "//wsl.localhost/Ubuntu/home/me/v", "C:/v", "/mnt/c/v", "//wsl.localhost/Ubuntu/mnt/c/x"]) {
+    assert.equal(pollsVault(WSL, v), !readPlan(WSL, v).fs, v);
+  }
 });
 
 test("a rejected watch falls back to polling in WSL mode only", () => {
@@ -127,8 +146,25 @@ test("a rejected watch falls back to polling in WSL mode only", () => {
 test("the listing runs find on the Linux path, skipping what the walk skips", () => {
   const [cmd, args] = listCommand(WSL, "//wsl.localhost/Ubuntu/home/me/v");
   assert.equal(cmd, "find");
-  assert.deepEqual(args, ["/home/me/v", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune",
-    "-o", "!", "-type", "d", "-printf", "%P\\t%s\\t%T@\\n"]);
+  assert.deepEqual(args, ["-H", "/home/me/v", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune",
+    "-o", "!", "-type", "d", "-printf", "%s\\t%T@\\t%P\\0"]);
+});
+
+// The real find, where this machine has GNU find: a vault folder that is a symlink lists its
+// files (review RF7), and a newline or tab in a name stays in the name (review RF8).
+test("find lists a symlinked vault and keeps newlines and tabs in names", { skip: process.platform !== "linux" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "vaultr-"));
+  try {
+    mkdirSync(join(dir, "v", "sub"), { recursive: true });
+    mkdirSync(join(dir, "v", ".obsidian"));
+    for (const f of ["plain.md", "a\nb.md", "tab\there.md", "sub/x.md", ".obsidian/skip.md"]) writeFileSync(join(dir, "v", f), "x");
+    symlinkSync(join(dir, "v"), join(dir, "link"));
+    const [cmd, args] = listCommand(LINUX, join(dir, "link"));
+    const m = parseListing(execFileSync(cmd, args, { encoding: "utf8" }));
+    assert.deepEqual([...m.keys()].sort(), ["a\nb.md", "plain.md", "sub/x.md", "tab\there.md"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a vault is read by fs as given outside WSL mode", () => {
@@ -153,15 +189,34 @@ test("in WSL mode a vault on a Windows drive is read by fs in C: form, any other
 });
 
 test("a listing parses into paths with their size and time", () => {
-  const m = parseListing("a.md\t10\t1700000000.5\nsub dir/b c.md\t0\t1700000001.0\n\nodd\tname.md\t3\t1.0\n");
-  assert.deepEqual([...m], [["a.md", "10 1700000000.5"], ["sub dir/b c.md", "0 1700000001.0"], ["odd\tname.md", "3 1.0"]]);
+  const m = parseListing("10\t1700000000.5\ta.md\0" + "0\t1700000001.0\tsub dir/b c.md\0\0" + "3\t1.0\todd\tname.md\0"
+    + "4\t2.0\ta\nb.md\0" + "5\t3.0\t\ttab\tand\nline\n.md\0");
+  assert.deepEqual([...m], [["a.md", "10 1700000000.5"], ["sub dir/b c.md", "0 1700000001.0"], ["odd\tname.md", "3 1.0"],
+    ["a\nb.md", "4 2.0"], ["\ttab\tand\nline\n.md", "5 3.0"]]);
+});
+
+test("random names with newlines and tabs read back from a listing as written", () => {
+  const parts = ["a", "é", " ", "\t", "\n", "\r", "/", ".", "\\", "$", "日", "😀", "1", "\t1\t"];
+  let seed = 11;
+  const rand = (n) => ((seed = (seed * 1103515245 + 12345) % 2147483648) % n);
+  for (let i = 0; i < 5000; i++) {
+    const rows = new Map();
+    for (let k = 1 + rand(5); k > 0; k--) {
+      let name = "";
+      for (let j = 1 + rand(8); j > 0; j--) name += parts[rand(parts.length)];
+      rows.set(name, `${rand(9999)} ${rand(9999)}.${rand(99)}`);
+    }
+    const text = [...rows].map(([p, st]) => `${st.replace(" ", "\t")}\t${p}\0`).join("");
+    assert.deepEqual(parseListing(text), rows);
+  }
 });
 
 test("changed paths are the added, removed and changed files, below the vault", () => {
-  const a = parseListing("a.md\t1\t1\nb.md\t1\t1\nc.md\t1\t1\n");
-  const b = parseListing("a.md\t1\t1\nb.md\t2\t1\nd.md\t1\t1\n");
+  const L = (rows) => parseListing(rows.map(([p, s]) => `${s}\t1\t${p}\0`).join(""));
+  const a = L([["a.md", 1], ["b.md", 1], ["c.md", 1]]);
+  const b = L([["a.md", 1], ["b.md", 2], ["d.md", 1]]);
   assert.deepEqual(changedPaths("/home/me/v", a, b).sort(), ["/home/me/v/b.md", "/home/me/v/c.md", "/home/me/v/d.md"]);
-  assert.deepEqual(changedPaths("/home/me/v", a, parseListing("c.md\t1\t1\nb.md\t1\t1\na.md\t1\t1\n")), []);
+  assert.deepEqual(changedPaths("/home/me/v", a, L([["c.md", 1], ["b.md", 1], ["a.md", 1]])), []);
   assert.deepEqual(changedPaths("/home/me/v", a, a), []);
 });
 

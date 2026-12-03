@@ -77,27 +77,27 @@ export function copyFailed(env, r) {
 
 // Whether the vault is polled instead of watched, in WSL mode only: watchFolder never fires for a
 // folder in WSL's own files, and a watch that rejected (too many folders) polls too. A Windows
-// drive, in either path form, is watched.
+// drive, in any path form readPlan reads it by, is watched.
 export function pollsVault(env, vault, rejected = false) {
   if (!wslMode(env)) return false;
-  const p = slashed(vault);
-  return rejected || (!DRIVE.test(p) && !MNT.test(p));
+  return rejected || !MNT.test(linuxForm(vault, env.wsl));
 }
 
 // Everything below the vault that is not a folder, with its size and time, skipping what the walk
-// skips. It is the file list of a vault read by Linux path, and the poll's signature. -> [program, args]
+// skips. It is the file list of a vault read by Linux path, and the poll's signature. -H follows the
+// vault folder when it is a symlink, not links below it. Each record ends in NUL and the path comes
+// last, so no name can split a record. -> [program, args]
 export function listCommand(env, vault) {
-  return ["find", [linuxForm(vault, env.wsl), "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune",
-    "-o", "!", "-type", "d", "-printf", "%P\\t%s\\t%T@\\n"]];
+  return ["find", ["-H", linuxForm(vault, env.wsl), "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune",
+    "-o", "!", "-type", "d", "-printf", "%s\\t%T@\\t%P\\0"]];
 }
 
 // listCommand's output -> Map of path below the vault -> "size time".
 export function parseListing(text) {
   const out = new Map();
-  for (const line of text.split("\n")) {
-    const f = line.split("\t");
-    if (f.length < 3) continue;
-    out.set(f.slice(0, -2).join("\t"), `${f[f.length - 2]} ${f[f.length - 1]}`);
+  for (const rec of text.split("\0")) {
+    const m = /^([^\t]*)\t([^\t]*)\t([^]+)$/.exec(rec);
+    if (m) out.set(m[3], `${m[1]} ${m[2]}`);
   }
   return out;
 }
