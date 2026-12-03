@@ -27,6 +27,7 @@ See the open questions, risks and decisions your agents logged for a ticket, and
 - `o` opens notes in the Vaultr mod, when it is installed. On a web link it runs the system's opener (`rundll32`, `open` or `xdg-open`).
 - It uses Vaultr's vault when Vaultr is set up, else it asks for the folder once.
 - It binds `ctrl-shift-s`. Check that your `keys.json` does not already use it.
+- The `decision` skill needs Node and a clone of this repo, and writes only `decisions.md` files in the vault.
 
 ## Install
 
@@ -40,7 +41,8 @@ Or by hand:
 
 1. Copy `mods/command-centr/` to `~/.config/herdr-app/mods/`.
 2. Merge `keys.json` into `~/.config/herdr-app/keys.json`. It binds `ctrl-shift-s`.
-3. Run `herdr-app check ~/.config/herdr-app/mods/command-centr`.
+3. Optional: for Claude Code, link the skill with `ln -s <clone>/command-centr/skill ~/.claude/skills/decision`.
+4. Run `herdr-app check ~/.config/herdr-app/mods/command-centr`.
 
 ## Use
 
@@ -66,4 +68,4 @@ Press `ctrl-shift-s`. Without a vault, press `v` and pick your vault folder. Cli
 | `?` | every key |
 | `escape` | close the menu or ask, leave the Evidence, clear the search, reset the filters, then close |
 
-Every key, the tab and pane commands, how a ticket is found, how Evidence links resolve and the limits: [`mods/command-centr/README.md`](mods/command-centr/README.md).
+Every key, the tab and pane commands, how a ticket is found, how Evidence links resolve, the agent skill's command and the limits: [`mods/command-centr/README.md`](mods/command-centr/README.md).

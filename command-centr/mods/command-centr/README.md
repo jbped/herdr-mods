@@ -236,6 +236,35 @@ The footer shows `j/k move · / search · s settle · x supersede · n new · t 
 | `u` hides everything | Nothing unseen. Press u to show all. |
 | The search matches nothing | Nothing matches "<q>". Press Escape to clear. |
 
+## Agent skill
+
+The share's `skill/` folder holds the `decision` skill: `SKILL.md`, which tells an agent when and how to log an Item, and `decision.mjs`, the command it runs. The command needs Node, not Herdr, and imports `register.js`, `evidence.js` and `actions.js` from this folder, so it runs from a clone of the repo. For Claude Code, link it with `ln -s <clone>/command-centr/skill ~/.claude/skills/decision`.
+
+```sh
+node decision.mjs --vault <path> [--ticket <id>] [--json] <command> ...
+```
+
+The ticket defaults to the leading digits of the git branch (`<id>-<slug>`), else of a `.worktrees/<id>-` folder in the working path. Its folder is the one `<repo>/<id>-<slug>` folder of the vault that matches `^\d{4,6}-[a-z0-9]`.
+
+| Command | Does | Writes |
+|---|---|---|
+| `find` | Prints the Register's path, or `none <ticket folder>`. | nothing |
+| `add <D\|Q\|O\|F\|R> "<sentence>" --evidence "<link>" [--status open\|settled] [--date YYYY-MM-DD]` | Adds one Item with the next Code, after the table. Status defaults to `settled` for D and F, `open` for Q, O and R, and the date to today. With no `decisions.md`, it creates one: front matter `ticket` and `type: decisions`, `# <id> decisions`, then the table header. | one row |
+| `set <code> <open\|settled\|"superseded by <code>">` | Changes that Item's Status, and its date to today. A superseding Code must be a readable Item. | one row |
+
+A wikilink in `--evidence` must resolve, by the rules under Evidence, to a note in the vault whose heading exists. A path or web link is written as given. An alias typed as `|` or `\|` is written `\|`.
+
+Every write re-reads the file, computes the row from that read, reads again and starts over when the file changed (at most 3 times), writes, then reads back: the row must parse with the same Code, Status, date, sentence and Evidence exactly once, and every other line must still be there.
+
+| Exit | Means |
+|---|---|
+| 0 | Done. Prints the row (and `created <path>` for a new Register). |
+| 1 | Usage, or an invalid row. Nothing was written. |
+| 2 | No ticket folder, or the ticket in more than one folder (the candidates are printed). |
+| 3 | The write could not be confirmed: the file kept changing, the read-back did not match, or the write failed. Prints the row and the path. |
+
+`--json` prints the same facts as one object: `ok`, `action`, `path`, `code`, `row`, `created`, or `ok: false` with `exit` and `error`. `scan` and `backfill` are coming.
+
 ## Limits
 
 - A row written by hand, not by Command Centr, with an unclosed backtick in its sentence and a backtick in its Evidence reads as one cell: the sentence's backtick pairs with the Evidence's. Reading cannot tell which cell such a backtick belongs to. A row Command Centr writes escapes the unclosed backtick.
