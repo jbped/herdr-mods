@@ -217,6 +217,8 @@ export async function readCollection(machine, root) {
 
 /** How often a Linux-only folder is compared in WSL mode, in ms. */
 export const POLL_EVERY = 3000;
+/** Checks a polled folder gets to list once before its watch rejects: the first and 3 ticks, about 9 s. */
+export const FIRST_TRIES = 4;
 
 /**
  * A pending watch on a folder on this computer: resolves with the changed paths. Has cancel().
@@ -258,27 +260,31 @@ async function treeState(dir) {
 
 /**
  * watchFolder's shape backed by a timer. Ticks are skipped while the window is hidden, the timer
- * still runs. cancel() resolves with []. A folder that cannot be listed at the start rejects and
- * stops the timer, so its check runs once.
+ * still runs. cancel() resolves with []. Until a folder lists once, each tick checks it again, so a
+ * folder briefly gone (a branch switch) or a slow first check is still watched. After FIRST_TRIES
+ * failed checks in a row it rejects and stops the timer.
  */
 function pollFolder(dir, timer) {
-  let before = null, busy = true, done = false, resolve = (_v) => {}, reject = (_e) => {};
+  let before = null, misses = 0, busy = true, done = false, resolve = (_v) => {}, reject = (_e) => {};
   const promise = /** @type {any} */ (new Promise((res, rej) => { resolve = res; reject = rej; }));
+  const finish = (paths, error = null) => { if (done) return; done = true; try { task?.cancel(); } catch {} if (error) reject(error); else resolve(paths); };
+  const check = () => treeState(dir).then((now) => {
+    if (done) return;
+    if (before == null) {
+      if (now != null) before = now;
+      else if (++misses >= FIRST_TRIES) finish([], new Error(`Cannot list ${dir}`));
+      return;
+    }
+    if (now == null) return;
+    const changed = changedPaths(before, now);
+    if (changed.length) finish(changed.map((p) => `${dir}/${p}`));
+  }).finally(() => { busy = false; });
   const task = timer.every(POLL_EVERY, () => {
     if (busy || done || hostWindow()?.visible === false) return;
     busy = true;
-    treeState(dir).then((now) => {
-      if (done || now == null) return;
-      if (before == null) { before = now; return; }
-      const changed = changedPaths(before, now);
-      if (changed.length) finish(changed.map((p) => `${dir}/${p}`));
-    }).finally(() => { busy = false; });
+    check();
   });
-  const finish = (paths, error = null) => { if (done) return; done = true; try { task?.cancel(); } catch {} if (error) reject(error); else resolve(paths); };
-  treeState(dir).then((now) => {
-    before = now;
-    if (now == null) finish([], new Error(`Cannot list ${dir}`));
-  }).finally(() => { busy = false; });
+  check();
   promise.cancel = () => finish([]);
   return promise;
 }
