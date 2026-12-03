@@ -20,7 +20,7 @@ Finds where each of your mods came from on GitHub, tells you when one has an upd
 
 ## Needs
 
-- Herdr and git. Sources are GitHub repos. The GitHub CLI (`gh`) is optional.
+- Herdr and git. Sources are GitHub repos. The GitHub CLI (`gh`) is optional. Works in Herdr's WSL mode, with the distro's git and gh.
 - It runs `git hash-object` on the files in your mods folder, and `gh auth token` when it starts. The token stays in memory and is sent only to api.github.com.
 - It reads `installed.json` and each mod's `README.md`, and writes `moddr.json` in the Herdr config folder.
 - An update or restore rewrites that mod's folder. It downloads the source with `git clone`, and keeps the last 3 backups and the drift folders in `data/moddr/`.

@@ -3,13 +3,16 @@
 //
 // moddr.json: { "token"?: "<GitHub token>", "mods": { "<name>": { source, installed, tracked, check } } }
 // The person may add "token" by hand; it wins over gh's. Moddr keeps every field it does not know.
-import { appHome, exec, readTextFile, window as win, writeTextFile } from "herdr";
+import { appHome, exec, readTextFile, settings, window as win, writeTextFile } from "herdr";
 import * as fs from "fs/promises";
 import { ignored } from "./track.js";
+import { argPath, isWindowsHere, openCommand } from "./platform.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 export const filePath = () => `${appHome()}/moddr.json`;
 export const modsDir = () => `${appHome()}/mods`;
+/** Programs on this computer are Windows ones: false in Herdr's WSL mode. */
+export const windowsHere = () => isWindowsHere(win(), settings());
 
 // The file's text as last read or written: the expected text of the next write.
 let known;
@@ -56,12 +59,11 @@ export async function ghToken() {
   }
 }
 
-/** Opens a GitHub URL in the system browser. rundll32 gets it as one argument, so nothing in it
- *  reaches a shell. */
+/** Opens a GitHub URL in the window's system browser. rundll32.exe gets it as one argument, so
+ *  nothing in it reaches a shell. */
 export function openUrl(url) {
   if (!/^https:\/\/github\.com\/[^\s"'<>]+$/.test(url)) return;
-  const p = win()?.platform;
-  const [cmd, args] = p === "windows" ? ["rundll32", ["url.dll,FileProtocolHandler", url]] : p === "macos" ? ["open", [url]] : ["xdg-open", [url]];
+  const [cmd, args] = openCommand(url, win()?.platform);
   exec(cmd, args).catch(() => null);
 }
 
@@ -103,7 +105,7 @@ export async function filesIn(root) {
   const paths = await list(root);
   if (!paths.length) return {};
   let r;
-  try { r = await exec("git", ["hash-object", "--no-filters", "--", ...paths], { cwd: root, timeout: 20000 }); } catch { throw new Error("git could not be run. Moddr needs git to compare files"); }
+  try { r = await exec("git", ["hash-object", "--no-filters", "--", ...paths], { cwd: argPath(root, windowsHere()), timeout: 20000 }); } catch { throw new Error("git could not be run. Moddr needs git to compare files"); }
   if (r.code !== 0) throw new Error(`git hash-object failed: ${(r.stderr || r.stdout || "").trim().slice(0, 200)}`);
   const shas = r.stdout.trim().split(/\r?\n/);
   if (shas.length !== paths.length) throw new Error("git hash-object answered with the wrong number of lines");

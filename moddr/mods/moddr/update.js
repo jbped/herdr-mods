@@ -6,11 +6,12 @@
 // the ones that differ.
 //
 // Herdr's fs.writeFile writes 0 bytes for binary data, so text files are written as text and
-// every other file is copied by the system (cmd's copy on Windows, cp elsewhere).
+// every other file is copied by the system (cmd's copy on Windows, cp elsewhere, WSL mode included).
 import { appHome, exec, knownAgents, machines, run, focused, spaces } from "herdr";
 import * as fs from "fs/promises";
 import * as store from "./store.js";
 import { sourceUrl, writePlan } from "./track.js";
+import { argPath, copyCommand, placePath } from "./platform.js";
 
 const TEXT = /\.(m?js|cjs|json|md|svg|txt|css|ts|html|toml|ya?ml|csv)$/i;
 const KEEP_BACKUPS = 3;
@@ -18,8 +19,9 @@ export const PAUSE = 1500; // ms between two writes into a live mod folder
 
 export const dataDir = () => `${appHome()}/data/moddr`;
 export const backupsDir = (name) => `${dataDir()}/backups/${name}`;
-const windows = () => /^[A-Za-z]:[\\/]/.test(appHome());
-const native = (p) => (windows() ? p.replace(/\//g, "\\") : p);
+// The app runs on Windows (appHome() is a drive path), in either mode.
+const appOnWindows = () => /^[A-Za-z]:[\\/]/.test(appHome());
+const windowsHere = store.windowsHere;
 const parent = (p) => p.replace(/[\\/][^\\/]*$/, "");
 
 async function exists(p) {
@@ -30,9 +32,8 @@ async function exists(p) {
 export async function copyFile(src, dst) {
   await fs.mkdir(parent(dst), { recursive: true });
   if (TEXT.test(src)) { await fs.writeFile(dst, await fs.readFile(src, "utf8")); return; }
-  const r = windows()
-    ? await exec("cmd", ["/c", "copy", "/y", native(src), native(dst)], { timeout: 20000 })
-    : await exec("cp", [src, dst], { timeout: 20000 });
+  const [cmd, args] = copyCommand(src, dst, windowsHere());
+  const r = await exec(cmd, args, { timeout: 20000 });
   if (r.code !== 0) throw new Error(`Copying ${src} failed: ${(r.stderr || r.stdout).trim().slice(0, 200)}`);
 }
 
@@ -63,13 +64,14 @@ export async function stage(src, dir) {
     return r.stdout.trim();
   };
   const url = `https://github.com/${src.owner}/${src.repo}.git`;
+  const at = argPath(dir, windowsHere());
   // Byte for byte: a Windows git would otherwise write CRLF line endings, and every file would
   // then differ from its source.
   const raw = ["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
-  await git([...raw, "clone", "--depth", "1", "--filter=blob:none", "--no-checkout", "--quiet", "--config", "core.autocrlf=false", ...(src.ref ? ["--branch", src.ref] : []), url, dir], "Downloading the source");
-  if (src.path) await git(["-C", dir, "sparse-checkout", "set", "--no-cone", `/${src.path}/`], "Choosing the mod's folder");
-  await git([...raw, "-C", dir, "checkout", "--quiet"], "Checking out the source");
-  const sha = await git(["-C", dir, "rev-parse", "HEAD"], "Reading the commit");
+  await git([...raw, "clone", "--depth", "1", "--filter=blob:none", "--no-checkout", "--quiet", "--config", "core.autocrlf=false", ...(src.ref ? ["--branch", src.ref] : []), url, at], "Downloading the source");
+  if (src.path) await git(["-C", at, "sparse-checkout", "set", "--no-cone", `/${src.path}/`], "Choosing the mod's folder");
+  await git([...raw, "-C", at, "checkout", "--quiet"], "Checking out the source");
+  const sha = await git(["-C", at, "rev-parse", "HEAD"], "Reading the commit");
   const root = src.path ? `${dir}/${src.path}` : dir;
   if (!(await exists(`${root}/main.js`))) throw new Error(`The source has no main.js at ${src.path || "its root"} any more`);
   return { root, sha };
@@ -134,12 +136,10 @@ export async function restore(name, from, { wait, onStep = () => {} }) {
 
 // ---- The drift space ----
 
-/** C:\Users\me\x as WSL sees it: /mnt/c/Users/me/x. */
-const wslPath = (p) => p.replace(/^([A-Za-z]):[\\/]/, (_m, d) => `/mnt/${d.toLowerCase()}/`).replace(/\\/g, "/");
-
 /** Where an agent can run for the person: the focused space's machine first, then this
  *  computer, then the others. A machine counts when an agent is installed there and it can see
- *  this computer's files (this computer, or WSL on it). Returns { machine, agent, path } or null. */
+ *  this computer's files (this computer, or WSL on it). In WSL mode this computer is Linux and
+ *  gets the /mnt/<d>/ path. Returns { machine, agent, path } or null. */
 async function agentPlace() {
   const dir = appHome();
   const focusedMachine = spaces().find((s) => s.id === focused()?.space)?.machine ?? null;
@@ -148,10 +148,9 @@ async function agentPlace() {
   for (const machine of order) {
     if (tried.has(machine)) continue;
     tried.add(machine);
-    let path = dir;
+    let path = placePath(dir, machine, windowsHere());
     if (machine !== null) {
-      if (!windows()) continue;
-      path = wslPath(dir);
+      if (!appOnWindows()) continue;
       const r = await exec("test", ["-d", path], { on: machine, timeout: 15000 }).catch(() => null);
       if (r?.code !== 0) continue;
     }
@@ -222,10 +221,11 @@ export async function openDrift(name, entry, { onStep = () => {} } = {}) {
   await rmTree(`${dir}/.source`).catch(() => {});
   onStep("Backing up your files");
   const backupDir = await backup(name, "drift");
-  const diff = await exec("git", ["diff", "--no-index", "--no-color", "local", "upstream"], { cwd: dir, timeout: 30000 }).catch(() => null);
-  const stat = await exec("git", ["diff", "--no-index", "--stat", "local", "upstream"], { cwd: dir, timeout: 30000 }).catch(() => null);
+  const cwd = argPath(dir, windowsHere());
+  const diff = await exec("git", ["diff", "--no-index", "--no-color", "local", "upstream"], { cwd, timeout: 30000 }).catch(() => null);
+  const stat = await exec("git", ["diff", "--no-index", "--stat", "local", "upstream"], { cwd, timeout: 30000 }).catch(() => null);
   await fs.writeFile(`${dir}/drift.diff`, diff?.stdout ?? "");
-  const conv = (p) => (place.machine !== null ? wslPath(p) : native(p));
+  const conv = (p) => placePath(p, place.machine, windowsHere());
   const agentsMd = `${appHome()}/AGENTS.md`;
   await fs.writeFile(`${dir}/BRIEF.md`, brief({
     name, entry,

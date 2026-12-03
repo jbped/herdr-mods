@@ -101,7 +101,7 @@ Reinstalling a mod needs no step in Moddr: the next check finds the new files' v
 3. Only files that differ are written, one at a time with 1.5 seconds between: other files first, then `.js` modules, then `mod.json`, then `main.js`. Files gone upstream are removed. Herdr reloads the mod on every write, and a burst of writes has crashed it.
 4. The mod is checked again. It should read "up to date".
 
-Text files are written by Moddr. Other files (images, fonts, extensionless files) are copied with `cmd /c copy` on Windows and `cp` elsewhere, because Herdr's `fs.writeFile` writes nothing for binary data.
+Text files are written by Moddr. Other files (images, fonts, extensionless files) are copied with `cmd /c copy` on Windows and `cp` elsewhere (Herdr's WSL mode included, with `/mnt/<drive>/` paths), because Herdr's `fs.writeFile` writes nothing for binary data.
 
 Moddr cannot update itself: the first write would reload it mid-update. Its row has no Update button. Copy its folder from the source by hand.
 
@@ -115,7 +115,7 @@ An update does not change your `keys.json` or layout. When a mod's install steps
 
 `a`, or Discuss drift, on a tracked mod that is not up to date:
 
-1. Finds an agent: the first installed one in Herdr's agent list (most used first), on the focused space's machine when that machine can see this computer's files (WSL on Windows), else on this computer.
+1. Finds an agent: the first installed one in Herdr's agent list (most used first), on the focused space's machine when that machine can see this computer's files (WSL on Windows), else on this computer. In Herdr's WSL mode this computer is the distro, so the space folder and the paths in `BRIEF.md` are `/mnt/<drive>/` paths.
 2. Prepares `data/moddr/drift/<name>/`: `local/` (a copy of your files), `upstream/` (the source's newest files), `drift.diff` (`git diff --no-index local upstream`) and `BRIEF.md` (the source, versions, commits, edited files, the live folder, a fresh backup, and the safe way to write into a live mod).
 3. Opens a space named "<name> drift" there, with the agent asked to read `BRIEF.md`, explain the drift and recommend what to do, and not to change the live folder until you say so.
 
@@ -129,7 +129,7 @@ GitHub requests use the first of:
 2. The token `gh auth token --hostname github.com` prints, when the GitHub CLI is installed and signed in where Herdr runs. The list asks each time it opens, the badge before its first refresh. The token is kept in memory only.
 3. Nothing: unsigned requests, 60 an hour (10 searches a minute), public repos only.
 
-The list's footer ends with which one is in use. On Windows, gh must be installed on Windows itself: a gh inside WSL is not seen.
+The list's footer ends with which one is in use. On Windows, gh must be installed on Windows itself: a gh inside WSL is not seen. In Herdr's WSL mode (Settings > Machines, This computer in a WSL distro) it is the other way round: gh and git are the distro's.
 
 ## moddr.json
 
