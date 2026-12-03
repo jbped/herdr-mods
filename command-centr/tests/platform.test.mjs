@@ -22,7 +22,7 @@ test("a web link opens with rundll32.exe on Windows, in both modes, else open or
 test("a /mnt/<drive>/ path takes its drive form, which Herdr's fs reads in WSL mode; others stay", () => {
   assert.equal(driveForm("/mnt/c/Users/me/vault"), "C:/Users/me/vault");
   assert.equal(driveForm("/mnt/d/v/a b"), "D:/v/a b");
-  assert.equal(driveForm("/mnt/c"), "C:/");
-  assert.equal(driveForm("/mnt/c/"), "C:/");
+  assert.equal(driveForm("/mnt/c"), "C:");
+  assert.equal(driveForm("/mnt/c/"), "C:");
   for (const p of ["C:/Users/me/vault", "/home/me/vault", "/mnt/wsl/x", "/mnt/cc/x", "//wsl.localhost/Ubuntu/home", null]) assert.equal(driveForm(p), p);
 });

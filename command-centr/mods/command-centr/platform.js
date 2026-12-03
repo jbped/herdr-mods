@@ -18,5 +18,7 @@ export function opener(platform, url) {
 // Herdr's fs (readdir, exists) reads only Windows paths, though readTextFile reads every form.
 export function driveForm(path) {
   const m = /^\/mnt\/([a-z])(?:\/(.*))?$/i.exec(String(path ?? ""));
-  return m ? `${m[1].toUpperCase()}:/${(m[2] ?? "").replace(/\/+$/, "")}` : path;
+  if (!m) return path;
+  const rest = (m[2] ?? "").replace(/\/+$/, "");
+  return `${m[1].toUpperCase()}:${rest ? `/${rest}` : ""}`;
 }
