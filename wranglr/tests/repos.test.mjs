@@ -4,8 +4,8 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fake, execCalls, reset } from "herdr";
-import { identityOf, resolveRepo, makeResolver } from "../mods/wranglr/repos.js";
+import { fake, execCalls, win, reset } from "herdr";
+import { identityOf, resolveRepo, makeResolver, git as modGit, windowsHere } from "../mods/wranglr/repos.js";
 
 const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" });
 let tmp;
@@ -114,4 +114,16 @@ test("resolver: at most 4 resolves run at once", async () => {
   await r.settled();
   assert.equal(max, 4);
   assert.equal(execCalls.length, 10);
+});
+
+test("git: a / path on Windows goes through wsl.exe, and runs plainly when This computer is WSL", async () => {
+  fake.exec = () => Promise.resolve({ code: 0, stdout: "", stderr: "" });
+  win.platform = "windows";
+  assert.equal(windowsHere(), true);
+  await modGit(["status"], { cwd: "/mnt/c/r" });
+  assert.deepEqual([execCalls[0].cmd, execCalls[0].args], ["wsl.exe", ["--cd", "/mnt/c/r", "-e", "git", "status"]]);
+  win.wsl = "Ubuntu";
+  assert.equal(windowsHere(), false);
+  await modGit(["status"], { cwd: "/mnt/c/r" });
+  assert.deepEqual([execCalls[1].cmd, execCalls[1].args, execCalls[1].cwd], ["git", ["status"], "/mnt/c/r"]);
 });

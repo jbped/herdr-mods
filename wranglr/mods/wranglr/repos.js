@@ -1,6 +1,6 @@
 // Which Repo a directory is in, on one Machine. Identity is the normalised remote URL, so ssh and
 // https clones, linked worktrees and copies on other Machines are the same Repo.
-import { exec, window } from "herdr";
+import { exec, window, settings } from "herdr";
 
 const baseName = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop() ?? "";
 
@@ -37,11 +37,15 @@ function normalise(p) {
 }
 const isAbsolute = (p) => /^(?:[A-Za-z]:)?[\\/]/.test(p);
 
+/** True when this computer's programs and paths are Windows ones. From Herdr 0.1.19 "This computer"
+ *  can be a WSL distro (settings().wsl): the window is still on Windows, and programs and paths are Linux. */
+export const windowsHere = () => window().platform === "windows" && !settings()?.wsl;
+
 /** git on that Machine. On Windows here, a WSL path (starting with /) runs WSL's git through wsl.exe. */
 export function git(args, { cwd, machine = null, timeout } = {}) {
   const t = timeout ? { timeout } : {};
   if (machine) return exec("git", args, { ...(cwd ? { cwd } : {}), on: machine, ...t });
-  if (cwd && cwd.startsWith("/") && window().platform === "windows") return exec("wsl.exe", ["--cd", cwd, "-e", "git", ...args], t);
+  if (cwd && cwd.startsWith("/") && windowsHere()) return exec("wsl.exe", ["--cd", cwd, "-e", "git", ...args], t);
   return exec("git", args, { ...(cwd ? { cwd } : {}), ...t });
 }
 

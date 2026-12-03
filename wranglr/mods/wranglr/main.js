@@ -13,7 +13,7 @@ import {
 } from "herdr";
 import { emptyState, mkey, clonedMap, arrange, act, workspaceHome } from "./model.js";
 import { parseConfig, loadConfig, settingError, groupError, DEFAULT_SETTINGS } from "./config.js";
-import { makeResolver } from "./repos.js";
+import { makeResolver, windowsHere } from "./repos.js";
 import { loadState, makeSaver } from "./store.js";
 import { writeWorkspaceFile } from "./workspacefile.js";
 import { runEffects } from "./effects.js";
@@ -321,7 +321,7 @@ export default class Wranglr extends View {
     return {
       spaces: sp, machines: ms, repos, titles,
       focus: focused()?.space ?? null,
-      local: { home: home(), windows: window().platform === "windows" },
+      local: { home: home(), windows: windowsHere() },
       cloned: clonedMap(this.config, this.state),
     };
   }
@@ -424,7 +424,7 @@ export default class Wranglr extends View {
     const key = JSON.stringify([cloned, this.configText ?? null, ready]);
     if (key === this.filesKey) return;
     this.filesKey = key;
-    const local = { home: home(), windows: window().platform === "windows" };
+    const local = { home: home(), windows: windowsHere() };
     const jobs = [];
     for (const ws of this.config.workspaces)
       for (const mk of ready) {

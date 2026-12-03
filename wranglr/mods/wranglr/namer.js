@@ -1,5 +1,5 @@
 // Asks a small model for one to four words naming a space's work, from its branch and agent title.
-import { exec, window } from "herdr";
+import { exec, window, settings } from "herdr";
 
 export function namePrompt(branch, title) {
   return [
@@ -25,7 +25,8 @@ export async function askName(branch, title) {
   try {
     r = await exec("claude", ["-p", prompt, "--model", "haiku"], { timeout: 60000 });
   } catch {
-    if (window().platform !== "windows") return null;
+    // Windows without WSL mode: claude may be installed only inside WSL.
+    if (window().platform !== "windows" || settings()?.wsl) return null;
     try {
       r = await exec("wsl.exe", ["-e", "bash", "-lc", 'claude -p "$1" --model haiku', "_", prompt], { timeout: 60000 });
     } catch { return null; }

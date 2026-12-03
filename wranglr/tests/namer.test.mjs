@@ -51,3 +51,10 @@ test("askName on Windows tries WSL once when claude cannot start", async () => {
   assert.equal(await askName("b", "t"), "From wsl");
   assert.deepEqual(execCalls[1].args, ["-e", "bash", "-lc", 'claude -p "$1" --model haiku', "_", namePrompt("b", "t")]);
 });
+
+test("askName with This computer in WSL does not try wsl.exe", async () => {
+  win.platform = "windows"; win.wsl = "Ubuntu";
+  fake.exec = () => Promise.reject(new Error("cannot start claude"));
+  assert.equal(await askName("b", "t"), null);
+  assert.equal(execCalls.length, 1);
+});

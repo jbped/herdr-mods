@@ -20,6 +20,7 @@ export function reset() {
   for (const a of [execCalls, runCalls, notes, writeCalls]) a.length = 0;
   writes.now = writes.max = 0;
   win.platform = "linux";
+  win.wsl = null;
 }
 
 export const exec = (cmd, args = [], opts = {}) => {
@@ -58,4 +59,6 @@ export const appHome = () => {
 export const home = () => `${appHome()}/home`;
 export const run = (name, args) => { runCalls.push({ name, args }); return null; };
 export const notify = (n) => { notes.push(n); return String(notes.length); };
+// settings().wsl is the distro when a test sets win.wsl (Herdr on Windows with "This computer" in WSL).
+export const settings = () => (win.wsl ? { wsl: win.wsl } : {});
 export const window = () => ({ platform: win.platform, titlebar: "system", buttons: false, maximized: false, fullscreen: false, active: true });
