@@ -79,21 +79,22 @@ export async function readConfig() {
 
 /**
  * Everything to show, without the Collections' files: `{ config, workspace, entries, problems }`.
- * `workspace`: `{ path, dir, name, missing, globals }` for this computer's workspace file.
+ * `workspace`: `{ path, dir, name, missing, tried, globals }` for this computer's workspace file.
+ * `path` is the file that was read, else the first of `tried`, every path that was looked at.
  * `entries`: `{ key, machine, root, name, workspace }` per Collection, workspace ones first, then
  * the config's, without duplicates. `name` is the workspace's name for it, else the folder's.
  */
 export async function discover(config) {
   const problems = [...config.problems];
-  let wsPath = config.workspace == null ? null : machine.localPath(config.workspace);
-  let wsText = null;
-  for (const p of wsPath == null ? defaultWorkspacePaths() : [wsPath]) {
-    wsPath ??= p;
+  const tried = config.workspace == null ? defaultWorkspacePaths() : [machine.localPath(config.workspace)];
+  let wsPath = null, wsText = null;
+  for (const p of tried) {
     wsText = await machine.readText(null, p);
     if (wsText != null) { wsPath = p; break; }
   }
+  const path = wsPath ?? tried[0];
   const ws = parseWorkspace(wsText ?? "");
-  const workspace = { path: slash(wsPath), dir: dirName(wsPath), name: ws.name, missing: wsText == null, globals: [] };
+  const workspace = { path: slash(path), dir: dirName(path), name: ws.name, missing: wsText == null, tried: tried.map(slash), globals: [] };
   if (wsText != null) {
     const names = await machine.fileNames(`${workspace.dir}/environments`);
     workspace.globals = names.filter((n) => /\.ya?ml$/i.test(n)).map((n) => n.replace(/\.ya?ml$/i, "")).sort((a, b) => a.localeCompare(b));

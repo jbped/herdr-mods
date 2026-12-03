@@ -42,15 +42,21 @@ export function osHere() {
   return platform() === "macos" ? "macos" : "linux";
 }
 
-/** A drive path (`C:\x`, `C:/x`, `\\?\C:\x`) as its WSL path (`/mnt/c/x`). Other paths only get forward slashes. */
-export function linuxPath(path) {
+/**
+ * A drive path (`C:\x`, `C:/x`, `\\?\C:\x`) as its WSL path (`/mnt/c/x`). With `distro`, a UNC path
+ * into that distro (`\\wsl.localhost\<distro>\x` or `\\wsl$\<distro>\x`, distro case-blind) becomes `/x`.
+ * Other paths only get forward slashes.
+ */
+export function linuxPath(path, distro = null) {
   const p = slash(path).replace(/^\/\/\?\//, "");
+  const u = /^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)(\/.*)?$/i.exec(p);
+  if (u && distro && u[1].toLowerCase() === String(distro).toLowerCase()) return u[2] ?? "/";
   const m = /^([A-Za-z]):(\/.*)?$/.exec(p);
   return m ? `/mnt/${m[1].toLowerCase()}${m[2] ?? ""}` : p;
 }
 
 /** A path on this computer as its programs need it: linuxPath in WSL mode, unchanged otherwise. */
-export const localPath = (path) => (wslMode() ? linuxPath(path) : path);
+export const localPath = (path) => (wslMode() ? linuxPath(path, settings().wsl) : path);
 
 /** WSL mode: the Windows user folder, from the app home, as a /mnt path. Null otherwise or when the app home is not under one. */
 export function windowsUser() {
@@ -250,10 +256,14 @@ async function treeState(dir) {
   } catch { return null; }
 }
 
-/** watchFolder's shape backed by a timer. Ticks are skipped while the window is hidden. cancel() resolves with []. */
+/**
+ * watchFolder's shape backed by a timer. Ticks are skipped while the window is hidden, the timer
+ * still runs. cancel() resolves with []. A folder that cannot be listed at the start rejects and
+ * stops the timer, so its check runs once.
+ */
 function pollFolder(dir, timer) {
-  let before = null, busy = true, done = false, resolve = (_v) => {};
-  const promise = /** @type {any} */ (new Promise((r) => { resolve = r; }));
+  let before = null, busy = true, done = false, resolve = (_v) => {}, reject = (_e) => {};
+  const promise = /** @type {any} */ (new Promise((res, rej) => { resolve = res; reject = rej; }));
   const task = timer.every(POLL_EVERY, () => {
     if (busy || done || hostWindow()?.visible === false) return;
     busy = true;
@@ -264,8 +274,11 @@ function pollFolder(dir, timer) {
       if (changed.length) finish(changed.map((p) => `${dir}/${p}`));
     }).finally(() => { busy = false; });
   });
-  const finish = (paths) => { if (done) return; done = true; try { task?.cancel(); } catch {} resolve(paths); };
-  treeState(dir).then((now) => { before = now; }).finally(() => { busy = false; });
+  const finish = (paths, error = null) => { if (done) return; done = true; try { task?.cancel(); } catch {} if (error) reject(error); else resolve(paths); };
+  treeState(dir).then((now) => {
+    before = now;
+    if (now == null) finish([], new Error(`Cannot list ${dir}`));
+  }).finally(() => { busy = false; });
   promise.cancel = () => finish([]);
   return promise;
 }
