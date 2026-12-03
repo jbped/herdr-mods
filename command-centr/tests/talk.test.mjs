@@ -38,6 +38,19 @@ test("the path stays as read for a Windows target or an unknown folder", () => {
   assert.equal(targetPath("/home/j/vault/decisions.md", "/home/j"), "/home/j/vault/decisions.md");
 });
 
+test("with no known folder, an agent on a Linux computer (WSL mode) gets the Linux path", () => {
+  assert.equal(targetPath(PATH, null, true), "/mnt/c/vault/sample-repo/51234-sample-duplicate-check/decisions.md");
+  assert.equal(targetPath(PATH, "", true), "/mnt/c/vault/sample-repo/51234-sample-duplicate-check/decisions.md");
+  assert.equal(targetPath("/home/j/vault/decisions.md", null, true), "/home/j/vault/decisions.md");
+  assert.equal(targetPath(PATH, "C:\\dev\\x", true), PATH);
+});
+
+test("a WSL share path becomes its Linux path for a POSIX target", () => {
+  assert.equal(targetPath("//wsl.localhost/Ubuntu/home/j/v/decisions.md", "/home/j"), "/home/j/v/decisions.md");
+  assert.equal(targetPath("\\\\wsl$\\Ubuntu\\home\\j\\v\\decisions.md", null, true), "/home/j/v/decisions.md");
+  assert.equal(targetPath("//wsl.localhost/Ubuntu/home/j/v/decisions.md", "C:\\dev"), "//wsl.localhost/Ubuntu/home/j/v/decisions.md");
+});
+
 const agent = (address, ticket, seq, focused = false) => ({ address, ticket, seq, focused });
 
 test("the default target is the focused agent of the ticket", () => {

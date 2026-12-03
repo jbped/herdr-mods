@@ -712,7 +712,7 @@ export default class CommandCentr extends View {
       const space = list.find((s) => s.id === a.space);
       const tabs = new Set((space?.tabs ?? []).map((t) => t.id));
       const cwds = all.filter((p) => tabs.has(p.tab) && p.cwd).map((p) => p.cwd);
-      return { ...a, ticket: spaceTicket(space, cwds, only), cwd: all.find((p) => p.pane === a.pane)?.cwd ?? null };
+      return { ...a, ticket: spaceTicket(space, cwds, only), cwd: all.find((p) => p.pane === a.pane)?.cwd ?? null, here: !space?.machine };
     });
   }
 
@@ -778,7 +778,9 @@ export default class CommandCentr extends View {
     const a = this.ask;
     const agent = this.talkAgents(a.ticket).find((x) => x.address === a.target);
     if (!agent) { a.target = null; a.list = true; a.at = 0; a.error = "That agent is gone. Pick another."; this.focusHome(); cx.notify(); return; }
-    const text = line(a.code, targetPath(a.path, agent.cwd), this.askTalk.value());
+    // With no folder known, an agent on this computer reads Linux paths in WSL mode.
+    const posixHere = agent.here && !windowsHere(win()?.platform, settings()?.wsl);
+    const text = line(a.code, targetPath(a.path, agent.cwd, posixHere), this.askTalk.value());
     const who = `${agentName(agent)} in ${agent.space_name}`;
     a.saving = true;
     a.error = null;
