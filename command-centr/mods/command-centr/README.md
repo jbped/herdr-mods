@@ -12,7 +12,7 @@ Lists the Items of each ticket's Register, the `decisions.md` that agents write 
 
 Command Centr reads the folder in Herdr's shared state `command-centr.vault`, else Vaultr's `vaultr.vault`. With neither, it says "No vault set. Press v to choose your Obsidian vault folder." `v`, the vault name at the bottom right, or the `command-centr.vault` command opens the system's folder picker and saves the choice as `command-centr.vault`, so every copy reads the same vault.
 
-The folder must be inside your home folder. Herdr only lets a mod read files there.
+The folder must be inside your home folder. Herdr only lets a mod read files there. In WSL mode (Herdr 0.1.19, This computer in a WSL distro) that is your Windows home: Herdr lists only Windows folders there, so the vault must be on a Windows drive (`C:/…` or `/mnt/c/…`). A vault only Linux has, such as one under `/home/…`, shows "Cannot read <vault>: … is outside every granted read root".
 
 ## Registers
 
@@ -165,7 +165,7 @@ One `watchFolder` on the vault. Changes are collected for 300 ms, so an agent's 
 
 When the watch is refused (Linux with more than 4096 folders, or Herdr's 64-folder limit), a banner says "<vault> is too big to watch. Command Centr checks every 10 seconds." It then reads the known Registers again every 10 seconds while the window is visible. `r` walks the vault again to find new ones.
 
-In WSL mode (Herdr's This computer in a WSL distro), Herdr lists folders only by their Windows path, so a vault under `/mnt/<drive>/` is read as `<DRIVE>:/…`. `watchFolder` reports nothing for a folder only Linux has, one not under `/mnt/<drive>/`. For such a vault Command Centr does not watch: the banner says "<vault> is a Linux folder Herdr cannot watch. Command Centr checks every 10 seconds.", and it reads the known Registers again every 10 seconds while the window is visible, as above. A vault under `/mnt/<drive>/` or a Windows path is watched.
+In WSL mode a vault under `/mnt/<drive>/` is read as `<DRIVE>:/…`, the form Herdr lists, and is watched. `watchFolder` reports nothing for a folder only Linux has, so for such a vault Command Centr would read the known Registers every 10 seconds instead, with the banner "<vault> is a Linux folder Herdr cannot watch. Command Centr checks every 10 seconds." Herdr 0.1.19 does not let it list such a folder at all (see The vault), so this does not run yet.
 
 A Register that cannot be read shows the banner "Cannot read decisions.md in <ticket>: <message>". When it was never read, the list shows its ticket heading, in either scope and whatever the filters, with "Cannot read decisions.md: <message>" under it on one line (the full text in its tooltip), or "decisions.md is over 1 MiB. Command Centr reads up to 1 MiB." for a file over 1 MiB. When it was read before, as when another program holds the file for a moment, its last good Items and the cursor stay until the next read. A Register leaves the list only when its file is gone. `readTextFile` reads up to 1 MiB, about 5,000 rows, but see Limits for long Registers.
 
