@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parse } from "../mods/command-centr/register.js";
 import {
-  ticketIn, spaceTicket, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, filtered,
+  ticketIn, spaceTicket, spaceNames, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, filtered,
   view, cursorStart, stepTicket, headerCount, toggleUnseen, isFiltered,
   matches, setQuery, clearSearch, isSearched,
 } from "../mods/command-centr/scope.js";
@@ -370,4 +370,32 @@ test("sameFocus compares id and repo", () => {
   assert.equal(sameFocus(at("7", "a"), at("7", "a")), true);
   assert.equal(sameFocus(at("7", "a"), at("7", "b")), false);
   assert.equal(sameFocus(at("7", "a"), null), false);
+});
+
+// --- RF7: the space's repo is the deepest folder segment named like a repo; RF8: Talk uses the same focus. ---
+
+test("RF7: a parent folder named like a repo folder is not the space's repo", () => {
+  // Two repos hold the id: the deeper segment, the space's own folder, wins over its parent.
+  const two = [at("51234", "work-server"), at("51234", "work")];
+  assert.deepEqual(spaceTicket({ branch: "51234-x", folder: "/mnt/c/dev/work/work-server" }, [], two), at("51234", "work-server"));
+  assert.deepEqual(spaceTicket({ branch: "51234-x", folder: "/mnt/c/dev/work" }, [], two), at("51234", "work"));
+  // A short id in the parent's repo folder does not match a space of the deeper repo.
+  const regs = [at("12", "dev"), at("60001", "work-server")];
+  assert.equal(spaceTicket({ branch: "12-x", folder: "/mnt/c/dev/work/work-server" }, [], regs), null);
+  assert.equal(spaceTicket({ branch: "12-x", folder: "/mnt/c/dev/work/work-server/.worktrees/12-x" }, [], regs), null);
+  // Each folder of the space has its own repo: a pane in the parent's repo still counts.
+  assert.deepEqual(spaceTicket({ branch: "12-x", folder: "/mnt/c/dev/work/work-server" }, ["/mnt/c/dev"], regs), at("12", "dev"));
+});
+
+test("RF8: Talk counts a space as the Item's ticket only when its focus takes the Item's Register", () => {
+  const regs = [at("51234", "alpha"), at("51234", "beta"), at("7", "alpha")];
+  const beta = { branch: "51234-x", folder: "/dev/beta" };
+  assert.equal(spaceNames(beta, [], regs, regs[1]), true);
+  assert.equal(spaceNames(beta, [], regs, regs[0]), false);
+  // No repo breaks the tie: the focus takes both, as This ticket does.
+  const elsewhere = { branch: "51234-x", folder: "/dev/gamma" };
+  assert.equal(spaceNames(elsewhere, [], regs, regs[0]) && spaceNames(elsewhere, [], regs, regs[1]), true);
+  // A space whose first ticket is another one does not name this Item's.
+  assert.equal(spaceNames({ branch: "7-x/51234-x", folder: "/dev/alpha" }, [], regs, regs[0]), false);
+  assert.equal(spaceNames(null, [], regs, regs[0]), false);
 });

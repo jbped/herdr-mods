@@ -13,24 +13,29 @@ const segments = (p) => (p ? String(p).replace(/\\/g, "/").split("/").filter(Boo
 // space: { branch, folder }. paneCwds: the live folders of the space's panes. registers: { ticket, repo }
 // of every Register. -> the focus { ticket, repo }, or null.
 // The candidates are every ticket id in the branch's "/" segments, then the folder's, then the pane
-// folders', in order. A candidate matches a Register by id and repo: the space's repo is any segment of
-// its folder or pane folders equal to the Register's repo folder name. An id of 1 to 3 digits matches
-// only with its repo. An id of 4 to 6 digits matches its one Register, and with several the repo breaks
-// the tie. With none, the focus has repo null and This ticket shows them all.
+// folders', in order. A candidate matches a Register by id and repo. The space's repos: for each of its
+// folder and pane folders, the deepest segment named like any Register's repo folder, so a parent folder
+// named like a repo folder does not count. An id of 1 to 3 digits matches only with its repo. An id of 4
+// to 6 digits matches its one Register, and with several the repo breaks the tie. With none, the focus
+// has repo null and This ticket shows them all.
 export function spaceTicket(space, paneCwds, registers) {
   if (!space) return null;
   const folders = [space.folder, ...(paneCwds ?? [])];
-  const inPath = new Set(folders.flatMap(segments));
+  const known = new Set(registers.map((r) => r.repo));
+  const repos = new Set(folders.map((f) => segments(f).reverse().find((s) => known.has(s))).filter(Boolean));
   const ids = [...branchTickets(space.branch), ...folders.flatMap(pathTickets)];
   for (const id of ids) {
     const regs = registers.filter((r) => r.ticket === id);
-    const mine = regs.map((r) => r.repo).filter((repo) => inPath.has(repo)).sort();
+    const mine = regs.map((r) => r.repo).filter((repo) => repos.has(repo)).sort();
     if (mine.length) return { ticket: id, repo: mine[0] };
     if (id.length < 4 || !regs.length) continue;
     return { ticket: id, repo: regs.length === 1 ? regs[0].repo : null };
   }
   return null;
 }
+
+// True when the space's focus, against every Register, takes Register reg: Talk's "In <ticket> spaces".
+export const spaceNames = (space, paneCwds, registers, reg) => inFocus(reg, spaceTicket(space, paneCwds, registers));
 
 // True when Register r is in the focus { ticket, repo }. A null repo takes every repo.
 export const inFocus = (r, focus) => Boolean(focus) && r.ticket === focus.ticket && (focus.repo == null || r.repo === focus.repo);

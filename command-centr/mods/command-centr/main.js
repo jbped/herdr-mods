@@ -18,7 +18,7 @@ import {
 import * as fs from "fs/promises";
 import { parse, registerPlace, keepGood, nextCode } from "./register.js";
 import {
-  spaceTicket, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, isFiltered, filtered,
+  spaceTicket, spaceNames, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, isFiltered, filtered,
   view, cursorStart, stepTicket, headerCount, toggleUnseen, setQuery, clearSearch, isSearched, TYPE_NAMES,
 } from "./scope.js";
 import { makeSeen } from "./seen.js";
@@ -710,15 +710,15 @@ export default class CommandCentr extends View {
     else this.banner = { text, color };
   }
 
-  // Every agent, with the live folder of its pane and whether its space names reg's ticket (by id and
-  // repo, as This ticket).
+  // Every agent, with the live folder of its pane and whether its space names reg's ticket: its focus,
+  // against every Register, takes reg (as This ticket).
   talkAgents(reg) {
-    const list = spaces(), all = panes(), only = [reg];
+    const list = spaces(), all = panes(), regs = [...this.registers.values()];
     return agents().map((a) => {
       const space = list.find((s) => s.id === a.space);
       const tabs = new Set((space?.tabs ?? []).map((t) => t.id));
       const cwds = all.filter((p) => tabs.has(p.tab) && p.cwd).map((p) => p.cwd);
-      return { ...a, ticket: spaceTicket(space, cwds, only)?.ticket ?? null, cwd: all.find((p) => p.pane === a.pane)?.cwd ?? null, here: !space?.machine };
+      return { ...a, ticket: spaceNames(space, cwds, regs, reg) ? reg.ticket : null, cwd: all.find((p) => p.pane === a.pane)?.cwd ?? null, here: !space?.machine };
     });
   }
 

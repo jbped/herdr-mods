@@ -8,9 +8,9 @@
 //   node decision.mjs --vault <path> [--repo <name>] [--json] scan
 //   node decision.mjs --vault <path> [--ticket <id>] [--repo <name>] [--json] backfill <items.json> [--write]
 //
-// Exit codes: 0 done, 1 usage, an invalid row or a linked Register (nothing written), 2 no ticket folder,
-// the ticket in more than one repo folder, or an id of 1 to 3 digits with no folder in the git repo's
-// repo folder (D6) (--repo picks one), 3 a write could not be confirmed.
+// Exit codes: 0 done, 1 usage, no inferred id with a folder, an invalid row or a linked Register (nothing
+// written), 2 no ticket folder, the ticket in more than one repo folder, or an id of 1 to 3 digits with no
+// folder in the git repo's repo folder (D6) (--repo picks one), 3 a write could not be confirmed.
 //
 // Linked (symlinked) repo and ticket folders are not followed, and a linked decisions.md is never
 // written, so every write stays in the vault.
@@ -75,17 +75,17 @@ const isSymlink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch {
 
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
-// The first "/" segment of the branch that names a ticket (Command Centr's branch rule), else the
-// .worktrees/<id>-<slug> folder in the working path (the ticket folder rule).
-function ticketHere(cwd) {
+// Every id the working place names, in order: each "/" segment of the branch that names a ticket
+// (Command Centr's branch rule), then the .worktrees/<id>-<slug> folder in the working path (the ticket
+// folder rule).
+function ticketsHere(cwd) {
   let branch = "";
   try {
     branch = execFileSync("git", ["-C", cwd, "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
   } catch { /* not a repo */ }
-  const b = branchTickets(branch)[0];
-  if (b) return b;
   const w = /\/\.worktrees\/([^/]+)/.exec(cwd.replace(/\\/g, "/"));
-  return (w && TICKET_FOLDER.exec(w[1])?.[1]) ?? null;
+  const wt = w && TICKET_FOLDER.exec(w[1])?.[1];
+  return [...branchTickets(branch), ...(wt ? [wt] : [])];
 }
 
 // The basename of the git repo the command runs in: the main repo's, also from a worktree. null outside a repo.
@@ -114,21 +114,39 @@ function ticketFolders(vault, ticket, only) {
 
 // D6: an id of 1 to 3 digits is reused across repos, so its folder counts only in the repo folder --repo
 // names, else in the one named like the git repo the command runs in. 4 to 6 digits: any repo folder.
-function ticketFolder(vault, ticket, only, cwd) {
+// -> { all, found, here }: every folder for the ticket, those that count, and the git repo's name.
+function ticketMatches(vault, ticket, only, cwd) {
   const all = ticketFolders(vault, ticket, only);
-  const repoOf = (f) => relative(vault, f).split(sep)[0];
-  const here = only == null && ticket.length <= 3 ? gitRepo(cwd) : null;
-  const found = only == null && ticket.length <= 3 ? all.filter((f) => repoOf(f) === here) : all;
+  const short = only == null && ticket.length <= 3;
+  const here = short ? gitRepo(cwd) : null;
+  return { all, found: short ? all.filter((f) => repoOf(vault, f) === here) : all, here };
+}
+
+const repoOf = (vault, f) => relative(vault, f).split(sep)[0];
+
+function ticketFolder(vault, ticket, only, cwd) {
+  const { all, found, here } = ticketMatches(vault, ticket, only, cwd);
   if (found.length === 1) return found[0];
   if (!found.length && all.length) {
-    const repos = all.map(repoOf);
+    const repos = all.map((f) => repoOf(vault, f));
     throw new Exit(2, `ticket ${ticket} has 1 to 3 digits, so its folder must be in the repo folder of the git repo here (${here ?? "not a git repo"}). Ask the person which repo, then pass --repo <name> (${repos.join(", ")}):\n${all.join("\n")}`,
       { candidates: all, repos });
   }
   if (!found.length) throw new Exit(2, `no ticket folder for ${ticket} in ${only == null ? vault : join(vault, only)}`);
-  const repos = found.map(repoOf);
+  const repos = found.map((f) => repoOf(vault, f));
   throw new Exit(2, `ticket ${ticket} is in ${found.length} folders. Ask the person which, then pass --repo <name> (${repos.join(", ")}):\n${found.join("\n")}`,
     { candidates: found, repos });
+}
+
+// With no --ticket (RF6): the first id the working place names whose folder counts under D6 is the
+// ticket. When none has one, the first id of 4 to 6 digits gets exit 2 as with --ticket, else exit 1.
+// -> { ticket, folder }
+function inferredFolder(vault, only, cwd) {
+  const ids = ticketsHere(cwd);
+  const pick = ids.find((id) => ticketMatches(vault, id, only, cwd).found.length) ?? ids.find((id) => id.length >= 4);
+  if (pick) return { ticket: pick, folder: ticketFolder(vault, pick, only, cwd) };
+  if (!ids.length) throw new Exit(1, "no ticket in the branch or the working folder: pass --ticket <id>");
+  throw new Exit(1, `no ticket folder for ${ids.join(", ")} from the branch or the working folder (an id of 1 to 3 digits counts only in the git repo's repo folder): pass --ticket <id>`);
 }
 
 // Every file below the vault, with "/", skipping dot folders and node_modules as Command Centr does.
@@ -508,10 +526,8 @@ export async function main(argv, cwd = process.cwd(), emit = null) {
   if (!isDir(o.vault)) throw new Exit(1, `no vault folder at ${o.vault}`);
   if (o.repo != null && (!o.repo.trim() || /[\\/]/.test(o.repo) || o.repo.startsWith("."))) throw new Exit(1, `--repo '${o.repo}' is not a repo folder name`);
   if (name === "scan") return scan(o);
-  const ticket = o.ticket ?? ticketHere(cwd);
-  if (!ticket) throw new Exit(1, "no ticket in the branch or the working folder: pass --ticket <id>");
-  if (!TICKET_ID.test(ticket)) throw new Exit(1, `--ticket '${ticket}' is not 1 to 6 digits without a leading zero`);
-  const folder = ticketFolder(o.vault, ticket, o.repo, cwd);
+  if (o.ticket != null && !TICKET_ID.test(o.ticket)) throw new Exit(1, `--ticket '${o.ticket}' is not 1 to 6 digits without a leading zero`);
+  const { ticket, folder } = o.ticket != null ? { ticket: o.ticket, folder: ticketFolder(o.vault, o.ticket, o.repo, cwd) } : inferredFolder(o.vault, o.repo, cwd);
   return run(o, { ticket, folder, register: join(folder, REGISTER) }, args, emit);
 }
 
