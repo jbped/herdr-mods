@@ -18,8 +18,8 @@ node <this skill's folder>/decision.mjs --vault <vault> <command> ...
 ```
 
 - `--vault <path>`: the vault folder from your instructions. When they name none, ask the person. Never guess it.
-- `--ticket <id>`: leave it out when the branch starts with the ticket id (`<id>-<slug>`) or the working folder is a `.worktrees/<id>-...` folder. Else pass it.
-- `--repo <name>`: the repo folder of the vault to look in. Pass it only when exit 2 says the ticket is in more than one folder, after the person picks one.
+- `--ticket <id>`: the ticket id, 1 to 6 digits without a leading zero (`73`, `51234`). Leave it out when a `/` segment of the branch starts with the ticket id (`<id>-<slug>`, `feature/<id>-<slug>`) or the working folder is a `.worktrees/<id>-...` folder. Then the first of those ids, branch first, whose ticket folder counts (see `--repo`) is the ticket. Else pass it.
+- `--repo <name>`: the repo folder of the vault to look in. Pass it only when exit 2 asks for it, after the person picks one. A ticket id of 1 to 3 digits is reused across repos, so its folder counts only in the repo folder named like the git repo you run in (the main repo's name, also from a worktree). Elsewhere it needs `--repo`.
 - `--json`: one JSON object instead of text.
 
 | Command | Does |
@@ -33,8 +33,8 @@ node <this skill's folder>/decision.mjs --vault <vault> <command> ...
 | Exit | Means |
 |---|---|
 | 0 | Done. The output is the row as written. |
-| 1 | Usage, the row is invalid, or `decisions.md` is a link (symlink). Nothing was written. Fix it and run again, or tell the person about the link. |
-| 2 | No ticket folder for the ticket, or the ticket is in more than one repo folder. The candidates are printed: ask the person which, then run the same command again with `--repo <name>`. |
+| 1 | Usage, no ticket id in the branch or working folder has a ticket folder (pass `--ticket`), the row is invalid, or `decisions.md` is a link (symlink). Nothing was written. Fix it and run again, or tell the person about the link. |
+| 2 | No ticket folder for the ticket, the ticket is in more than one repo folder, or an id of 1 to 3 digits has no folder in the git repo's repo folder. The candidates are printed: ask the person which, then run the same command again with `--repo <name>`. Nothing was written. |
 | 3 | The write could not be confirmed. Tell the person, with the row and the path it printed. Never say it is saved. |
 
 ## When to log

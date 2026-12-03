@@ -1,29 +1,47 @@
 // What Command Centr lists: the ticket a space names, the scope and filters, the order, the header
 // count and where the cursor starts. Pure, so node can test it.
-import { LETTERS } from "./register.js";
+import { LETTERS, ticketOf, pathTickets, branchTickets } from "./register.js";
 
-// The session hook's rule for a ticket in a branch or a path.
-const TICKET = /(?:^|\/)(\d{4,6})-[a-z0-9]/;
 export const STATUSES = ["all", "open", "settled", "superseded"];
 export const TYPE_NAMES = { Q: "Questions", R: "Risks", O: "Options", D: "Decisions", F: "Findings" };
 
 // A branch or a folder -> the ticket id it names, or null.
-export function ticketIn(s) {
-  if (!s) return null;
-  const m = TICKET.exec(String(s).replace(/\\/g, "/"));
-  return m ? m[1] : null;
-}
+export const ticketIn = ticketOf;
 
-// space: { branch, folder }. paneCwds: the live folders of the space's panes. known: ticket ids
-// that have a Register. The first of branch, folder, pane folders that names a known ticket.
-export function spaceTicket(space, paneCwds, known) {
+const segments = (p) => (p ? String(p).replace(/\\/g, "/").split("/").filter(Boolean) : []);
+
+// space: { branch, folder }. paneCwds: the live folders of the space's panes. registers: { ticket, repo }
+// of every Register. -> the focus { ticket, repo }, or null.
+// The candidates are every ticket id in the branch's "/" segments, then the folder's, then the pane
+// folders', in order. A candidate matches a Register by id and repo. The space's repos: for each of its
+// folder and pane folders, the deepest segment named like any Register's repo folder, so a parent folder
+// named like a repo folder does not count. An id of 1 to 3 digits matches only with its repo. An id of 4
+// to 6 digits matches its one Register, and with several the repo breaks the tie. With none, the focus
+// has repo null and This ticket shows them all.
+export function spaceTicket(space, paneCwds, registers) {
   if (!space) return null;
-  for (const s of [space.branch, space.folder, ...(paneCwds ?? [])]) {
-    const id = ticketIn(s);
-    if (id && known.has(id)) return id;
+  const folders = [space.folder, ...(paneCwds ?? [])];
+  const known = new Set(registers.map((r) => r.repo));
+  const repos = new Set(folders.map((f) => segments(f).reverse().find((s) => known.has(s))).filter(Boolean));
+  const ids = [...branchTickets(space.branch), ...folders.flatMap(pathTickets)];
+  for (const id of ids) {
+    const regs = registers.filter((r) => r.ticket === id);
+    const mine = regs.map((r) => r.repo).filter((repo) => repos.has(repo)).sort();
+    if (mine.length) return { ticket: id, repo: mine[0] };
+    if (id.length < 4 || !regs.length) continue;
+    return { ticket: id, repo: regs.length === 1 ? regs[0].repo : null };
   }
   return null;
 }
+
+// True when the space's focus, against every Register, takes Register reg: Talk's "In <ticket> spaces".
+export const spaceNames = (space, paneCwds, registers, reg) => inFocus(reg, spaceTicket(space, paneCwds, registers));
+
+// True when Register r is in the focus { ticket, repo }. A null repo takes every repo.
+export const inFocus = (r, focus) => Boolean(focus) && r.ticket === focus.ticket && (focus.repo == null || r.repo === focus.repo);
+
+// Two foci name the same Registers.
+export const sameFocus = (a, b) => (a ?? null) === (b ?? null) || (Boolean(a) && Boolean(b) && a.ticket === b.ticket && a.repo === b.repo);
 
 // state: { scope: "ticket" | "all", status: { ticket, all }, unseen: { ticket, all },
 // query: { ticket, all }, hidden: letters }. Immutable.
@@ -84,14 +102,14 @@ export const isFiltered = (s) => s.hidden.length > 0 || s.status[s.scope] !== DE
 const typeRank = (l) => { const i = LETTERS.indexOf(l); return i < 0 ? LETTERS.length : i; };
 const byTicket = (a, b) => Number(b.ticket) - Number(a.ticket) || (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0);
 // Every Register in scope, unreadable ones included. readable: those with Items.
-const inScope = (registers, s, ticket) => (s.scope === "ticket" && ticket ? registers.filter((r) => r.ticket === ticket) : registers);
+const inScope = (registers, s, ticket) => (s.scope === "ticket" && ticket ? registers.filter((r) => inFocus(r, ticket)) : registers);
 const readable = (registers) => registers.filter((r) => !r.error);
 const openCount = (r) => r.items.filter((i) => i.ok && i.status === "open").length;
 
 const never = () => false;
 
 // Open Items in scope, and open Q and R Items that are unseen, whatever the filters.
-// isUnseen(reg, item) -> true when the Item is new or changed since the user last looked.
+// ticket: the focus { ticket, repo }, or null. isUnseen(reg, item) -> true when the Item is new or changed since the user last looked.
 export function headerCount(registers, s, ticket, isUnseen = never) {
   let open = 0, unseen = 0;
   for (const r of readable(inScope(registers, s, ticket))) {
@@ -111,8 +129,8 @@ function listWords(words) {
   return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} or ${words.at(-1)}`;
 }
 
-// registers: parsed Registers (and { path, error } for one that could not be read). folded: the
-// paths of folded ticket headings (All tickets only).
+// registers: parsed Registers (and { path, error } for one that could not be read). ticket: the focus
+// { ticket, repo } from spaceTicket, or null. folded: the paths of folded ticket headings (All tickets only).
 // -> { rows, items, total, empty }
 // rows: { kind: "ticket", key, reg, ticket, open, problem } | { kind: "type", key, letter, label }
 //     | { kind: "item", key, reg, item, group }. items: the item rows alone, in order.
@@ -160,7 +178,7 @@ export function view(registers, s, ticket, folded = new Set(), isUnseen = never)
   const problems = rows.some((r) => r.problem);
   if (!items.length && rows.every((r) => r.problem) && !(problems && total === 0)) {
     if (!registers.length) empty = "No decisions.md in the vault yet. Agents create one with the decision skill.";
-    else if (!all && total === 0) empty = `No Items in ${ticket} yet.`;
+    else if (!all && total === 0) empty = `No Items in ${ticket.ticket} yet.`;
     else if (words(query).length) empty = `Nothing matches "${query.trim()}". Press Escape to clear.`;
     else if (unseen) empty = "Nothing unseen. Press u to show all.";
     // In All tickets Escape also sets the Status back to Open, so the hint names that result.
@@ -174,7 +192,7 @@ export function view(registers, s, ticket, folded = new Set(), isUnseen = never)
 // The key the cursor starts on: the first open Q, then the first open R, of the current ticket;
 // else the first open Item shown; else the first Item shown. Null when nothing is shown.
 export function cursorStart(v, ticket) {
-  const mine = v.items.filter((r) => r.reg.ticket === ticket && r.item.ok && r.item.status === "open");
+  const mine = v.items.filter((r) => inFocus(r.reg, ticket) && r.item.ok && r.item.status === "open");
   const pick = mine.find((r) => r.item.letter === "Q") ?? mine.find((r) => r.item.letter === "R")
     ?? v.items.find((r) => r.item.ok && r.item.status === "open") ?? v.items[0];
   return pick?.key ?? null;

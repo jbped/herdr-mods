@@ -8,8 +8,33 @@ const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 const slash = (p) => String(p).replace(/\\/g, "/");
 
-// The ticket folder's rule, from the session hook: digits, a hyphen, then a lowercase letter or digit.
-export const TICKET_FOLDER = /^(\d{4,6})-[a-z0-9]/;
+// A ticket id: 1 to 6 digits without a leading zero, so a GitHub issue number (73) and a work item
+// number (51234) both work, and a numbered notes folder (01-intro) does not.
+const ID = "[1-9]\\d{0,5}";
+export const TICKET_ID = new RegExp(`^${ID}$`);
+
+// A folder or branch segment that starts with a date (2026-11, 2026-11-16-plan) does not name a ticket.
+// Only months 01 to 12 count, so 5123-24-hour-clock is ticket 5123.
+const NOT_DATE = "(?!\\d{4}-(?:0[1-9]|1[0-2])(?:-|$))";
+
+// The one rule for a ticket folder, shared with the decision skill: the id, a hyphen, then a lowercase
+// letter or digit, and not a date.
+export const TICKET_FOLDER = new RegExp(`^${NOT_DATE}(${ID})-[a-z0-9]`);
+
+// The one rule for a branch segment, shared with the decision skill: as a ticket folder, but any case
+// after the hyphen (40999-Update-2).
+export const TICKET_BRANCH = new RegExp(`^${NOT_DATE}(${ID})-[A-Za-z0-9]`);
+
+const ids = (s, rule) => (s ? slash(s).split("/").map((part) => rule.exec(part)?.[1]).filter(Boolean) : []);
+
+// A path -> the id of every segment that is a ticket folder, in order.
+export const pathTickets = (s) => ids(s, TICKET_FOLDER);
+
+// A branch -> the id of every "/" segment that names a ticket, in order.
+export const branchTickets = (s) => ids(s, TICKET_BRANCH);
+
+// A branch or a path -> the id of its first segment that is a ticket folder, or null.
+export const ticketOf = (s) => pathTickets(s)[0] ?? null;
 
 // A Register's path -> { ticket, repo, folder }, or null when its folder is not a ticket folder.
 export function registerPlace(path) {

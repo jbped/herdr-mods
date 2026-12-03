@@ -22,7 +22,7 @@ See the open questions, risks and decisions your agents logged for a ticket, and
 ## Needs
 
 - Herdr on Windows, macOS or Linux. Only Windows has been tested.
-- An Obsidian vault inside your home folder (in Herdr's WSL mode, your Windows home), with Registers in the `decision` skill's format at `<repo>/<ticket-id>-<slug>/decisions.md`.
+- An Obsidian vault inside your home folder (in Herdr's WSL mode, your Windows home), with Registers in the `decision` skill's format at `<repo>/<ticket-id>-<slug>/decisions.md`. The ticket id is 1 to 6 digits, such as a work item or GitHub issue number.
 - It reads every `decisions.md` in a ticket folder of the vault, and the notes their Evidence links to when you select an Item. It writes only when you settle, reopen, add or supersede an Item: that row of that `decisions.md`, and for a new Item one row added after the table. It keeps what you have seen in the mod's own storage, inside Herdr. When you talk to an agent, it types one line into that agent's terminal with `hc send`. It uses no network.
 - `o` opens notes in the Vaultr mod, when it is installed. On a web link it runs the system's opener (`rundll32.exe`, `open` or `xdg-open`).
 - It uses Vaultr's vault when Vaultr is set up, else it asks for the folder once.

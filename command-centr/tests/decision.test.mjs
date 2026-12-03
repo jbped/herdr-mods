@@ -192,6 +192,34 @@ test("case 2: add to a ticket folder with no Register creates it with the exact 
   assert.equal(run(dir, "--ticket", "51235", "find").out, `${path}\n`);
 });
 
+test("Q44: --ticket 73 adds to a <repo>/73-<slug> folder; 0, 073 and 7 digits are refused", (t) => {
+  const dir = vault(t);
+  const folder = join(dir, "sample-repo", "73-sample-short");
+  mkdirSync(folder);
+  const r = run(dir, "--ticket", "73", "--repo", "sample-repo", "add", "Q", "Does a short id work?", "--evidence", "[[sample-spec#Further Notes]]");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /created /);
+  const reg = parse(readFileSync(join(folder, "decisions.md"), "utf8"), join(folder, "decisions.md"));
+  assert.equal(reg.ticket, "73");
+  assert.deepEqual(reg.items.map((i) => i.code), ["Q1"]);
+  for (const bad of ["0", "073", "1234567", "7a"]) {
+    const b = run(dir, "--ticket", bad, "find");
+    assert.equal(b.code, 1, bad);
+    assert.match(b.err, /is not 1 to 6 digits/, bad);
+  }
+});
+
+test("Q44: a date folder is not a ticket folder, for --ticket and for scan", (t) => {
+  const dir = vault(t);
+  mkdirSync(join(dir, "sample-repo", "2026-11-16-dockr-plan"));
+  mkdirSync(join(dir, "sample-repo", "2026-11"));
+  mkdirSync(join(dir, "sample-repo", "73-sample-short"));
+  assert.equal(run(dir, "--ticket", "2026", "find").code, 2);
+  const out = run(dir, "scan").out;
+  assert.match(out, /^sample-repo\/73-sample-short /m);
+  assert.ok(!out.includes("2026-11"), out);
+});
+
 test("case 3: set changes only that row, to the status and today", (t) => {
   const dir = vault(t);
   const path = join(dir, SAMPLE);
@@ -299,6 +327,119 @@ test("the ticket comes from a .worktrees/<id>- folder in the working path", (t) 
   const out = execFileSync(process.execPath, [CMD, "--vault", dir, "find"], { cwd: wt, encoding: "utf8" });
   assert.equal(out, join(dir, SAMPLE) + "\n");
   assert.equal(existsSync(join(dir, SAMPLE)), true);
+});
+
+test("Q44: a .worktrees/<id>- folder of 1 to 6 digits names the ticket, a date folder does not", (t) => {
+  const dir = vault(t);
+  mkdirSync(join(dir, "sample-repo", "73-sample-short"));
+  const wt = join(dir, "repo", ".worktrees", "73-short");
+  mkdirSync(wt, { recursive: true });
+  const out = execFileSync(process.execPath, [CMD, "--vault", dir, "--repo", "sample-repo", "find"], { cwd: wt, encoding: "utf8" });
+  assert.equal(out, `none ${join(dir, "sample-repo", "73-sample-short")}\n`);
+  const date = join(dir, "repo", ".worktrees", "2026-11-16-plan");
+  mkdirSync(date, { recursive: true });
+  try {
+    execFileSync(process.execPath, [CMD, "--vault", dir, "find"], { cwd: date, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    assert.fail("a date folder named a ticket");
+  } catch (e) {
+    assert.equal(e.status, 1);
+    assert.match(e.stderr, /no ticket in the branch/);
+  }
+});
+
+// A git repo named name, outside the vault, on branch, as the working folder.
+function repoOn(t, branch, name = "sample-repo") {
+  const parent = mkdtempSync(join(tmpdir(), "decision-repo-"));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const dir = join(parent, name);
+  execFileSync("git", ["init", "-q", "-b", branch, dir]);
+  execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]);
+  return dir;
+}
+
+test("RF3, RF5: the branch names the ticket in its first ticket / segment, with any case after the hyphen", (t) => {
+  const dir = vault(t);
+  mkdirSync(join(dir, "sample-repo", "73-sample-short"));
+  mkdirSync(join(dir, "sample-repo", "40999-update"));
+  const find = (branch) => execFileSync(process.execPath, [CMD, "--vault", dir, "find"], { cwd: repoOn(t, branch), encoding: "utf8" });
+  assert.equal(find("feature/73-x"), `none ${join(dir, "sample-repo", "73-sample-short")}\n`);
+  assert.equal(find("40999-Update-2"), `none ${join(dir, "sample-repo", "40999-update")}\n`);
+  // A date segment is skipped, so the next segment names the ticket.
+  assert.equal(find("2026-11-16-Plan/73-y"), `none ${join(dir, "sample-repo", "73-sample-short")}\n`);
+});
+
+test("D6: an id of 1 to 3 digits finds its folder only in the git repo's repo folder or the one --repo names", (t) => {
+  const dir = vault(t);
+  const folder = join(dir, "sample-repo", "14-x");
+  mkdirSync(folder);
+  mkdirSync(join(dir, "sample-repo", "40123-y"));
+  const go = (cwd, ...args) => {
+    try {
+      return { code: 0, out: execFileSync(process.execPath, [CMD, "--vault", dir, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
+    } catch (e) {
+      return { code: e.status, out: e.stdout, err: e.stderr };
+    }
+  };
+  const before = snapshot(dir);
+  // Another repo's branch names 14: the folder is in sample-repo, so nothing is picked or written.
+  // An inferred id with no folder here is no ticket (RF6): pass --ticket.
+  const other = repoOn(t, "40123/14-sample-spike", "other-app");
+  for (const args of [["find"], ["add", "Q", "Which 14?", "--evidence", "[[sample-spec#Further Notes]]"]]) {
+    const r = go(other, ...args);
+    assert.equal(r.code, 1, args[0]);
+    assert.match(r.err, /no ticket folder for 14 .*pass --ticket <id>/, args[0]);
+  }
+  // --ticket 14 there lists the candidates.
+  const r = go(other, "--ticket", "14", "find");
+  assert.equal(r.code, 2);
+  assert.match(r.err, /1 to 3 digits.*\(other-app\)\. Ask the person which repo, then pass --repo <name> \(sample-repo\)/);
+  assert.match(r.err, new RegExp(`\n${folder.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}\n$`));
+  assert.deepEqual(snapshot(dir), before);
+  // The same branch in a repo named sample-repo, and in a worktree of it, finds 14-x.
+  const own = repoOn(t, "40123/14-sample-spike");
+  assert.equal(go(own, "find").out, `none ${folder}\n`);
+  const wt = join(own, ".worktrees", "14-w");
+  execFileSync("git", ["-C", own, "worktree", "add", "-q", "-b", "14-w", wt]);
+  assert.equal(go(wt, "find").out, `none ${folder}\n`);
+  // --repo picks it from anywhere: another repo, or no repo at all.
+  assert.equal(go(other, "--repo", "sample-repo", "find").out, `none ${folder}\n`);
+  assert.equal(go(dir, "--ticket", "14", "--repo", "sample-repo", "find").out, `none ${folder}\n`);
+  assert.equal(go(dir, "--ticket", "14", "find").code, 2);
+  // 4 to 6 digits: any repo folder, as before.
+  assert.equal(go(repoOn(t, "40123-y", "other-app"), "find").out, `none ${join(dir, "sample-repo", "40123-y")}\n`);
+});
+
+test("RF6: the skill takes the first branch or worktree id with a folder, else exit 1 asks for --ticket", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "decision-rf6-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "other-app", "40123-y"), { recursive: true });
+  const go = (cwd, ...args) => {
+    try {
+      return { code: 0, out: execFileSync(process.execPath, [CMD, "--vault", dir, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }), err: "" };
+    } catch (e) {
+      return { code: e.status, out: e.stdout, err: e.stderr };
+    }
+  };
+  // A bare 40123 segment names no ticket, and 14 has no folder: exit 1, nothing written.
+  const before = snapshot(dir);
+  const spike = go(repoOn(t, "40123/14-x", "other-app"), "find");
+  assert.equal(spike.code, 1);
+  assert.match(spike.err, /no ticket folder for 14 .*pass --ticket <id>/);
+  assert.deepEqual(snapshot(dir), before);
+  // The second candidate has a folder: it is the ticket.
+  assert.equal(go(repoOn(t, "40123-y/14-x", "other-app"), "find").out, `none ${join(dir, "other-app", "40123-y")}\n`);
+  // The worktree folder comes after the branch.
+  const own = repoOn(t, "14-x", "other-app");
+  const wt = join(own, ".worktrees", "40123-w");
+  execFileSync("git", ["-C", own, "worktree", "add", "-q", "-b", "15-w", wt]);
+  assert.equal(go(wt, "find").out, `none ${join(dir, "other-app", "40123-y")}\n`);
+  // The first id with a folder wins over a later one.
+  mkdirSync(join(dir, "other-app", "14-z"));
+  assert.equal(go(repoOn(t, "14-x/40123-y", "other-app"), "find").out, `none ${join(dir, "other-app", "14-z")}\n`);
+  // No id has a folder, but one has 4 to 6 digits: exit 2 for it, as on main.
+  const none = go(repoOn(t, "51299-new", "other-app"), "find");
+  assert.equal(none.code, 2);
+  assert.match(none.err, /no ticket folder for 51299/);
 });
 
 // --- Seam 1, cases 4 to 8: scan and backfill. ---

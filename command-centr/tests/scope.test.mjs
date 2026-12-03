@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parse } from "../mods/command-centr/register.js";
 import {
-  ticketIn, spaceTicket, initialState, cycleStatus, toggleScope, toggleType, clearFilters, filtered,
+  ticketIn, spaceTicket, spaceNames, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, filtered,
   view, cursorStart, stepTicket, headerCount, toggleUnseen, isFiltered,
   matches, setQuery, clearSearch, isSearched,
 } from "../mods/command-centr/scope.js";
@@ -13,7 +13,10 @@ const A = parse(fixture, "C:/vault/sample-repo/51234-sample-duplicate-check/deci
 const HEAD = "| Code | Status | Date | Decision and why | Evidence |\n|---|---|---|---|---|\n";
 const B = parse(`${HEAD}| D1 | settled | 2026-11-01 | done | |\n| Q1 | open | 2026-11-02 | newer ticket question | |\n`, "C:/vault/other/60001-newer/decisions.md");
 const C = parse(`${HEAD}| D1 | settled | 2026-11-01 | all settled | |\n`, "C:/vault/other/40001-older/decisions.md");
-const known = new Set(["51234", "60001", "40001"]);
+const known = [A, B, C].map(({ ticket, repo }) => ({ ticket, repo }));
+// The focus a space gives when one Register has the id.
+const F = (id) => ({ ticket: id, repo: null });
+const at = (ticket, repo) => ({ ticket, repo });
 
 const codes = (v) => v.items.map((r) => r.item.code);
 
@@ -26,24 +29,31 @@ test("the ticket comes from a branch or a worktree folder, and none from main", 
   assert.equal(ticketIn("release-2026-11"), null);
   assert.equal(ticketIn("x51234-dup"), null);
   assert.equal(ticketIn(null), null);
+  assert.equal(ticketIn("73-decision-skill"), "73");
+  assert.equal(ticketIn("/mnt/c/dev/herdr-mods/.worktrees/61-command-centr"), "61");
+  assert.equal(ticketIn("/v/herdr-mods/2026-11-16-dockr-plan"), null);
+  assert.equal(ticketIn("/v/2026-11"), null);
+  assert.equal(ticketIn("/v/1234567-x"), null);
+  assert.equal(ticketIn("/v/073-x"), null);
 });
 
 test("a space's ticket: branch, then folder, then pane folders, counting only ids with a Register", () => {
-  assert.equal(spaceTicket({ branch: "51234-dup", folder: "/x/60001-newer" }, [], known), "51234");
-  assert.equal(spaceTicket({ branch: "99999-none", folder: "/x/60001-newer" }, [], known), "60001");
-  assert.equal(spaceTicket({ branch: "main", folder: "/home/me" }, ["/x/.worktrees/40001-older"], known), "40001");
+  assert.deepEqual(spaceTicket({ branch: "51234-dup", folder: "/x/60001-newer" }, [], known), at("51234", "sample-repo"));
+  assert.deepEqual(spaceTicket({ branch: "99999-none", folder: "/x/60001-newer" }, [], known), at("60001", "other"));
+  assert.deepEqual(spaceTicket({ branch: "main", folder: "/home/me" }, ["/x/.worktrees/40001-older"], known), at("40001", "other"));
   assert.equal(spaceTicket({ branch: "main", folder: "/home/me" }, ["/x/12345-unknown"], known), null);
   assert.equal(spaceTicket(null, [], known), null);
+  assert.deepEqual(spaceTicket({ branch: "73-decision-skill", folder: "/dev/herdr-mods" }, [], [at("73", "herdr-mods")]), at("73", "herdr-mods"));
 });
 
 test("a space folder names the ticket whatever path form it and the vault have (WSL mode)", () => {
   for (const vault of ["C:/Users/me/vault", "/mnt/c/Users/me/vault", "/home/me/vault", "//wsl.localhost/Ubuntu/home/me/vault"]) {
     const reg = parse(fixture, `${vault}/sample-repo/51234-sample-duplicate-check/decisions.md`);
-    const ids = new Set([reg.ticket]);
+    const ids = [{ ticket: reg.ticket, repo: reg.repo }];
     for (const folder of ["/mnt/c/dev/sample-repo/.worktrees/51234-sample-duplicate-check", "/home/me/dev/sample-repo/51234-sample-duplicate-check",
       "C:\\dev\\sample-repo\\.worktrees\\51234-sample-duplicate-check"]) {
-      assert.equal(spaceTicket({ branch: null, folder }, [], ids), "51234", `${vault} ${folder}`);
-      assert.equal(spaceTicket({ branch: null, folder: "/home/me" }, [folder], ids), "51234", `${vault} pane ${folder}`);
+      assert.deepEqual(spaceTicket({ branch: null, folder }, [], ids), at("51234", "sample-repo"), `${vault} ${folder}`);
+      assert.deepEqual(spaceTicket({ branch: null, folder: "/home/me" }, [folder], ids), at("51234", "sample-repo"), `${vault} pane ${folder}`);
     }
   }
 });
@@ -59,19 +69,19 @@ test("default scope: This ticket at All when the space names a ticket, else All 
 
 test("This ticket shows all 16 Items, and the open filter shows 5 of 16", () => {
   let s = initialState("51234");
-  const v = view([A, B, C], s, "51234");
+  const v = view([A, B, C], s, F("51234"));
   assert.equal(v.items.length, 16);
   assert.equal(v.total, 16);
   s = cycleStatus(s);
   assert.equal(filtered(s).status, "open");
-  const open = view([A, B, C], s, "51234");
+  const open = view([A, B, C], s, F("51234"));
   assert.equal(open.items.length, 5);
   assert.equal(open.total, 16);
   assert.deepEqual(codes(open), ["Q1", "Q2", "Q3", "Q4", "R1"]);
 });
 
 test("Items are ordered Questions, Risks, Options, Decisions, Findings, then by number", () => {
-  const v = view([A], initialState("51234"), "51234");
+  const v = view([A], initialState("51234"), F("51234"));
   assert.deepEqual(codes(v), ["Q1", "Q2", "Q3", "Q4", "R1", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "F1"]);
   const heads = v.rows.filter((r) => r.kind === "type").map((r) => r.label);
   assert.deepEqual(heads, ["Questions 4", "Risks 1", "Decisions 10", "Findings 1"]);
@@ -87,12 +97,12 @@ test("All tickets lists tickets newest id first and only those with an open Item
 
 test("the Status filter is kept per scope", () => {
   let s = initialState("51234");                  // This ticket at All
-  s = toggleScope(s, "51234");                    // All tickets at Open
+  s = toggleScope(s, F("51234"));                    // All tickets at Open
   assert.equal(filtered(s).status, "open");
   s = cycleStatus(s);                             // All tickets at Settled
-  s = toggleScope(s, "51234");                    // back: This ticket still at All
+  s = toggleScope(s, F("51234"));                    // back: This ticket still at All
   assert.equal(filtered(s).status, "all");
-  s = toggleScope(s, "51234");
+  s = toggleScope(s, F("51234"));
   assert.equal(filtered(s).status, "settled");
   assert.deepEqual(["all", "open", "settled", "superseded", "all"].reduce((acc, _x, i) => {
     let t = initialState("1"); for (let n = 0; n < i; n++) t = cycleStatus(t); acc.push(filtered(t).status); return acc;
@@ -106,24 +116,24 @@ test("scope does not change when the space names no ticket", () => {
 
 test("type toggles hide and show a type", () => {
   let s = toggleType(initialState("51234"), "D");
-  assert.deepEqual(codes(view([A], s, "51234")), ["Q1", "Q2", "Q3", "Q4", "R1", "F1"]);
+  assert.deepEqual(codes(view([A], s, F("51234"))), ["Q1", "Q2", "Q3", "Q4", "R1", "F1"]);
   s = toggleType(s, "D");
-  assert.equal(view([A], s, "51234").items.length, 16);
+  assert.equal(view([A], s, F("51234")).items.length, 16);
 });
 
 test("header counts open Items in scope, whatever the filters", () => {
-  assert.equal(headerCount([A, B, C], initialState("51234"), "51234").open, 5);
-  assert.equal(headerCount([A, B, C], toggleType(cycleStatus(initialState("51234")), "Q"), "51234").open, 5);
+  assert.equal(headerCount([A, B, C], initialState("51234"), F("51234")).open, 5);
+  assert.equal(headerCount([A, B, C], toggleType(cycleStatus(initialState("51234")), "Q"), F("51234")).open, 5);
   assert.equal(headerCount([A, B, C], initialState(null), null).open, 6);
 });
 
 test("the cursor starts on Q1, else the first open R, else the first open Item, else the first", () => {
-  assert.equal(cursorStart(view([A], initialState("51234"), "51234"), "51234").split("|")[1], "Q1");
+  assert.equal(cursorStart(view([A], initialState("51234"), F("51234")), F("51234")).split("|")[1], "Q1");
   const noQ = parse(`${HEAD}| D1 | settled | 2026-11-01 | a | |\n| O1 | open | 2026-11-01 | b | |\n| R2 | open | 2026-11-01 | c | |\n`, "C:/v/r/70001-x/decisions.md");
-  assert.equal(cursorStart(view([noQ], initialState("70001"), "70001"), "70001").split("|")[1], "R2");
+  assert.equal(cursorStart(view([noQ], initialState("70001"), F("70001")), F("70001")).split("|")[1], "R2");
   const noQR = parse(`${HEAD}| D1 | settled | 2026-11-01 | a | |\n| O1 | open | 2026-11-01 | b | |\n`, "C:/v/r/70001-x/decisions.md");
-  assert.equal(cursorStart(view([noQR], initialState("70001"), "70001"), "70001").split("|")[1], "O1");
-  assert.equal(cursorStart(view([C], initialState("40001"), "40001"), "40001").split("|")[1], "D1");
+  assert.equal(cursorStart(view([noQR], initialState("70001"), F("70001")), F("70001")).split("|")[1], "O1");
+  assert.equal(cursorStart(view([C], initialState("40001"), F("40001")), F("40001")).split("|")[1], "D1");
   assert.equal(cursorStart(view([], initialState(null), null), null), null);
 });
 
@@ -144,17 +154,17 @@ test("a folded ticket keeps its heading and hides its rows", () => {
 
 test("filtered lists say why they are empty", () => {
   let s = cycleStatus(cycleStatus(cycleStatus(initialState("40001")))); // superseded
-  assert.equal(view([C], s, "40001").empty, "Nothing superseded. Press f to show all.");
+  assert.equal(view([C], s, F("40001")).empty, "Nothing superseded. Press f to show all.");
   s = cycleStatus(initialState("40001"));
-  assert.equal(view([C], s, "40001").empty, "Nothing open. Press f to show all.");
+  assert.equal(view([C], s, F("40001")).empty, "Nothing open. Press f to show all.");
   s = toggleType(initialState("40001"), "D");
-  assert.equal(view([C], s, "40001").empty, "No questions, risks, options or findings here. Press escape to show every type.");
+  assert.equal(view([C], s, F("40001")).empty, "No questions, risks, options or findings here. Press escape to show every type.");
   s = toggleType(cycleStatus(initialState("40001")), "Q");
-  assert.equal(view([C], s, "40001").empty, "Nothing open. Press escape to clear the filters.");
-  assert.equal(view([parse(HEAD, "C:/v/r/40001-older/decisions.md")], initialState("40001"), "40001").empty, "No Items in 40001 yet.");
+  assert.equal(view([C], s, F("40001")).empty, "Nothing open. Press escape to clear the filters.");
+  assert.equal(view([parse(HEAD, "C:/v/r/40001-older/decisions.md")], initialState("40001"), F("40001")).empty, "No Items in 40001 yet.");
   assert.equal(view([], initialState(null), null).empty, "No decisions.md in the vault yet. Agents create one with the decision skill.");
   assert.equal(view([C], initialState(null), null).empty, "Nothing open. Press f to show all.");
-  assert.equal(view([A], initialState("51234"), "51234").empty, null);
+  assert.equal(view([A], initialState("51234"), F("51234")).empty, null);
 });
 
 test("RF16: in All tickets the empty-line hints say Escape returns to open Items", () => {
@@ -184,7 +194,7 @@ test("RF5: escape returns the filters to the scope's default, and the default vi
   const all = initialState(null);
   assert.equal(filtered(all).status, "open");
   assert.equal(isFiltered(all), false); // Escape on the default All tickets view closes at once
-  assert.equal(isFiltered(toggleScope(ticket, "51234")), false);
+  assert.equal(isFiltered(toggleScope(ticket, F("51234"))), false);
   const busy = toggleUnseen(toggleType(cycleStatus(all), "D")); // settled, D hidden, unseen only
   assert.equal(isFiltered(busy), true);
   const back = clearFilters(busy);
@@ -195,7 +205,7 @@ test("RF5: escape returns the filters to the scope's default, and the default vi
 
 test("unreadable rows show under every Status filter, dimmed by the view", () => {
   const bad = parse(`${HEAD}| Q1 | pending | 2026-11-01 | bad | |\n| D1 | settled | 2026-11-01 | ok | |\n`, "C:/v/r/70002-y/decisions.md");
-  const open = view([bad], cycleStatus(initialState("70002")), "70002");
+  const open = view([bad], cycleStatus(initialState("70002")), F("70002"));
   assert.deepEqual(codes(open), ["Q1"]);
   assert.equal(open.items[0].item.ok, false);
 });
@@ -206,24 +216,24 @@ const unseen = (reg, item) => UNSEEN.has(`${reg.path}|${item.code}`);
 
 test("u shows only unseen Items, kept per scope like f", () => {
   let s = toggleUnseen(initialState("51234"));
-  assert.deepEqual(codes(view([A, B], s, "51234", new Set(), unseen)), ["Q2", "D3"]);
+  assert.deepEqual(codes(view([A, B], s, F("51234"), new Set(), unseen)), ["Q2", "D3"]);
   assert.equal(filtered(s).unseen, true);
   assert.equal(isFiltered(s), true);
-  s = toggleScope(s, "51234");
+  s = toggleScope(s, F("51234"));
   assert.equal(filtered(s).unseen, false);
-  assert.deepEqual(codes(view([A, B], toggleUnseen(s), "51234", new Set(), unseen)), ["Q1", "Q2"]); // newest ticket first, at Open
-  s = toggleScope(s, "51234");
+  assert.deepEqual(codes(view([A, B], toggleUnseen(s), F("51234"), new Set(), unseen)), ["Q1", "Q2"]); // newest ticket first, at Open
+  s = toggleScope(s, F("51234"));
   assert.equal(filtered(clearFilters(s)).unseen, false);
-  assert.equal(view([A], toggleUnseen(initialState("51234")), "51234").items.length, 0); // no predicate: nothing is unseen
+  assert.equal(view([A], toggleUnseen(initialState("51234")), F("51234")).items.length, 0); // no predicate: nothing is unseen
 });
 
 test("u with nothing unseen says so", () => {
   const s = toggleUnseen(initialState("51234"));
-  assert.equal(view([A], s, "51234", new Set(), () => false).empty, "Nothing unseen. Press u to show all.");
+  assert.equal(view([A], s, F("51234"), new Set(), () => false).empty, "Nothing unseen. Press u to show all.");
 });
 
 test("the header counts unseen open questions and risks in scope", () => {
-  assert.deepEqual(headerCount([A, B, C], initialState("51234"), "51234", unseen), { open: 5, unseen: 1 });
+  assert.deepEqual(headerCount([A, B, C], initialState("51234"), F("51234"), unseen), { open: 5, unseen: 1 });
   assert.deepEqual(headerCount([A, B, C], initialState(null), null, unseen), { open: 6, unseen: 2 });
   assert.deepEqual(headerCount([A, B, C], initialState(null), null), { open: 6, unseen: 0 });
 });
@@ -257,17 +267,17 @@ test("search keeps unreadable rows findable by their Code and line", () => {
 
 test("search is a filter per scope that narrows the list and says when nothing matches", () => {
   let s = setQuery(initialState("51234"), "messages");
-  assert.deepEqual(codes(view([A, B], s, "51234")), ["Q3", "Q4", "D4", "D6"]);
+  assert.deepEqual(codes(view([A, B], s, F("51234"))), ["Q3", "Q4", "D4", "D6"]);
   assert.equal(isSearched(s), true);
   assert.equal(isFiltered(s), false); // escape clears the search before the filters
-  s = toggleScope(s, "51234");
+  s = toggleScope(s, F("51234"));
   assert.equal(isSearched(s), false);
-  assert.deepEqual(codes(view([A, B], s, "51234")), ["Q1", "Q1", "Q2", "Q3", "Q4", "R1"]);
-  s = toggleScope(s, "51234");
+  assert.deepEqual(codes(view([A, B], s, F("51234"))), ["Q1", "Q1", "Q2", "Q3", "Q4", "R1"]);
+  s = toggleScope(s, F("51234"));
   assert.equal(filtered(s).query, "messages");
   assert.equal(isSearched(clearSearch(s)), false);
   s = setQuery(initialState("51234"), "zebra");
-  assert.equal(view([A], s, "51234").empty, 'Nothing matches "zebra". Press Escape to clear.');
+  assert.equal(view([A], s, F("51234")).empty, 'Nothing matches "zebra". Press Escape to clear.');
   s = setQuery(initialState(null), "zebra");
   assert.equal(view([A, B], s, null).empty, 'Nothing matches "zebra". Press Escape to clear.');
 });
@@ -289,7 +299,7 @@ test("a Register that cannot be read shows its ticket heading with the problem, 
   const locked = { path: "C:/vault/other/70002-locked/decisions.md", ticket: "70002", repo: "other", folder: "70002-locked", error: "being used by another process" };
   for (const [reg, line] of [[big, big.error], [locked, "Cannot read decisions.md: being used by another process"]]) {
     for (const regs of [[reg], [A, reg]]) {
-      const v = view(regs, initialState(reg.ticket), reg.ticket);
+      const v = view(regs, initialState(reg.ticket), F(reg.ticket));
       assert.equal(v.empty, null);
       assert.deepEqual(v.rows.map((r) => [r.kind, r.ticket, r.problem]), [["ticket", reg.ticket, line]]);
       assert.deepEqual(v.items, []);
@@ -300,4 +310,92 @@ test("a Register that cannot be read shows its ticket heading with the problem, 
     assert.equal(all.items.length, 5);
     assert.deepEqual(headerCount([A, reg], initialState(null), null), { open: 5, unseen: 0 });
   }
+});
+
+// --- RF1, RF2: every ticket id in the space is a candidate, matched by id and repo. ---
+
+test("RF1: a numbered folder above the ticket folder does not hide the ticket", () => {
+  const regs = [at("51234", "repo")];
+  assert.deepEqual(spaceTicket({ branch: "main", folder: "/work/1-active/repo/.worktrees/51234-x" }, [], regs), at("51234", "repo"));
+  assert.deepEqual(spaceTicket({ branch: "main", folder: "C:/Users/u/10-19 Projects/app/.worktrees/51234-x" }, [], [at("51234", "app")]), at("51234", "app"));
+  // A short id with a Register in the space's repo still wins when it comes first.
+  assert.deepEqual(spaceTicket({ branch: "main", folder: "/work/1-active/repo" }, [], [at("1", "repo"), at("51234", "repo")]), at("1", "repo"));
+});
+
+test("RF2: an id of 1 to 3 digits matches only a Register in the space's repo", () => {
+  const regs = [at("14", "herdr-mods"), at("40123", "other-app")];
+  const branch = "40123/14-sample-spike";
+  // A space of another repo: 14 has no Register there. A bare "40123" segment is not a ticket segment.
+  assert.equal(spaceTicket({ branch, folder: "/mnt/c/dev/other-app" }, [], regs), null);
+  // Its worktree folder still names 40123.
+  assert.deepEqual(spaceTicket({ branch, folder: "/mnt/c/dev/other-app/.worktrees/40123-sample" }, [], regs), at("40123", "other-app"));
+  // A herdr-mods space: 14 matches by repo, in its folder or a pane folder.
+  assert.deepEqual(spaceTicket({ branch: "14-x", folder: "/mnt/c/dev/herdr-mods/.worktrees/x" }, [], regs), at("14", "herdr-mods"));
+  assert.deepEqual(spaceTicket({ branch: "14-x", folder: "/home/me" }, ["C:\\dev\\herdr-mods"], regs), at("14", "herdr-mods"));
+  // The branch alone does not name the repo.
+  assert.equal(spaceTicket({ branch: "herdr-mods/14-x", folder: "/home/me" }, [], [at("14", "herdr-mods")]), null);
+});
+
+test("RF2: two repos sharing a short id each match only their own space", () => {
+  const regs = [at("7", "alpha"), at("7", "beta")];
+  assert.deepEqual(spaceTicket({ branch: "7-x", folder: "/dev/alpha/.worktrees/7-x" }, [], regs), at("7", "alpha"));
+  assert.deepEqual(spaceTicket({ branch: "7-x", folder: "/dev/beta" }, [], regs), at("7", "beta"));
+  assert.equal(spaceTicket({ branch: "7-x", folder: "/dev/gamma" }, [], regs), null);
+  // This ticket lists only the matched repo's Register.
+  const a = parse(`${HEAD}| Q1 | open | 2026-11-02 | alpha? | |\n`, "C:/v/alpha/7-x/decisions.md");
+  const b = parse(`${HEAD}| Q1 | open | 2026-11-02 | beta? | |\n`, "C:/v/beta/7-y/decisions.md");
+  const focus = spaceTicket({ branch: "7-x", folder: "/dev/beta" }, [], [a, b]);
+  assert.deepEqual(view([a, b], initialState(focus), focus).items.map((r) => r.item.text), ["beta?"]);
+  assert.equal(headerCount([a, b], initialState(focus), focus).open, 1);
+});
+
+test("RF2: an id of 4 to 6 digits matches its one Register in any repo, and the repo breaks a tie", () => {
+  assert.deepEqual(spaceTicket({ branch: "51234-x", folder: "/dev/elsewhere" }, [], [at("51234", "sample-repo")]), at("51234", "sample-repo"));
+  const two = [at("51234", "alpha"), at("51234", "beta")];
+  assert.deepEqual(spaceTicket({ branch: "51234-x", folder: "/dev/beta" }, [], two), at("51234", "beta"));
+  // No repo breaks the tie: both, as before.
+  const both = spaceTicket({ branch: "51234-x", folder: "/dev/elsewhere" }, [], two);
+  assert.deepEqual(both, at("51234", null));
+  assert.equal(inFocus(two[0], both) && inFocus(two[1], both), true);
+});
+
+test("RF5: each / segment of the branch is tested, in order, with any case after the hyphen", () => {
+  const regs = [at("73", "r"), at("40999", "r")];
+  assert.deepEqual(spaceTicket({ branch: "feature/73-x", folder: "/dev/r" }, [], regs), at("73", "r"));
+  assert.deepEqual(spaceTicket({ branch: "40999-Update-2", folder: "/dev/r" }, [], regs), at("40999", "r"));
+});
+
+test("sameFocus compares id and repo", () => {
+  assert.equal(sameFocus(null, undefined), true);
+  assert.equal(sameFocus(at("7", "a"), at("7", "a")), true);
+  assert.equal(sameFocus(at("7", "a"), at("7", "b")), false);
+  assert.equal(sameFocus(at("7", "a"), null), false);
+});
+
+// --- RF7: the space's repo is the deepest folder segment named like a repo; RF8: Talk uses the same focus. ---
+
+test("RF7: a parent folder named like a repo folder is not the space's repo", () => {
+  // Two repos hold the id: the deeper segment, the space's own folder, wins over its parent.
+  const two = [at("51234", "work-server"), at("51234", "work")];
+  assert.deepEqual(spaceTicket({ branch: "51234-x", folder: "/mnt/c/dev/work/work-server" }, [], two), at("51234", "work-server"));
+  assert.deepEqual(spaceTicket({ branch: "51234-x", folder: "/mnt/c/dev/work" }, [], two), at("51234", "work"));
+  // A short id in the parent's repo folder does not match a space of the deeper repo.
+  const regs = [at("12", "dev"), at("60001", "work-server")];
+  assert.equal(spaceTicket({ branch: "12-x", folder: "/mnt/c/dev/work/work-server" }, [], regs), null);
+  assert.equal(spaceTicket({ branch: "12-x", folder: "/mnt/c/dev/work/work-server/.worktrees/12-x" }, [], regs), null);
+  // Each folder of the space has its own repo: a pane in the parent's repo still counts.
+  assert.deepEqual(spaceTicket({ branch: "12-x", folder: "/mnt/c/dev/work/work-server" }, ["/mnt/c/dev"], regs), at("12", "dev"));
+});
+
+test("RF8: Talk counts a space as the Item's ticket only when its focus takes the Item's Register", () => {
+  const regs = [at("51234", "alpha"), at("51234", "beta"), at("7", "alpha")];
+  const beta = { branch: "51234-x", folder: "/dev/beta" };
+  assert.equal(spaceNames(beta, [], regs, regs[1]), true);
+  assert.equal(spaceNames(beta, [], regs, regs[0]), false);
+  // No repo breaks the tie: the focus takes both, as This ticket does.
+  const elsewhere = { branch: "51234-x", folder: "/dev/gamma" };
+  assert.equal(spaceNames(elsewhere, [], regs, regs[0]) && spaceNames(elsewhere, [], regs, regs[1]), true);
+  // A space whose first ticket is another one does not name this Item's.
+  assert.equal(spaceNames({ branch: "7-x/51234-x", folder: "/dev/alpha" }, [], regs, regs[0]), false);
+  assert.equal(spaceNames(null, [], regs, regs[0]), false);
 });
