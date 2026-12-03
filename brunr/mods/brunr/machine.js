@@ -5,8 +5,12 @@
 //
 // `machine` is a Machine name, or null for this computer. Paths are used as that Machine gives
 // them: nothing here translates a path between Machines.
+//
+// WSL mode (Herdr 0.1.19, `settings().wsl` set): this computer runs in a WSL distro. The window
+// is still Windows, but programs, home() and folders are Linux. A path in Windows form (`C:\x`)
+// on this computer becomes `/mnt/c/x` here before sh, fs or watchFolder sees it.
 import * as fs from "fs/promises";
-import { appHome, exec, home, readTextFile, watchFolder, window as hostWindow } from "herdr";
+import { appHome, exec, home, readTextFile, settings, watchFolder, window as hostWindow } from "herdr";
 import { collectionFormat, isCollectionFile } from "./parser.js";
 import { planRun } from "./plan.js";
 import { readRun } from "./report.js";
@@ -21,9 +25,38 @@ const join = (a, b) => `${slash(a).replace(/\/+$/, "")}/${b}`;
 const on = (machine) => ({ on: machine ?? null });
 const skipDir = (name) => name === "node_modules" || name.startsWith(".");
 
-/** "windows", "macos" or "linux": this computer's platform. */
+/** "windows", "macos" or "linux": the window's platform. Windows in WSL mode too: use it only for what the window does. */
 export function platform() {
   return hostWindow()?.platform ?? "linux";
+}
+
+/** True in WSL mode: this computer is a WSL distro behind a Windows window. */
+export const wslMode = () => !!settings()?.wsl;
+
+/** True when programs on this computer are Windows programs. False in WSL mode (Herdr 0.1.19). */
+export const windowsHere = () => hostWindow()?.platform === "windows" && !settings()?.wsl;
+
+/** "windows", "macos" or "linux": the system that runs programs and owns paths on this computer. */
+export function osHere() {
+  if (windowsHere()) return "windows";
+  return platform() === "macos" ? "macos" : "linux";
+}
+
+/** A drive path (`C:\x`, `C:/x`, `\\?\C:\x`) as its WSL path (`/mnt/c/x`). Other paths only get forward slashes. */
+export function linuxPath(path) {
+  const p = slash(path).replace(/^\/\/\?\//, "");
+  const m = /^([A-Za-z]):(\/.*)?$/.exec(p);
+  return m ? `/mnt/${m[1].toLowerCase()}${m[2] ?? ""}` : p;
+}
+
+/** A path on this computer as its programs need it: linuxPath in WSL mode, unchanged otherwise. */
+export const localPath = (path) => (wslMode() ? linuxPath(path) : path);
+
+/** WSL mode: the Windows user folder, from the app home, as a /mnt path. Null otherwise or when the app home is not under one. */
+export function windowsUser() {
+  if (!wslMode()) return null;
+  const m = /^([A-Za-z]:\/Users\/[^/]+)/i.exec(slash(appHome()));
+  return m ? linuxPath(m[1]) : null;
 }
 
 /**
@@ -32,15 +65,15 @@ export function platform() {
  * the host quotes each argument for cmd.exe, spaces included.
  */
 export function bruCommand(machine) {
-  return machine == null && platform() === "windows" ? ["bru.cmd", []] : ["bru", []];
+  return machine == null && windowsHere() ? ["bru.cmd", []] : ["bru", []];
 }
 
 // Reading
 //
 // On this computer the folders are read with fs/promises. Herdr grants fs reads only under some
 // roots (the home folder), so a folder elsewhere is listed with one exec instead: PowerShell on
-// Windows, sh elsewhere. Another Machine is always listed with one sh exec. Files are read with
-// readTextFile, which works anywhere.
+// Windows, sh elsewhere. Another Machine, and this computer in WSL mode (fs runs on the Windows
+// side there), is always listed with one sh exec. Files are read with readTextFile, which works anywhere.
 
 /** A file's text, or null when it is missing or cannot be read. */
 export async function readText(machine, path) {
@@ -49,7 +82,7 @@ export async function readText(machine, path) {
 
 /** The output of one listing script as NUL-separated fields. Throws when the folder is not there. */
 async function listing(machine, kind, path) {
-  const useShell = machine != null || platform() !== "windows";
+  const useShell = machine != null || !windowsHere();
   const r = useShell
     ? await exec("sh", ["-c", SH[kind], "brunr", path], { on: machine ?? null, timeout: CHECK_TIMEOUT })
     : await exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", powershell(PS[kind], path)], { timeout: CHECK_TIMEOUT });
@@ -86,13 +119,13 @@ function powershell(body, path) {
 
 /** fs/promises first; a listing exec when fs may not read there. */
 async function localOr(fsWay, machine, kind, path) {
-  if (machine != null) return listing(machine, kind, path);
+  if (machine != null || wslMode()) return listing(machine, kind, path);
   try { return await fsWay(); } catch { return listing(null, kind, path); }
 }
 
 /** The names of the plain files directly in a folder on this computer. [] when it cannot be read. */
 export async function fileNames(dir) {
-  const d = slash(dir);
+  const d = slash(localPath(dir));
   try {
     return await localOr(async () => (await fs.readdir(d, { withFileTypes: true })).filter((x) => !x.isDirectory()).map((x) => x.name), null, "names", d);
   } catch { return []; }
@@ -103,7 +136,7 @@ export async function fileNames(dir) {
  * each direct child folder that is one. Throws when the path cannot be read.
  */
 export async function findRoots(machine, path) {
-  const root = slash(path).replace(/\/+$/, "");
+  const root = slash(machine == null ? localPath(path) : path).replace(/\/+$/, "");
   const viaFs = async () => {
     const top = await fs.readdir(root, { withFileTypes: true });
     if (collectionFormat(top.map((d) => d.name))) return ["."];
@@ -164,7 +197,7 @@ async function readRemote(machine, root, paths) {
  * Collection root. Throws when the root cannot be listed.
  */
 export async function readCollection(machine, root) {
-  const base = slash(root).replace(/\/+$/, "");
+  const base = slash(machine == null ? localPath(root) : root).replace(/\/+$/, "");
   const all = await listFiles(machine, base);
   const format = collectionFormat(all.filter((p) => !p.includes("/")));
   if (!format) return {};
@@ -176,9 +209,65 @@ export async function readCollection(machine, root) {
   return files;
 }
 
-/** A pending watch on a folder on this computer: resolves with the changed paths. Has cancel(). */
-export function watch(dir) {
-  return watchFolder(slash(dir));
+/** How often a Linux-only folder is compared in WSL mode, in ms. */
+export const POLL_EVERY = 3000;
+
+/**
+ * A pending watch on a folder on this computer: resolves with the changed paths. Has cancel().
+ * In WSL mode watchFolder never fires for a folder outside /mnt (Herdr 0.1.19), so with `timer`
+ * (a `cx.timer`) such a folder is compared every POLL_EVERY ms instead.
+ */
+export function watch(dir, timer = null) {
+  const d = slash(localPath(dir)).replace(/\/+$/, "");
+  if (!timer || !wslMode() || /^\/mnt\/[a-z](\/|$)/i.test(d)) return watchFolder(d);
+  return pollFolder(d, timer);
+}
+
+// Each file under a folder as path NUL "mtime size" NUL, with the listing's skip rules.
+const TREE_STATE = 'cd "$1" || exit 3; find . -maxdepth ' + (MAX_DEPTH + 1) + ' \\( -name node_modules -o -name ".?*" \\) -prune -o -type f -printf "%P\\0%T@ %s\\0"';
+
+/** `find`'s TREE_STATE output as a Map of relative path to "mtime size", at most MAX_FILES of them in path order. */
+export function parseTreeState(text) {
+  const parts = String(text ?? "").split("\0");
+  const pairs = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i]) pairs.push([parts[i], parts[i + 1]]);
+  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return new Map(pairs.slice(0, MAX_FILES));
+}
+
+/** The relative paths added, removed or changed between two tree states, sorted. */
+export function changedPaths(before, after) {
+  const out = new Set();
+  for (const [p, v] of after) if (before.get(p) !== v) out.add(p);
+  for (const p of before.keys()) if (!after.has(p)) out.add(p);
+  return [...out].sort();
+}
+
+async function treeState(dir) {
+  try {
+    const r = await exec("sh", ["-c", TREE_STATE, "brunr", dir], { timeout: CHECK_TIMEOUT });
+    return r.code === 0 ? parseTreeState(r.stdout) : null;
+  } catch { return null; }
+}
+
+/** watchFolder's shape backed by a timer. Ticks are skipped while the window is hidden. cancel() resolves with []. */
+function pollFolder(dir, timer) {
+  let before = null, busy = true, done = false, resolve = (_v) => {};
+  const promise = /** @type {any} */ (new Promise((r) => { resolve = r; }));
+  const task = timer.every(POLL_EVERY, () => {
+    if (busy || done || hostWindow()?.visible === false) return;
+    busy = true;
+    treeState(dir).then((now) => {
+      if (done || now == null) return;
+      if (before == null) { before = now; return; }
+      const changed = changedPaths(before, now);
+      if (changed.length) finish(changed.map((p) => `${dir}/${p}`));
+    }).finally(() => { busy = false; });
+  });
+  const finish = (paths) => { if (done) return; done = true; try { task?.cancel(); } catch {} resolve(paths); };
+  treeState(dir).then((now) => { before = now; }).finally(() => { busy = false; });
+  promise.cancel = () => finish([]);
+  return promise;
 }
 
 // The Bruno CLI
@@ -279,7 +368,7 @@ const WINDOWS_CHECK = [
 async function startBru(machine, plan, out) {
   const [cmd, lead] = bruCommand(machine);
   const opts = { cwd: plan.cwd, on: machine, timeout: plan.timeout };
-  if (cmd !== "bru.cmd") return { progress: true, r: await exec("sh", ["-c", REDIRECT, "sh", out, cmd, ...lead, ...plan.args], opts) };
+  if (cmd !== "bru.cmd") return { progress: true, r: await exec("sh", ["-c", REDIRECT, "sh", machine == null ? localPath(out) : out, cmd, ...lead, ...plan.args], opts) };
   const r = await exec("node", ["-e", WINDOWS_RUN, "--", out, ...plan.args], opts);
   if (r.code !== NO_SCRIPT || !/^brunr:/.test(r.stderr)) return { progress: true, r };
   return { progress: false, r: await exec(cmd, [...lead, ...plan.args], opts) };
@@ -333,7 +422,8 @@ export async function runBru({ machine = null, collection, target, environment =
     return readRun({ code: 1, stderr: `Cannot make a place for the report: ${e?.message ?? e}` });
   }
   const log = progressPath(path);
-  const plan = planRun({ collection, target, environment, globalEnvironment, workspacePath, reportPath: path, envVars });
+  // In WSL mode the report sits under the Windows app home, and `bru` in the distro writes it through /mnt.
+  const plan = planRun({ collection, target, environment, globalEnvironment, workspacePath, reportPath: machine == null ? localPath(path) : path, envVars });
   const input = { reportText: null, code: null, stdout: "", stderr: "", timedOut: false };
   const watch = watchProgress(machine, log, timer, onProgress);
   let redirected = true;
@@ -382,26 +472,41 @@ function watchProgress(machine, path, timer, onProgress) {
 
 // Bruno desktop
 
-/** Where Bruno desktop is installed on this computer, or null. */
+/** Where Bruno desktop is installed on this computer, or null. In WSL mode: Linux `bruno` on PATH, else Windows Bruno.exe as a /mnt path. */
 export async function brunoApp() {
-  const p = platform(), h = slash(home());
+  const os = osHere();
   const run = async (cmd, args) => { try { return await exec(cmd, args, { timeout: CHECK_TIMEOUT }); } catch { return null; } };
-  if (p === "windows") {
-    const dir = `${h}/AppData/Local/Programs/Bruno`;
+  const windowsApp = async (user) => {
+    const dir = `${user}/AppData/Local/Programs/Bruno`;
     return (await fileNames(dir)).includes("Bruno.exe") ? `${dir}/Bruno.exe` : null;
-  }
-  if (p === "macos") return (await run("test", ["-d", "/Applications/Bruno.app"]))?.code === 0 ? "/Applications/Bruno.app" : null;
+  };
+  if (os === "windows") return windowsApp(slash(home()));
+  if (os === "macos") return (await run("test", ["-d", "/Applications/Bruno.app"]))?.code === 0 ? "/Applications/Bruno.app" : null;
   const r = await run("sh", ["-c", "command -v bruno"]);
-  return r?.code === 0 ? r.stdout.trim() : null;
+  if (r?.code === 0 && r.stdout.trim()) return r.stdout.trim();
+  const user = windowsUser();
+  return user ? windowsApp(user) : null;
+}
+
+/** A /mnt path as its Windows path: `/mnt/c/x` is `C:\x`. */
+const windowsPath = (p) => slash(p).replace(/^\/mnt\/([a-z])(?=\/|$)/i, (_m, d) => `${d.toUpperCase()}:`).replace(/\//g, "\\");
+
+/**
+ * The `[cmd, args]` that starts Bruno desktop at `app` on a system ("windows", "macos", "linux").
+ * A Windows Bruno.exe from WSL mode goes through cmd.exe: WSL finds Windows programs only with `.exe`.
+ */
+export function startCommand(app, os) {
+  if (os === "windows") return ["cmd", ["/d", "/c", "start", "", app.replace(/\//g, "\\")]];
+  if (os === "macos") return ["open", [app]];
+  if (/\.exe$/i.test(app) && /^\/mnt\/[a-z]\//i.test(app)) return ["cmd.exe", ["/d", "/c", "start", "", windowsPath(app)]];
+  return ["sh", ["-c", '"$1" >/dev/null 2>&1 &', "brunr", app]];
 }
 
 /** Starts Bruno desktop, or brings it forward when it runs. False when it cannot be found. */
 export async function openBruno() {
   const app = await brunoApp();
   if (!app) return false;
-  const p = platform();
-  if (p === "windows") await exec("cmd", ["/d", "/c", "start", "", app.replace(/\//g, "\\")], { timeout: CHECK_TIMEOUT });
-  else if (p === "macos") await exec("open", [app], { timeout: CHECK_TIMEOUT });
-  else await exec("sh", ["-c", '"$1" >/dev/null 2>&1 &', "brunr", app], { timeout: CHECK_TIMEOUT });
+  const [cmd, args] = startCommand(app, osHere());
+  await exec(cmd, args, { timeout: CHECK_TIMEOUT });
   return true;
 }

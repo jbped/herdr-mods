@@ -3,7 +3,7 @@
 import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 
-export const state = { appHome: "/nonexistent", home: "/nonexistent", platform: "linux", shared: {}, path: null, maxTimeout: Infinity };
+export const state = { appHome: "/nonexistent", home: "/nonexistent", platform: "linux", wsl: null, visible: true, shared: {}, path: null, maxTimeout: Infinity };
 export const calls = [];
 export const reads = [];
 export const writes = [];
@@ -32,8 +32,9 @@ export const writeTextFile = async (path, text, expected) => {
 };
 export const appHome = () => state.appHome;
 export const home = () => state.home;
-export const window = () => ({ platform: state.platform });
-export const watchFolder = () => { const p = new Promise(() => {}); p.cancel = () => {}; return p; };
+export const window = () => ({ platform: state.platform, visible: state.visible });
+export const watched = [];
+export const watchFolder = (dir) => { watched.push(dir); const p = new Promise(() => {}); p.cancel = () => {}; return p; };
 export const shared = (k) => state.shared[k];
 export const setShared = (k, v) => { state.shared[k] = v; return null; };
 export const hc = async () => ({ code: 0, stdout: "", stderr: "" });
@@ -51,7 +52,8 @@ export const notify = (n) => { notices.push(n); return `notice-${notices.length}
 export const run = (name, args) => { ran.push({ name, args }); return null; };
 export const nextCommand = () => new Promise(() => {});
 export const theme = () => new Proxy({}, { get: (_t, k) => (typeof k === "string" ? "#808080" : undefined) });
-export const settings = () => ({});
+/** `state.wsl` stands for Settings > Machines > This computer in a WSL distro (Herdr 0.1.19). */
+export const settings = () => (state.wsl ? { wsl: state.wsl } : {});
 export const panes = () => state.panes ?? [];
 export const focused = () => state.focused ?? null;
 export const spaces = () => state.spaces ?? [];
