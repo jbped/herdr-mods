@@ -606,6 +606,13 @@ function doExpand(a, c) {
   else c.s.open[a.space] = true;
 }
 
+// Forgets a dimmed row: a space remembered on a Machine that is away or gone. A space that is
+// open is never forgotten. If its Machine comes back with the space, it shows again as new.
+function doForgetRow(a, c) {
+  if (typeof a.space !== "string" || spaceById(c.world, a.space)) return;
+  forget(c.s, a.space);
+}
+
 // Closes every space in a Group, its Subgroups included. Pinned spaces and spaces on a Machine
 // that is away are not in it. A Repo group goes with its last space.
 function doCloseGroup(a, c) {
@@ -978,7 +985,7 @@ const HANDLERS = {
   addCustom: doAddCustom, renameGroup: doRenameGroup, removeCustom: doRemoveCustom,
   addSub: doAddSub, renameSub: doRenameSub, removeSub: doRemoveSub,
   dismiss: doDismiss, name: doName, named: doNamed,
-  pin: doPin, expand: doExpand, closeGroup: doCloseGroup,
+  pin: doPin, expand: doExpand, closeGroup: doCloseGroup, forgetRow: doForgetRow,
   agentSeen: doAgentSeen, agentGone: doAgentGone, terminalsBack: doTerminalsBack,
 };
 

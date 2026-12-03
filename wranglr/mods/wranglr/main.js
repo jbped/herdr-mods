@@ -1082,7 +1082,9 @@ export default class Wranglr extends View {
       .child(g && !r.dim ? this.gitTail(g, name, t, !!at?.group?.startsWith("repo:")) : div().flex_1())
       .when(Boolean(toggle), (el) => el.child(toggle));
     const el = v_flex().relative().id(`space-${r.id}`).px(8).h(30).flex_none().justify_center().rounded(8);
-    if (r.dim) return el.opacity(0.5).child(content);
+    // A dimmed row is only remembered: its Machine is away or gone. Right-click forgets it.
+    if (r.dim) return el.opacity(0.5).child(content)
+      .on_mouse_down("right", () => openMenu([{ label: "Forget", key: "x", icon: "x", action: { type: "forgetRow", space: r.id } }]));
     const on = !!w?.active;
     const target = this.pressed?.kind === "row" && this.pressed.id !== r.id && this.over?.kind === "row" && this.over.id === r.id;
     return this.ring(el, `r:${r.id}`, t)

@@ -1054,3 +1054,18 @@ test("a space that moved to this computer keeps its Group, name and pin, and its
   const still = view(world([space("wsl/s1", { machine: "wsl", name: "one" }), space("s1", { name: "other" })], { repos: { "wsl/s1": repo(FRONT, "/srv/f") } }), c, s);
   assert.equal(still.state.place["wsl/s1"].group, "custom:box");
 });
+
+test("forgetRow drops a dimmed row and everything remembered for it, and never an open space", () => {
+  const c = config();
+  const w0 = world([space("wsl/s1", { machine: "wsl", name: "one" }), space("a")]);
+  let s = view(w0, c).state;
+  s = run({ type: "pin", space: "wsl/s1", on: true }, w0, c, s).state;
+  const gone = world([space("a")], { machines: [{ name: null, layout: "ready" }] });
+  assert.deepEqual(view(gone, c, s).tree.pinned.map((r) => [r.id, r.dim]), [["wsl/s1", true]]);
+  const r = run({ type: "forgetRow", space: "wsl/s1" }, gone, c, view(gone, c, s).state);
+  assert.deepEqual(Object.keys(r.state.snap), ["a"]);
+  assert.deepEqual(r.state.pinned, []);
+  assert.deepEqual(view(gone, c, r.state).tree.pinned, []);
+  const open = run({ type: "forgetRow", space: "a" }, gone, c, r.state);
+  assert.deepEqual(Object.keys(open.state.snap), ["a"]);
+});
