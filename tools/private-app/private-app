@@ -389,6 +389,12 @@ for kv in sys.argv[3:]:
     except ValueError: d[k]=v
 open(sys.argv[1],"w").write(json.dumps(d)+"\n")' "$I_HOME/shared.json" "${layout:+$(basename "$layout" .json)}" "${shared[@]}"
   [ -z "$version" ] || printf '{"last_run": "%s", "presented": []}\n' "$version" >"$I_HOME/update-notes.json"
+  # PA_WSL=<distro>: Herdr's WSL mode, This computer in that distro. stop does not clean up its
+  # Linux core (README: WSL mode).
+  if [ -n "${PA_WSL:-}" ]; then
+    [[ $PA_WSL =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid PA_WSL '$PA_WSL'"
+    py -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"wsl": sys.argv[2], "telemetry": False})+"\n")' "$I_HOME/settings.json" "$PA_WSL"
+  fi
   # Mods and the layout go in before the first start (see README: the app keeps them as they are).
   mkdir -p "$I_HOME/mods" "$I_HOME/layouts"
   for m in "${mods[@]}"; do cp -r "$(realpath "$m")" "$I_HOME/mods/"; done

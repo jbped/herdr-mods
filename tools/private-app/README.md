@@ -45,11 +45,23 @@ $P type "$n" 'some text'                     # into what has the keyboard; a new
 - `--keys FILE`: repeatable. A share's `keys.json`, merged into the `keys.json` the app writes at its first start, so the mod's open key works and Herdr's own keys stay. `--mod` copies only the mod folder, never the share's `keys.json`.
 - `--wsl-agents`: adds a Linux core in this WSL distro as machine `wsl`, with its own session `pa-<name>-wsl`. The Windows core never counts a terminal as an agent, so a stand-in agent runs there (see Stand-in agent). `stop` removes the machine, stops that core and deletes its state folder.
 
+- `PA_WSL=<distro>` (environment): Herdr's WSL mode, This computer in that distro. `start` writes `{"wsl": "<distro>", "telemetry": false}` to `<home>/settings.json` before the first start. See WSL mode below: `stop` does not clean up its Linux core.
+
 `start` returns once `status` answers, in about 13 s. It prints the name on stdout and `home=<app home>` on stderr.
 
 `shot FILE` takes a WSL path. It refuses a path with `\` or `:` (`C:\...`, `\\wsl.localhost\...`), which would otherwise be made as a file of that literal name in the current folder. Leave FILE out for the instance's `shots/` folder.
 
 `push N DIR [FILE...]` copies a mod's files into the instance's copy: the files given (relative to DIR), or every file that differs. The app reloads a mod when a file in it is saved, and a reload restarts the mod's state. Files go in by PowerShell from a staged `C:\` copy, `main.js` last. A file deleted from DIR stays in the instance. Editing the worktree alone changes nothing on screen, because `start` copied the mod.
+
+## WSL mode
+
+`PA_WSL=Ubuntu $P start ...` starts an instance in Herdr's WSL mode (Herdr 0.1.19 and newer). `exec()`, `home()` and space folders are then the distro's, while `window().platform` stays `"windows"` and `appHome()` a Windows path. The app passes `HC_SESSION` into the distro, so this computer is a Linux core in session `pa-<name>` under `~/.local/state/herdr-core/`.
+
+`stop` does not know that core. After `stop`, in WSL:
+
+1. `env -u HC_TERMINAL_SOCKET -u HC_TERMINAL_ID -u HC_SCOPE HC_SESSION=pa-<name> ~/.local/bin/hc server stop`. Give `hc`'s full path in a non-interactive shell. Stop the core before step 2: deleting its folder first leaves its `herdr-core hold` process running.
+2. Delete `~/.local/state/herdr-core/pa-<name>`.
+3. End the instance's `wsl.exe ... herdr-app-keep-awake` processes, if it made any. Match them by creation time (after the instance's `started_at`), never by name alone: a Herdr of your own in WSL mode has the same ones.
 
 ## Where an instance lives
 
