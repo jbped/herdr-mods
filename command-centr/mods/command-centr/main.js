@@ -777,7 +777,8 @@ export default class CommandCentr extends View {
     const a = this.ask;
     const agent = this.talkAgents(a.ticket).find((x) => x.address === a.target);
     if (!agent) { a.target = null; a.list = true; a.at = 0; a.error = "That agent is gone. Pick another."; this.focusHome(); cx.notify(); return; }
-    // With no folder known, an agent on this computer reads Linux paths in WSL mode.
+    // With no folder known, an agent on this computer reads POSIX paths when the computer is POSIX:
+    // WSL mode, Linux or macOS.
     const posixHere = agent.here && !windowsHere(win()?.platform, settings()?.wsl);
     const text = line(a.code, targetPath(a.path, agent.cwd, posixHere), this.askTalk.value());
     const who = `${agentName(agent)} in ${agent.space_name}`;
