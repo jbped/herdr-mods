@@ -16,7 +16,7 @@ export const world = { layout: null, shared: {}, spaces: [], panes: [] };
 // Writes in flight now and at most, to prove a writer never overlaps.
 export const writes = { now: 0, max: 0 };
 // window().platform is "linux" unless a test sets win.platform.
-export const win = { platform: "linux" };
+export const win = { platform: "linux", wsl: null };
 
 export function reset() {
   fake.exec = fake.read = fake.write = null;
@@ -24,6 +24,7 @@ export function reset() {
   world.layout = null; world.shared = {}; world.spaces = []; world.panes = [];
   writes.now = writes.max = 0;
   win.platform = "linux";
+  win.wsl = null;
 }
 
 export const exec = (cmd, args = [], opts = {}) => {
@@ -62,6 +63,8 @@ export const appHome = () => {
 export const home = () => `${appHome()}/home`;
 export const run = (name, args) => { runCalls.push({ name, args }); return null; };
 export const notify = (n) => { notes.push(n); return String(notes.length); };
+// settings().wsl is the distro when a test sets win.wsl (Herdr on Windows with "This computer" in WSL).
+export const settings = () => (win.wsl ? { wsl: win.wsl } : {});
 export const window = () => ({ platform: win.platform, titlebar: "system", buttons: false, maximized: false, fullscreen: false, active: true });
 export const layout = () => world.layout;
 export const shared = (key) => world.shared[key];

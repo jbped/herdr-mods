@@ -99,6 +99,7 @@ A missing file gives these defaults. A bad value is replaced by its default and 
 - It never deletes or renames a remote branch.
 - One Repo on one Machine at a time.
 - Standalone, the Worktree location is Herdr's one setting. There is no per-Repo location.
+- On Windows with Herdr's "This computer" set to a WSL distro (Settings > Machines, Herdr 0.1.19), this computer's folders are Linux paths and git runs there directly, not through `wsl.exe`.
 - Gitr binds `home`, `end` and `escape` once per load in its own key context so that the search field and Herdr's popup do not take them.
 
 ## How it works

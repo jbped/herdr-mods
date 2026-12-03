@@ -46,9 +46,9 @@ A question replaces everything under the title row (the chips hide) with a 520px
 - `keys.json` in the share: `{ "global": { "alt-shift-g": "mod.open:gitr" } }`.
 - `main.js`: one `View`. Props: `overlay`, and optionally `repo` (an identity) and `machine`. It builds a world from `spaces()`, `panes()`, the git state and its own search, sort, filter and fold, draws `arrange(world)`, sends every key and click to `act(world, action)`, shows the question `act` returns, and runs the effects with `runEffects`.
 - `model.js` (pure rules), `gitread.js` (`git worktree list --porcelain`, `git for-each-ref`, `git --no-optional-locks status --porcelain`), `effects.js` (runs effects, the stash procedure), `source.js` (Wranglr or standalone), `repos.js` (Repo identity and git on a Machine, WSL paths from Windows), `store.js` (settings and state).
-- Herdr functions: `checking`, `props`, `closeOverlay`, `notify`, `theme`, `spaces`, `panes`, `focused`, `layout`, `shared`, `setShared`, `run`, `openOverlay`, `exec`, `window`, `appHome`, `readTextFile`, `writeTextFile`. gpui-base: `InputState`, `Input`, `ScrollHandle`. `cx.bind_keys`, `key_context`, `on_action`.
+- Herdr functions: `checking`, `props`, `closeOverlay`, `notify`, `theme`, `spaces`, `panes`, `focused`, `layout`, `shared`, `setShared`, `run`, `openOverlay`, `exec`, `window`, `settings`, `appHome`, `readTextFile`, `writeTextFile`. gpui-base: `InputState`, `Input`, `ScrollHandle`. `cx.bind_keys`, `key_context`, `on_action`.
 - Commands: `space.select`, `space.close {id, confirmed: true}`, `space.new {folder, machine, argv?}`. The shipped `worktree` mod opened as a 440 by 260 dialog with `{ folder, machine, branch, argv? }`. With Wranglr: `wranglr.action` actions `start` and `plus`.
-- Programs: `git` on the Repo's Machine (`wsl.exe` for a WSL path from Windows). Network: `git fetch` only.
+- Programs: `git` on the Repo's Machine (`wsl.exe` for a WSL path from Windows, unless Herdr runs this computer in WSL: `settings().wsl`). Network: `git fetch` only.
 - Files: reads `gitr.json`, writes `data/gitr/state.json`, both under `appHome()`.
 - Art: `search.svg`, `chevron-down.svg`, `chevron-right.svg`, `check.svg` and `spinner.svg` from the shipped `workspace-chrome` mod. Theme tokens only.
 
