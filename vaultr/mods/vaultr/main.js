@@ -6,11 +6,9 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input, ScrollHandle } from "gpui-base";
 import { props, theme, window, appHome, watchFolder, checking, nextCommand, shared, setShared, pickFolder, closeOverlay } from "herdr";
-import * as fs from "fs/promises";
 import { splitFrontmatter, transform, parseLink, linkTargets, splitTarget, headingKey, isImage } from "./md.js";
 import { slash, base, stem, isNote, order, ancestors, makeIndex, resolve, rows, vaultKey, vaultList, nextVault } from "./vault.js";
-import { openExternal, openInObsidian, copyFile, fileUrl, pollsHere, listVault } from "./platform.js";
-import { changedPaths } from "./system.js";
+import { openExternal, openInObsidian, copyFile, fileUrl, pollsHere, listVault, changedPaths, vaultReader } from "./platform.js";
 
 const VAULT = "vaultr.vault";   // shared: every copy reads the same vault
 const VAULTS = "vaultr.vaults"; // shared: the vaults to switch between
@@ -98,8 +96,11 @@ export default class Vaultr extends View {
     this.error = null;
     this.notice = null;
     this.loading = Boolean(vault);
+    this.source = null;         // vaultReader(vault), made in start()'s task
     try { this.watch?.cancel(); } catch {}
     this.watch = null;
+    // A poll waiting for the window to show again ends: its vault is no longer live.
+    const shown = this.shown; this.shown = null; shown?.();
   }
 
   start(vault, cx) {
@@ -109,6 +110,12 @@ export default class Vaultr extends View {
     if (!vault) return;
     const live = () => gen === this.gen;
     cx.spawn(async (cx) => {
+      if (!live()) return;
+      this.source = vaultReader(vault);
+      // The poll's first listing comes before the walk, so a change during the walk is seen.
+      let polling = pollsHere(vault);
+      let listing = polling ? await listVault(vault).catch(() => null) : null;
+      if (!live()) return;
       try {
         await this.walk();
         if (!live()) return;
@@ -121,15 +128,17 @@ export default class Vaultr extends View {
       } catch (e) { if (live()) { this.loading = false; this.error = `Cannot read ${vault}: ${e?.message ?? e}`; } }
       if (!live()) return;
       cx.notify();
-      let polling = pollsHere(vault);
-      let listing = polling ? await listVault(vault).catch(() => null) : null;
       // The next change found by listing the vault every POLL_MS while the window shows. A listing
       // that starts or stops failing changes everything. Null once this vault is no longer shown.
+      // While the window is hidden no timer runs: render() resumes the poll when it shows.
       const poll = async () => {
         for (;;) {
           await new Promise((done) => cx.timer.after(POLL_MS, () => done()));
           if (!live()) return null;
-          if (!window()?.visible) continue;
+          if (!window()?.visible) {
+            await new Promise((done) => { this.shown = done; });
+            if (!live()) return null;
+          }
           const now = await listVault(vault).catch(() => null);
           const before = listing;
           listing = now;
@@ -172,25 +181,17 @@ export default class Vaultr extends View {
 
   async walk() {
     const vault = this.vault;
-    const files = [];
-    const walk = async (dir) => {
-      for (const e of await fs.readdir(dir ? `${vault}/${dir}` : vault, { withFileTypes: true })) {
-        if (e.name.startsWith(".") || e.name === "node_modules") continue;
-        const path = dir ? `${dir}/${e.name}` : e.name;
-        if (e.isDirectory()) await walk(path); else files.push(path);
-      }
-    };
-    await walk("");
+    const files = await this.source.files();
     if (vault === this.vault) this.index = makeIndex(files);
   }
 
   // Backlinks. Reads every note, so it runs after the first note is on screen.
   async indexLinks() {
-    const vault = this.vault, index = this.index;
+    const vault = this.vault, index = this.index, source = this.source;
     const backlinks = new Map();
     for (let i = 0; i < index.notes.length; i += 16) {
       await Promise.all(index.notes.slice(i, i + 16).map(async (from) => {
-        const text = await fs.readFile(`${vault}/${from}`, "utf8").catch(() => "");
+        const text = await source.read(from).catch(() => "");
         for (const target of linkTargets(text)) {
           const to = resolve(index, splitTarget(target).note, from);
           if (!to || to === from || !isNote(to)) continue;
@@ -216,7 +217,7 @@ export default class Vaultr extends View {
 
   async show(path, { push = true, heading = null } = {}) {
     const vault = this.vault;
-    const text = await fs.readFile(`${vault}/${path}`, "utf8");
+    const text = await this.source.read(path);
     const { front, body } = splitFrontmatter(text);
     const segs = transform(body);
     await Promise.all(segs.filter((s) => s.type === "image").map(async (seg) => {
@@ -301,9 +302,13 @@ export default class Vaultr extends View {
     const vault = clean(path);
     if (!vault) return;
     cx.spawn(async (cx) => {
-      // The mod's fs reads inside the home folder only, and throws for anything else.
+      // The mod's fs reads inside the home folder only (the Windows one in WSL mode), and throws
+      // for anything else.
+      const reader = vaultReader(vault);
       let found = false, why = `No folder at ${vault}`;
-      try { found = await fs.exists(vault); } catch { why = `${vault} is outside your home folder, which is all Vaultr can read.`; }
+      try { found = await reader.exists(); } catch (e) {
+        why = reader.home ? `${vault} is outside ${reader.home}, which is all Vaultr can read.` : `Cannot read ${vault}: ${e?.message ?? e}`;
+      }
       if (!found) { this.error = why; cx.notify(); return; }
       this.choosing = false;
       this.handle.focus();
@@ -568,6 +573,8 @@ export default class Vaultr extends View {
     const t = theme();
     // Another copy, or the folder form, changed the vault.
     if (!checking() && configured() !== this.vault) this.start(configured(), cx);
+    // The window shows again: a poll waiting for it lists the vault now.
+    if (this.shown && window()?.visible) { const shown = this.shown; this.shown = null; shown(); }
     const root = h_flex().id("vaultr").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .size_full().bg(t.background).text_color(t.foreground).text_size(13);
