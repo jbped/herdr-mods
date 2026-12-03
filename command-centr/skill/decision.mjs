@@ -5,6 +5,8 @@
 //   node decision.mjs --vault <path> [--ticket <id>] [--json] find
 //   node decision.mjs --vault <path> [--ticket <id>] [--json] add <D|Q|O|F|R> "<sentence>" --evidence "<link>" [--status <s>] [--date <d>]
 //   node decision.mjs --vault <path> [--ticket <id>] [--json] set <code> <open|settled|"superseded by <code>">
+//   node decision.mjs --vault <path> [--json] scan
+//   node decision.mjs --vault <path> [--ticket <id>] [--json] backfill <items.json> [--write]
 //
 // Exit codes: 0 done, 1 usage or an invalid row (nothing written), 2 no ticket folder or the ticket in
 // more than one folder, 3 a write could not be confirmed.
@@ -16,8 +18,8 @@ import { join, relative, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { parse, append, setStatus, nextCode, formatRow, TICKET_FOLDER, LETTERS } from "../mods/command-centr/register.js";
-import { classify, makeIndex, resolve, section } from "../mods/command-centr/evidence.js";
+import { parse, append, setStatus, nextCode, formatRow, splitCells, aliasPipes, TICKET_FOLDER, LETTERS } from "../mods/command-centr/register.js";
+import { classify, makeIndex, resolve, section, headingKey, splitFrontmatter } from "../mods/command-centr/evidence.js";
 import { localDate, newStatus } from "../mods/command-centr/actions.js";
 
 const REGISTER = "decisions.md";
@@ -197,14 +199,247 @@ function find(_o, place) {
     lines: [there ? place.register : `none ${place.folder}`] };
 }
 
-const COMMANDS = { find, add, set };
+// --- Backfill. ---
+
+// The folders of a ticket folder that hold source docs, as the skill's classification reads them.
+const SOURCE_FOLDERS = ["plans", "specs", "findings", "research", "decisions", "questions", "analysis"];
+
+// A real YYYY-MM-DD, by the same rule a Register row is read with.
+const realDay = (d) => typeof d === "string" && !!parse(formatRow({ code: "D1", status: "open", date: d, text: "x", evidence: "" }), "").items[0]?.ok;
+
+// A note's front matter date:, else created:, as YYYY-MM-DD, or null.
+function frontDate(text) {
+  const front = splitFrontmatter(text).front ?? "";
+  for (const key of ["date", "created"]) {
+    const m = new RegExp(`^${key}:\\s*["']?(\\d{4}-\\d{2}-\\d{2})`, "m").exec(front);
+    if (m && realDay(m[1])) return m[1];
+  }
+  return null;
+}
+
+const fileDate = (path) => localDate(statSync(path).mtime);
+
+// The first wikilink in a cell -> { inner, name, heading, alias } or null. An alias typed \| reads as |.
+function wikiParts(cell) {
+  const m = /\[\[([^\]\n]+)\]\]/.exec(aliasPipes(cell ?? ""));
+  if (!m) return null;
+  const bar = m[1].indexOf("|");
+  const target = bar < 0 ? m[1] : m[1].slice(0, bar);
+  const hash = target.indexOf("#");
+  return {
+    whole: m[0], name: (hash < 0 ? target : target.slice(0, hash)).trim(),
+    heading: hash < 0 ? null : target.slice(hash + 1).trim() || null, alias: bar < 0 ? "" : m[1].slice(bar + 1).trim(),
+  };
+}
+
+// What a link points to, for the duplicate check: the note, the heading by headingKey, the alias
+// without case or spaces.
+const sourceKey = (file, heading, alias) => `${file.toLowerCase()}#${headingKey(heading ?? "")}|${alias.toLowerCase().replace(/\s+/g, "")}`;
+
+// Every .md file below the ticket folder's source folders, as vault paths.
+const sourceDocs = (files, folderRel) => files.filter((f) => {
+  const rest = f.startsWith(folderRel + "/") ? f.slice(folderRel.length + 1) : null;
+  return rest && /\.md$/i.test(f) && SOURCE_FOLDERS.includes(rest.split("/")[0]) && rest.includes("/");
+});
+
+// The ticket's vault, files and index, shared by every row's check.
+function backfillContext(vault, place) {
+  const files = vaultFiles(vault);
+  const rel = (p) => relative(vault, p).split(sep).join("/");
+  return { vault, files, index: makeIndex(files), folderRel: rel(place.folder), registerRel: rel(place.register) };
+}
+
+// A proposed row's Evidence -> { file, heading, alias, key }, or throws a reason. It must be one
+// wikilink to a heading of a note in this ticket's folder, named by its folder when the name is used
+// twice in the vault.
+function checkSource(ctx, ticket, evidence) {
+  if (typeof evidence !== "string" || !evidence.trim()) throw "no evidence: one wikilink to the source heading";
+  const w = wikiParts(evidence);
+  if (!w || w.whole !== aliasPipes(evidence).trim()) throw `Evidence ${evidence} is not one wikilink, [[<note>#<heading>]]`;
+  if (!w.heading) throw `Evidence ${evidence} names no heading: link the section, [[<note>#<heading>]]`;
+  const file = resolve(ctx.index, w.name, ctx.registerRel);
+  if (!file) throw `Evidence ${evidence}: no note "${w.name}" in the vault`;
+  if (!file.toLowerCase().startsWith(ctx.folderRel.toLowerCase() + "/")) throw `Evidence ${evidence} opens ${file}, not in ${ticket}'s folder`;
+  if (!w.name.includes("/")) {
+    const same = (ctx.index.byName.get(w.name.replace(/\.md$/i, "").toLowerCase()) ?? []).filter((f) => /\.md$/i.test(f));
+    if (same.length > 1) throw `Evidence ${evidence}: ${same.length} notes in the vault are named "${w.name}", write it as [[${file.slice(ctx.folderRel.length + 1).replace(/\.md$/i, "")}#${w.heading}]]`;
+  }
+  const text = readFileSync(join(ctx.vault, file), "utf8");
+  if (section(text, w.heading).notice) throw `Evidence ${evidence}: no heading "${w.heading}" in ${file}`;
+  return { file, text, heading: w.heading, alias: w.alias, key: sourceKey(file, w.heading, w.alias) };
+}
+
+// The Register's Items by what their Evidence points to: key -> the first Item's Code.
+function haveKeys(ctx, register) {
+  const out = new Map();
+  for (const i of parse(register ?? "", ctx.registerRel).items) {
+    if (!i.ok) continue;
+    const w = wikiParts(i.evidence);
+    if (!w || classify(i.evidence).kind !== "note") continue;
+    const file = resolve(ctx.index, w.name, ctx.registerRel);
+    if (!file) continue;
+    const key = sourceKey(file, w.heading, w.alias);
+    if (!out.has(key)) out.set(key, i.code);
+  }
+  return out;
+}
+
+// The items file -> { items, skipped } checked, or Exit 1 with every reason.
+function readItems(ctx, ticket, path) {
+  if (!path) throw new Exit(1, "usage: backfill <items.json> [--write]");
+  let data;
+  try { data = JSON.parse(readFileSync(path, "utf8")); } catch (e) { throw new Exit(1, `can't read the items file ${path}: ${e.message}`); }
+  if (!data || !Array.isArray(data.items)) throw new Exit(1, `${path} has no "items" list`);
+  if (data.skipped != null && !Array.isArray(data.skipped)) throw new Exit(1, `${path}: "skipped" is not a list`);
+  const errors = [], items = [], seen = new Map();
+  data.items.forEach((raw, n) => {
+    const at = `item ${n + 1}`;
+    try {
+      if (!raw || typeof raw !== "object") throw "not an object";
+      const type = String(raw.type ?? "").toUpperCase();
+      if (!LETTERS.includes(type)) throw `type '${raw.type ?? ""}' is not one of D, Q, O, F, R`;
+      if (typeof raw.text !== "string" || !raw.text.trim()) throw "the sentence is empty";
+      const status = raw.status ?? newStatus(type);
+      if (status !== "open" && status !== "settled") throw `status '${status}': a backfilled Item is open or settled`;
+      if (raw.date != null && !realDay(raw.date)) throw `date '${raw.date}' is not a real YYYY-MM-DD`;
+      if (raw.judged != null && typeof raw.judged !== "boolean") throw "judged is true or false";
+      const src = checkSource(ctx, ticket, raw.evidence);
+      if (seen.has(src.key)) throw `same source as item ${seen.get(src.key) + 1}: ${raw.evidence}`;
+      seen.set(src.key, n);
+      // The source doc's date: front matter date:, else created:, else a date in the heading, else
+      // the file's modified date, which the dry run marks.
+      let date = raw.date, modified = false;
+      if (date == null) {
+        date = frontDate(src.text) ?? (/\d{4}-\d{2}-\d{2}/.exec(src.heading) ?? [])[0];
+        if (!date || !realDay(date)) { date = fileDate(join(ctx.vault, src.file)); modified = true; }
+      }
+      items.push({ type, text: raw.text, evidence: raw.evidence, status, date, modified, judged: raw.judged === true, key: src.key });
+    } catch (e) {
+      if (typeof e !== "string") throw e;
+      errors.push(`${at}: ${e}`);
+    }
+  });
+  const skipped = [];
+  (data.skipped ?? []).forEach((s, n) => {
+    const ok = s && typeof s.source === "string" && s.source.trim() && typeof s.reason === "string" && s.reason.trim()
+      && (s.count == null || (Number.isInteger(s.count) && s.count > 0));
+    if (ok) skipped.push({ source: s.source, count: s.count ?? null, reason: s.reason });
+    else errors.push(`skipped ${n + 1}: needs a source, a reason and, if given, a whole count`);
+  });
+  if (errors.length) throw new Exit(1, errors.join("\n"), { errors });
+  return { items, skipped };
+}
+
+const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+
+// The dry run's or the write's lines: rows, haves, skips, marks and the summary.
+function backfillLines(place, folderRel, rows, have, skipped, nothing, write) {
+  const cell = (r) => splitCells(formatRow(r));
+  const codeW = Math.max(5, ...rows.map((r) => r.code.length + 1), ...have.map((h) => h.code.length + 1));
+  const textW = Math.max(0, ...rows.map((r) => cell(r)[3].length));
+  const out = [`backfill ${place.ticket} in ${folderRel}: ${write ? `writing ${place.register}` : "dry run, nothing written"}`];
+  for (const r of rows) {
+    const [, , , text, evidence] = cell(r);
+    out.push(`${(write ? "wrote" : "new").padEnd(7)}${r.judged ? "~ " : "  "}${r.code.padEnd(codeW)}${r.status.padEnd(10)}${r.date}${r.modified ? "*" : " "} ${text.padEnd(textW)}  ${evidence}`);
+  }
+  for (const h of have) out.push(`${"have".padEnd(9)}${h.code.padEnd(codeW)}${h.evidence}`);
+  const counted = skipped.some((s) => s.count != null);
+  const srcW = Math.max(0, ...skipped.map((s) => s.source.length));
+  const countW = Math.max(0, ...skipped.map((s) => (s.count == null ? 0 : plural(s.count, "item").length)));
+  for (const s of skipped) {
+    const cols = [s.source.padEnd(srcW), ...(counted ? [(s.count == null ? "" : plural(s.count, "item")).padEnd(countW)] : []), s.reason];
+    out.push(`${"skipped".padEnd(9)}${cols.join("  ")}`);
+  }
+  const marks = [];
+  if (rows.some((r) => r.judged)) marks.push("~ judged from prose: check these first.");
+  if (rows.some((r) => r.modified)) marks.push("* dated by the note's modified date.");
+  if (marks.length) out.push(marks.join(" "));
+  const tail = `${have.length} already in the Register, ${skipped.length} skipped.`;
+  if (nothing) out.push(`nothing to add, ${skipped.length} skipped.`);
+  else if (!rows.length) out.push(`nothing new: ${tail}`);
+  else {
+    const counts = LETTERS.map((l) => [l, rows.filter((r) => r.type === l).length]).filter(([, n]) => n).map(([l, n]) => `${n} ${l}`).join(", ");
+    out.push(`${rows.length} ${write ? "written" : "new"} (${counts}), ${tail}${write ? "" : " Add --write to write them."}`);
+  }
+  return out;
+}
+
+async function backfill(o, place, args) {
+  const ctx = backfillContext(o.vault, place);
+  const { items, skipped } = readItems(ctx, place.ticket, args[0]);
+  const register = readOrNull(place.register);
+  const keys = haveKeys(ctx, register);
+  const have = [], fresh = [];
+  for (const i of items) {
+    if (keys.has(i.key)) have.push({ code: keys.get(i.key), evidence: splitCells(formatRow({ ...i, code: "D1" }))[4] });
+    else fresh.push(i);
+  }
+  // Codes as --write would assign them if nothing else writes first.
+  const known = [...parse(register ?? "", ctx.registerRel).items];
+  const rows = fresh.map((i) => {
+    const code = nextCode(known, i.type);
+    known.push({ letter: i.type, num: Number(code.slice(1)) });
+    return { ...i, code };
+  });
+  let created = false;
+  if (o.write) {
+    const written = [];
+    for (const r of rows) {
+      try {
+        const w = await write(place.register, (text) => {
+          if (text == null) created = true;
+          const base = text ?? header(place.ticket);
+          const code = nextCode(parse(base, place.register).items, r.type);
+          return { text: append(base, { code, status: r.status, date: r.date, text: r.text, evidence: r.evidence }), code };
+        });
+        r.code = /^\| (\S+) /.exec(w.row)[1];
+        written.push(w.row);
+      } catch (e) {
+        if (!(e instanceof Exit)) throw e;
+        const before = written.length ? `\nwritten before it:\n${written.join("\n")}` : "\nnothing was written before it.";
+        throw new Exit(e.code, `${e.message}${before}\nA rerun skips the rows already written.`, { ...e.extra, written });
+      }
+    }
+  }
+  const lines = backfillLines(place, ctx.folderRel, rows, have, skipped, !items.length, !!o.write);
+  return {
+    ok: true, action: "backfill", ticket: place.ticket, folder: ctx.folderRel, path: place.register, write: !!o.write, created,
+    new: rows.map(({ key: _k, ...r }) => ({ ...r, row: formatRow(r) })), have, skipped, lines,
+  };
+}
+
+// Ticket folders with no Register: <repo>/<folder>, its source doc count and its newest source date.
+function scan(o) {
+  const files = vaultFiles(o.vault);
+  const folders = [];
+  for (const repo of readdirSync(o.vault, { withFileTypes: true })) {
+    if (!repo.isDirectory() || repo.name.startsWith(".")) continue;
+    for (const f of readdirSync(join(o.vault, repo.name), { withFileTypes: true })) {
+      if (!f.isDirectory() || !TICKET_FOLDER.test(f.name)) continue;
+      const folderRel = `${repo.name}/${f.name}`;
+      if (readOrNull(join(o.vault, repo.name, f.name, REGISTER)) != null) continue;
+      const docs = sourceDocs(files, folderRel);
+      const dates = docs.map((d) => { const p = join(o.vault, d); return frontDate(readFileSync(p, "utf8")) ?? fileDate(p); });
+      folders.push({ folder: folderRel, docs: docs.length, newest: dates.sort().at(-1) ?? null });
+    }
+  }
+  folders.sort((a, b) => (b.newest ?? "").localeCompare(a.newest ?? "") || a.folder.localeCompare(b.folder));
+  const w = Math.max(0, ...folders.map((f) => f.folder.length));
+  const dw = Math.max(0, ...folders.map((f) => plural(f.docs, "doc").length));
+  const lines = folders.length
+    ? folders.map((f) => `${f.folder.padEnd(w)}  ${plural(f.docs, "doc").padEnd(dw)}  ${f.newest ?? "-"}`)
+    : ["every ticket folder has a Register"];
+  return { ok: true, action: "scan", folders, lines };
+}
+
+const COMMANDS = { find, add, set, backfill };
 
 export async function main(argv, cwd = process.cwd()) {
   let parsed;
   try {
     parsed = parseArgs({ args: argv, allowPositionals: true, options: {
       vault: { type: "string" }, ticket: { type: "string" }, json: { type: "boolean" },
-      evidence: { type: "string" }, status: { type: "string" }, date: { type: "string" },
+      evidence: { type: "string" }, status: { type: "string" }, date: { type: "string" }, write: { type: "boolean" },
     } });
   } catch (e) {
     throw new Exit(1, e.message);
@@ -212,9 +447,10 @@ export async function main(argv, cwd = process.cwd()) {
   const o = parsed.values;
   const [name, ...args] = parsed.positionals;
   const run = COMMANDS[name];
-  if (!run) throw new Exit(1, `usage: decision.mjs --vault <path> [--ticket <id>] [--json] <find|add|set> ...${name ? ` ('${name}' is not a command; scan and backfill are coming)` : ""}`);
+  if (!run && name !== "scan") throw new Exit(1, `usage: decision.mjs --vault <path> [--ticket <id>] [--json] <find|add|set|scan|backfill> ...${name ? ` ('${name}' is not a command)` : ""}`);
   if (!o.vault) throw new Exit(1, "--vault <path> is required: the vault from your instructions, else ask the person");
   if (!isDir(o.vault)) throw new Exit(1, `no vault folder at ${o.vault}`);
+  if (name === "scan") return scan(o);
   const ticket = o.ticket ?? ticketHere(cwd);
   if (!ticket) throw new Exit(1, "no ticket in the branch or the working folder: pass --ticket <id>");
   if (!/^\d{4,6}$/.test(ticket)) throw new Exit(1, `--ticket '${ticket}' is not 4 to 6 digits`);

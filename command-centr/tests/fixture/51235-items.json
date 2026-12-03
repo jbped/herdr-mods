@@ -1,0 +1,21 @@
+{
+  "items": [
+    { "type": "D", "text": "Exports run nightly so the database is quiet while they run.", "evidence": "[[51235 Plan#Decisions taken as defaults (D)\\|D1]]" },
+    { "type": "D", "text": "An export writes one CSV per table.", "evidence": "[[51235 Plan#Decisions taken as defaults (D)\\|D2]]" },
+    { "type": "R", "text": "A nightly export may overlap the backup window.", "evidence": "[[51235 Plan#Risks found (R)\\|R1]]", "date": "2026-11-25" },
+    { "type": "R", "text": "Large tables may not fit in one file.", "evidence": "[[51235 Plan#Risks found (R)\\|R2]]" },
+    { "type": "D", "text": "Export files are named by table and date.", "evidence": "[[51235 Spec#Implementation Decisions\\|item 1]]" },
+    { "type": "D", "text": "Exports skip archived rows.", "evidence": "[[51235 Spec#Implementation Decisions\\|item 2]]" },
+    { "type": "Q", "text": "Should an export include deleted rows?", "evidence": "[[51235 Spec#Open questions\\|item 1]]" },
+    { "type": "Q", "text": "Who can download an export?", "evidence": "[[51235 Spec#Open questions\\|Q3]]" },
+    { "type": "D", "text": "Rows are streamed, not loaded whole, because the largest table is 4 GB.", "evidence": "[[export-notes#2026-11-28 Approach\\|para 1]]", "judged": true },
+    { "type": "F", "text": "Staging exported in 12 minutes.", "evidence": "[[export-notes#Results\\|item 1]]" },
+    { "type": "F", "text": "The backup window starts at 02:00.", "evidence": "[[export-notes#Results\\|item 2]]" }
+  ],
+  "skipped": [
+    { "source": "plans/51235 Plan.md#Steps", "count": 4, "reason": "steps" },
+    { "source": "specs/51235 Spec.md#Background", "reason": "background" },
+    { "source": "specs/51235 Spec.md#Out of scope", "reason": "out of scope" },
+    { "source": "findings/export-notes.md#Further Notes", "reason": "prose, nothing to log" }
+  ]
+}
