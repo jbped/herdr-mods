@@ -20,3 +20,10 @@ export function linuxOnly(dir) {
   const s = String(dir ?? "").replace(/\\/g, "/");
   return s.startsWith("/") && !s.startsWith("//") && !/^\/mnt\/[a-z](\/|$)/i.test(s);
 }
+
+// A path under /mnt/<drive>/ in its drive form: /mnt/c/x -> C:/x. Other paths stay. In WSL mode
+// Herdr's fs (readdir, exists) reads only Windows paths, though readTextFile reads every form.
+export function driveForm(path) {
+  const m = /^\/mnt\/([a-z])(?:\/(.*))?$/i.exec(String(path ?? ""));
+  return m ? `${m[1].toUpperCase()}:/${(m[2] ?? "").replace(/\/+$/, "")}` : path;
+}

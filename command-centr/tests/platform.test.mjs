@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { windowsHere, opener, linuxOnly } from "../mods/command-centr/platform.js";
+import { windowsHere, opener, linuxOnly, driveForm } from "../mods/command-centr/platform.js";
 
 test("programs here are Windows programs only on Windows without a WSL distro", () => {
   assert.equal(windowsHere("windows", undefined), true);
@@ -23,4 +23,12 @@ test("a Linux-only folder is a POSIX path not under /mnt/<drive>/", () => {
   for (const d of ["/home/me/vault", "/tmp/v", "/", "/mnt/wsl/x", "/mnt/cc/x", "/mntc/x"]) assert.equal(linuxOnly(d), true, d);
   for (const d of ["/mnt/c/Users/me/vault", "/mnt/D/v", "/mnt/c", "C:/Users/me/vault", "C:\\Users\\me\\vault",
     "//wsl.localhost/Ubuntu/home/me/v", "\\\\wsl$\\Ubuntu\\home", "", null, undefined]) assert.equal(linuxOnly(d), false, String(d));
+});
+
+test("a /mnt/<drive>/ path takes its drive form, which Herdr's fs reads in WSL mode; others stay", () => {
+  assert.equal(driveForm("/mnt/c/Users/me/vault"), "C:/Users/me/vault");
+  assert.equal(driveForm("/mnt/d/v/a b"), "D:/v/a b");
+  assert.equal(driveForm("/mnt/c"), "C:/");
+  assert.equal(driveForm("/mnt/c/"), "C:/");
+  for (const p of ["C:/Users/me/vault", "/home/me/vault", "/mnt/wsl/x", "/mnt/cc/x", "//wsl.localhost/Ubuntu/home", null]) assert.equal(driveForm(p), p);
 });

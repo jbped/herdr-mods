@@ -25,7 +25,7 @@ import { makeSeen } from "./seen.js";
 import { classify, makeIndex, locate, section, toMarkdown, parseLink, blocks, blockedLink } from "./evidence.js";
 import { toggle, toggleable, localDate, addItem, supersede, supersedable, supersedeChoices } from "./actions.js";
 import { line, targetPath, defaultTarget, targetGroups } from "./talk.js";
-import { windowsHere, opener, linuxOnly } from "./platform.js";
+import { windowsHere, opener, linuxOnly, driveForm } from "./platform.js";
 
 const VAULT = "command-centr.vault";
 const VAULTR_VAULT = "vaultr.vault";
@@ -92,7 +92,6 @@ const KEYS = [
 
 const slash = (p) => String(p).replace(/\\/g, "/");
 const clean = (p) => (p ? slash(String(p).trim()).replace(/\/+$/, "") : null);
-const configured = () => clean(shared(VAULT)) ?? clean(shared(VAULTR_VAULT));
 const base = (p) => p.slice(p.lastIndexOf("/") + 1);
 const stem = (p) => base(p).replace(/\.md$/i, "");
 // localStorage, reached only inside seen.js's guards: a missing or failing one loses seen marks only.
@@ -109,6 +108,9 @@ function openExternal(target) {
 
 // WSL mode (Herdr 0.1.19): the window is Windows, this computer is Linux.
 const wslMode = () => win()?.platform === "windows" && !windowsHere(win()?.platform, settings()?.wsl);
+// A folder as Herdr's fs reads it: in WSL mode a /mnt/<drive>/ path in its drive form.
+const readable = (p) => (p && wslMode() ? driveForm(p) : p);
+const configured = () => readable(clean(shared(VAULT)) ?? clean(shared(VAULTR_VAULT)));
 
 // The keymap is the app's, so bind once per module load. Escape inside Command Centr steps back
 // a layer instead of letting Herdr close the dialog. Tab moves between the list and the Evidence,
@@ -397,7 +399,7 @@ export default class CommandCentr extends View {
       const dir = clean(await pickFolder({ prompt: "Use this vault" }));
       if (!dir) return;
       let ok = false;
-      try { ok = await fs.exists(dir); } catch { ok = false; }
+      try { ok = await fs.exists(readable(dir)); } catch { ok = false; }
       if (!ok) { this.banner = { text: `Cannot read ${dir}. Command Centr reads folders in your home folder.`, color: "blocked" }; cx.notify(); return; }
       this.focusHome();
       setShared(VAULT, dir); // every copy sees it and starts over in render()
