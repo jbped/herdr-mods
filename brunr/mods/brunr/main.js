@@ -849,7 +849,7 @@ export default class Brunr extends View {
   emptyNote(t) {
     const f = this.found;
     if (!f) return listNote(t, "Reading Collections…");
-    if (f.workspace.missing) return listNote(t, `No Bruno workspace at ${f.workspace.path}. Set "workspace" or "collections" in ${sources.configPath()}.`);
+    if (f.workspace.missing) return listNote(t, `No Bruno workspace at ${f.workspace.tried.join(" or ")}. Set "workspace" or "collections" in ${sources.configPath()}.`);
     return listNote(t, `The workspace lists no Collections. Add one in Bruno, or list one under "collections" in ${sources.configPath()}.`);
   }
 

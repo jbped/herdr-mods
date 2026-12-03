@@ -213,3 +213,43 @@ test("openBruno starts a Windows Bruno.exe from WSL mode with cmd.exe and a Wind
     ["cmd", ["/d", "/c", "start", "", "C:\\Users\\sam\\AppData\\Local\\Programs\\Bruno\\Bruno.exe"]]);
   assert.deepEqual(machine.startCommand("/Applications/Bruno.app", "macos"), ["open", ["/Applications/Bruno.app"]]);
 });
+
+test("linuxPath with a distro turns that distro's UNC path into its Linux path, in both slash forms", () => {
+  assert.equal(machine.linuxPath("\\\\wsl.localhost\\Ubuntu\\home\\sam\\api", "Ubuntu"), "/home/sam/api");
+  assert.equal(machine.linuxPath("\\\\wsl$\\Ubuntu\\home\\sam\\api", "Ubuntu"), "/home/sam/api");
+  assert.equal(machine.linuxPath("//wsl.localhost/Ubuntu/tmp/x", "Ubuntu"), "/tmp/x");
+  assert.equal(machine.linuxPath("//wsl$/Ubuntu/tmp/x", "Ubuntu"), "/tmp/x");
+  assert.equal(machine.linuxPath("\\\\wsl.localhost\\Ubuntu", "Ubuntu"), "/");
+  assert.equal(machine.linuxPath("\\\\WSL.LOCALHOST\\ubuntu\\x", "Ubuntu"), "/x", "host and distro compare case-blind");
+  assert.equal(machine.linuxPath("\\\\wsl$\\UBUNTU\\x", "ubuntu"), "/x");
+  assert.equal(machine.linuxPath("\\\\wsl.localhost\\Debian\\x", "Ubuntu"), "//wsl.localhost/Debian/x", "another distro stays a UNC path");
+  assert.equal(machine.linuxPath("\\\\wsl.localhost\\Ubuntu\\x"), "//wsl.localhost/Ubuntu/x", "no distro, no conversion");
+  assert.equal(machine.linuxPath("\\\\server\\Ubuntu\\x", "Ubuntu"), "//server/Ubuntu/x");
+});
+
+test("localPath converts this distro's UNC path in WSL mode only", () => {
+  reset({ wsl: "Ubuntu" });
+  assert.equal(machine.localPath("\\\\wsl.localhost\\ubuntu\\home\\sam"), "/home/sam");
+  assert.equal(machine.localPath("\\\\wsl$\\Debian\\home\\sam"), "//wsl$/Debian/home/sam");
+  windowsMode();
+  assert.equal(machine.localPath("\\\\wsl.localhost\\Ubuntu\\home\\sam"), "\\\\wsl.localhost\\Ubuntu\\home\\sam");
+});
+
+test("a polling watch on a folder that cannot be listed checks once, then rejects and stops its timer", async () => {
+  reset();
+  const t = handTimer();
+  const w = machine.watch(join(scratch(), "gone"), t);
+  const outcome = await w.then(() => "resolved", () => "rejected");
+  assert.equal(outcome, "rejected", "main.js drops a rejected watch instead of starting another");
+  assert.equal(t.cancelled, 1);
+  assert.equal(t.fn, null, "no more ticks");
+  assert.equal(calls.filter((x) => x.cmd === "sh").length, 1, "the tree check ran once");
+});
+
+test("no default workspace: every path tried is kept for the message", async () => {
+  reset({ appHome: "C:\\Users\\sam\\.config\\herdr-app", home: "/nonexistent-brunr" });
+  const d = await discover({ workspace: null, collections: [], problems: [] });
+  assert.equal(d.workspace.missing, true);
+  assert.deepEqual(d.workspace.tried, defaultWorkspacePaths());
+  assert.equal(d.workspace.path, defaultWorkspacePaths()[0]);
+});
