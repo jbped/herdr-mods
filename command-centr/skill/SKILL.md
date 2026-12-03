@@ -1,6 +1,6 @@
 ---
 name: decision
-description: Log a settled decision, open question, option, finding or risk in the ticket's decisions.md in the vault, with the decision.mjs command. Use when the person settles a D/Q/O code, says "log that", or a new Q/F/R is raised that a later session must not re-ask.
+description: Log a settled decision, open question, option, finding or risk in the ticket's decisions.md in the vault, or backfill a ticket's decisions.md from its plans, specs and findings, with the decision.mjs command. Use when the person settles a D/Q/O code, says "log that", a new Q/F/R is raised that a later session must not re-ask, or the person asks to backfill a ticket.
 ---
 
 # decision
@@ -26,8 +26,8 @@ node <this skill's folder>/decision.mjs --vault <vault> <command> ...
 | `find` | Prints the Register's path, or `none <ticket folder>` when the folder has no Register yet. |
 | `add <D\|Q\|O\|F\|R> "<sentence>" --evidence "<link>"` | Adds one Item with the next Code and prints the row. `--status open\|settled` and `--date YYYY-MM-DD` override the defaults: settled for D and F, open for Q, O and R, and today. |
 | `set <code> open\|settled\|"superseded by <code>"` | Changes that Item's Status and sets its date to today. Only that row changes. |
-
-`scan` and `backfill` are coming.
+| `scan` | Lists the ticket folders with no Register, with their source doc count and newest source date. Needs no ticket. |
+| `backfill <items.json> [--write]` | Prints the dry run of your proposed rows. With `--write`, writes the new ones. See Backfill. |
 
 | Exit | Means |
 |---|---|
@@ -53,8 +53,62 @@ node <this skill's folder>/decision.mjs --vault <vault> <command> ...
 
 Show the person the row the command printed.
 
+## Backfill
+
+Fills a ticket's Register from its plans, specs, findings and research, so a later session sees what was already settled. Never edit a source doc.
+
+### Which tickets
+
+1. Run `scan`. Propose as active the folders whose newest source date is in the last 30 days, and ask the person to confirm or edit the list.
+2. Backfill the first ticket as a dry run and show it to the person. Correct types, sentences or skips as they say, edit your items file, and run the dry run again until they say write.
+3. Run it with `--write`. Then do each other ticket on the list: show its dry run, then write it without waiting for an answer, so the person can stop it.
+
+### Read the docs
+
+Read the `.md` notes in the ticket folder's `plans/`, `specs/`, `findings/`, `research/`, `decisions/`, `questions/` and `analysis/` folders, oldest first. An item is a top-level list item with its sub-items, or a section with no list. Classify each section by its heading:
+
+| Source shape | Becomes |
+|---|---|
+| A heading that ends in a type letter in brackets, such as `## Decisions taken as defaults (D)` or `(F)` | Each top-level list item under it: that type. The source's code is the alias. |
+| A heading naming a type: decision(s), implementation or testing decisions, defaults | D, settled |
+| open question(s), questions, unknowns | Q, open |
+| risk(s) | R, open |
+| option(s), fix options, alternatives, approaches | O, open |
+| finding(s), cause, facts, observations, results, conclusion | F, settled |
+| A list item that starts with a code (`**Q3.**`, `R2.`) under any other heading | Its letter's type when the letter is D, Q, O, F or R. Any other letter (actions, collisions) is skipped. |
+| Steps, plan, tasks, done, status log, PR, test cases, integration order, worktrees | Skipped, one line per section: "steps". |
+| Background, context, problem statement, solution, user stories, further notes, out of scope, withdrawn | Skipped, one line per section. |
+| Free prose under any other heading | Only a sentence that states a choice with its reason (D), an unanswered question (Q) or a named risk (R). Each such row is `judged`. Everything else in the section is skipped with "prose, nothing to log". |
+
+- The sentence is your own one-sentence summary, under about 25 words. Never copy the source paragraph.
+- A Q or R that a later doc of the same ticket answers or closes is `settled`, its sentence states the answer, its Evidence stays on the question's source, and it is `judged`.
+- Evidence is one wikilink to the source heading: `[[<note>#<heading>]]`. When the heading holds more than one item, add an alias naming the item: the source's own code (`R1`), else its bold label, else its place (`item 3`, or `para 2` in prose). Use the note's name, or `<subfolder>/<name>` when the name is used more than once in the vault. The command tells you when it is.
+- Leave `date` out to have the command date the row by its source: front matter `date:`, else `created:`, else a date in the heading, else the note's modified date.
+
+### The items file
+
+Write it in your scratch folder, never in the vault or a repo:
+
+```json
+{
+  "items": [
+    { "type": "R", "text": "<one sentence>", "evidence": "[[12345 Plan#Risks\\|R1]]", "status": "open", "judged": false }
+  ],
+  "skipped": [
+    { "source": "plans/12345 Plan.md#Steps", "count": 4, "reason": "steps" }
+  ]
+}
+```
+
+`status`, `date` and `judged` are optional. List every skipped section, with its reason, so the person can check nothing that matters was dropped.
+
+### The dry run
+
+`backfill <items.json>` prints one line per row: `new` with the Code it would get, `have` with the Item that already covers that source, `skipped` per skipped section, then a summary. `~` marks a judged row and `*` a date taken from the note's modified date: point the person to those first. A rerun adds only what is new, so rerun the same file after a fix or after new docs appear. Exit 1 lists every invalid row with its reason and writes nothing: fix them and run again.
+
 ## Do not
 
 - Do not edit `decisions.md` by hand. Use the command.
+- Do not edit a plan, spec, finding or research note during a backfill.
 - Do not store secrets, passwords or personal data.
 - Do not copy evidence into the row.

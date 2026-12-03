@@ -6,7 +6,7 @@ See the open questions, risks and decisions your agents logged for a ticket, and
 
 ## Features
 
-- **This ticket.** Opens on the ticket the focused space is working on, found from its branch, its folder or its panes' folders, and lists every Item in that ticket's `decisions.md`, grouped by type with questions and risks first and the cursor on the first open question.
+- **This ticket.** Opens on the ticket the focused space is working on, found from its branch, its folder or its panes' folders, and lists every Item in that ticket's `decisions.md`, grouped by type with questions and risks first and the cursor on the first open question. When an agent adds or changes a row, the list shows it without a reload.
 - **Evidence.** The selected Item's Evidence shows on the right: the section of the note it links to, rendered as Markdown. `o` opens that note in Vaultr, or a web link in your browser. A missing note or heading is named, never hidden.
 - **Settle and reopen.** `s`, the Settle button or the row menu marks an open Item settled, or a settled one open again, with today's date. Only that row changes. If an agent changed the file since Command Centr read it, nothing is saved, the agent's change is kept, and a banner asks you to press `s` again.
 - **New Items.** `n` adds a question, risk, option, decision or finding to the selected Item's Register with the next free Code: pick the type, write the sentence, and keep or change the Evidence. The row goes at the end of the table, and nothing else in the file changes.
@@ -15,9 +15,9 @@ See the open questions, risks and decisions your agents logged for a ticket, and
 - **All tickets.** When the space names no ticket, or after `a`, it lists every ticket that still has an open Item, newest ticket first.
 - **Unseen.** A dot marks every Item that is new or changed since you last selected it. The header counts the open Items and the open questions and risks among them that are unseen: "5 open · 2 Q/R unseen". The selected Item shows what changed, old and new. `u` lists only unseen Items, `m` marks the selected one seen and `M` every one shown. The first run marks nothing, a `decisions.md` that appears after that shows all its Items as new, and your own settle, add and supersede are never marked.
 - **Search and filters.** `/` lists only the Items whose Code, sentence or Evidence link holds every word you type, and Enter goes to the first. `f` shows all, open, settled or superseded Items, and `u` only unseen ones. `shift-q`, `shift-r`, `shift-o`, `shift-d` and `shift-f` hide or show a type. Escape clears the search, then puts the filters back to the scope's default.
-- **Live.** When an agent adds or changes a row, the list shows it without a reload.
 - **Nothing hidden.** A row it cannot read is shown dimmed with the reason, such as "can't read: status 'pending'".
 - **Three places.** Open it as a dialog over the window, as a tab, or beside the pane you are working in. In a narrow pane the list and the Evidence take turns.
+- **Agent skill.** A `decision` skill tells your agents how to log an Item to a ticket's Register and how to fill a new Register from the ticket's plans, specs and findings.
 
 ## Needs
 

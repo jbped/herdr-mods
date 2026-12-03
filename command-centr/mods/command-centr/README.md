@@ -251,6 +251,8 @@ The ticket defaults to the leading digits of the git branch (`<id>-<slug>`), els
 | `find` | Prints the Register's path, or `none <ticket folder>`. | nothing |
 | `add <D\|Q\|O\|F\|R> "<sentence>" --evidence "<link>" [--status open\|settled] [--date YYYY-MM-DD]` | Adds one Item with the next Code, after the table. Status defaults to `settled` for D and F, `open` for Q, O and R, and the date to today. With no `decisions.md`, it creates one: front matter `ticket` and `type: decisions`, `# <id> decisions`, then the table header. | one row |
 | `set <code> <open\|settled\|"superseded by <code>">` | Changes that Item's Status, and its date to today. A superseding Code must be a readable Item. | one row |
+| `scan` | Lists the ticket folders with no `decisions.md`: `<repo>/<folder>`, the count of source docs (`.md` files under its `plans/`, `specs/`, `findings/`, `research/`, `decisions/`, `questions/` and `analysis/`) and the newest one's date (front matter `date:`, else `created:`, else the file's modified date), newest first. Takes no ticket. | nothing |
+| `backfill <items.json> [--write]` | Checks every proposed row in the items file, marks the ones the Register already has, assigns Codes and prints the dry run. With `--write`, writes the new rows one at a time, each with the checked write below. | rows, with `--write` |
 
 A wikilink in `--evidence` must resolve, by the rules under Evidence, to a note in the vault whose heading exists. A path or web link is written as given. An alias typed as `|` or `\|` is written `\|`.
 
@@ -263,7 +265,39 @@ Every write re-reads the file, computes the row from that read, reads again and 
 | 2 | No ticket folder, or the ticket in more than one folder (the candidates are printed). |
 | 3 | The write could not be confirmed: the file kept changing, the read-back did not match, or the write failed. Prints the row and the path. |
 
-`--json` prints the same facts as one object: `ok`, `action`, `path`, `code`, `row`, `created`, or `ok: false` with `exit` and `error`. `scan` and `backfill` are coming.
+`--json` prints the same facts as one object: `ok`, `action`, `path`, `code`, `row`, `created`, or `ok: false` with `exit` and `error`. `scan` gives `folders` (`folder`, `docs`, `newest`). `backfill` gives `ticket`, `folder`, `path`, `write`, `created`, `new` (each row with its `code`, `type`, `status`, `date`, `modified`, `judged`, `text`, `evidence` and `row`), `have` (`code`, `evidence`) and `skipped`.
+
+### Backfill
+
+The agent reads the ticket's docs with the classification table in [`skill/SKILL.md`](../../skill/SKILL.md) and writes its proposed rows to a file outside the vault and the repo:
+
+```json
+{
+  "items": [
+    { "type": "R", "text": "<one sentence>", "evidence": "[[12345 Plan#Risks\\|R1]]", "date": "2026-10-14", "status": "open", "judged": false }
+  ],
+  "skipped": [
+    { "source": "plans/12345 Plan.md#Steps", "count": 4, "reason": "steps" }
+  ]
+}
+```
+
+`type`, `text` and `evidence` are required. `status` is `open` or `settled`, by default the type's. `date` defaults to the source note's front matter `date:`, else `created:`, else a date in the heading, else the note's modified date, which the dry run marks `*`. `judged` marks a row read from free prose, shown `~`. A `skipped` entry needs `source` and `reason`; `count` is optional.
+
+Each row's Evidence must be one wikilink to a heading, `[[<note>#<heading>]]`, with an alias naming the item when the heading holds more than one. The note must resolve to a file in this ticket's folder, the heading must exist there, and a note name used more than once in the vault must carry its folder (`[[findings/notes#Results]]`). Two rows of one file may not point at the same source. Any failure exits 1 with one line per invalid row and writes nothing.
+
+A row is `have` when an Item of the Register has Evidence that resolves to the same note, the same heading (compared as headings are found) and the same alias (without case or spaces). A rerun of the same file therefore adds nothing. Codes continue from the highest of each letter, in the file's order. With `--write`, a failed write exits 3 and lists the rows written before it.
+
+```text
+backfill 12345 in <repo>/12345-<slug>: dry run, nothing written
+new      Q7   open      2026-10-14  <sentence>  [[12345 Plan#Open questions\|Q1]]
+new    ~ D11  settled   2026-10-16  <sentence>  [[notes#Approach\|para 2]]
+have     R1   [[12345 Plan#Risks\|R1]]
+skipped  plans/12345 Plan.md#Steps        4 items  steps
+skipped  findings/notes.md#Background              prose, nothing to log
+~ judged from prose: check these first.
+2 new (1 Q, 1 D), 1 already in the Register, 2 skipped. Add --write to write them.
+```
 
 ## Limits
 
