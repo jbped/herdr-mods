@@ -36,6 +36,18 @@ test("a space's ticket: branch, then folder, then pane folders, counting only id
   assert.equal(spaceTicket(null, [], known), null);
 });
 
+test("a space folder names the ticket whatever path form it and the vault have (WSL mode)", () => {
+  for (const vault of ["C:/Users/me/vault", "/mnt/c/Users/me/vault", "/home/me/vault", "//wsl.localhost/Ubuntu/home/me/vault"]) {
+    const reg = parse(fixture, `${vault}/sample-repo/51234-sample-duplicate-check/decisions.md`);
+    const ids = new Set([reg.ticket]);
+    for (const folder of ["/mnt/c/dev/sample-repo/.worktrees/51234-sample-duplicate-check", "/home/me/dev/sample-repo/51234-sample-duplicate-check",
+      "C:\\dev\\sample-repo\\.worktrees\\51234-sample-duplicate-check"]) {
+      assert.equal(spaceTicket({ branch: null, folder }, [], ids), "51234", `${vault} ${folder}`);
+      assert.equal(spaceTicket({ branch: null, folder: "/home/me" }, [folder], ids), "51234", `${vault} pane ${folder}`);
+    }
+  }
+});
+
 test("default scope: This ticket at All when the space names a ticket, else All tickets at Open", () => {
   const s1 = initialState("51234");
   assert.equal(s1.scope, "ticket");

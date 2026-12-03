@@ -12,7 +12,7 @@ Lists the Items of each ticket's Register, the `decisions.md` that agents write 
 
 Command Centr reads the folder in Herdr's shared state `command-centr.vault`, else Vaultr's `vaultr.vault`. With neither, it says "No vault set. Press v to choose your Obsidian vault folder." `v`, the vault name at the bottom right, or the `command-centr.vault` command opens the system's folder picker and saves the choice as `command-centr.vault`, so every copy reads the same vault.
 
-The folder must be inside your home folder. Herdr only lets a mod read files there.
+The folder must be inside your home folder. Herdr only lets a mod read files there. In WSL mode (Herdr 0.1.19, This computer in a WSL distro) that is your Windows home: Herdr lists only Windows folders there, so the vault must be on a Windows drive (`C:/…` or `/mnt/c/…`). A vault only Linux has, such as one under `/home/…`, shows "Cannot read <vault>: … is outside every granted read root".
 
 ## Registers
 
@@ -132,7 +132,7 @@ Q4 in C:/vault/repo/51234-dup-check/decisions.md#Q4: check this
 
 With the field left empty the line ends at `#Q4`. It never holds the Item's sentence, Evidence or any other part of the row: the agent reads the row from the file. A line break typed into the field becomes a space.
 
-- **The path** is the Register's path as the agent's machine reads it. When the agent's pane is in a POSIX folder (`/…`), a drive path `C:/x` is sent as `/mnt/c/x`, as WSL mounts it. Otherwise it is sent as Command Centr read it.
+- **The path** is the Register's path as the agent's machine reads it. When the agent's pane is in a POSIX folder (`/…`), or its folder is not known and the agent is on this computer in WSL mode, a drive path `C:/x` is sent as `/mnt/c/x`, as WSL mounts it. Otherwise it is sent as Command Centr read it. A space's ticket is matched on the ticket id in its branch and folders, so a Linux space folder and a Windows vault path still match.
 - **The target** is shown above the field: "To: <program> · <space> · <tab>" with the agent's status dot. By default it is an agent in a space whose branch, folder or pane folders name the Item's ticket: the focused one, else the one that changed most recently (`seq`). `tab` or a click on the line opens the agent list, "In <ticket> spaces" then "Other agents", each most recent first. `j`/`k` or the arrows move, Enter or a click picks, and `tab` or Escape goes back to the field.
 - **No agent in the ticket's spaces:** the list opens with "No agent in a <ticket> space. Pick one."
 - **No agent at all:** the banner "No agent to talk to. Start one in the ticket's space." shows, no strip opens and nothing starts.
@@ -164,6 +164,8 @@ Command Centr keeps the copy of each Item you last looked at: `localStorage` key
 One `watchFolder` on the vault. Changes are collected for 300 ms, so an agent's burst of writes is read once. A changed Register is read again, and a changed note is dropped from the Evidence kept read. A new `decisions.md`, a new or removed note, a changed folder or a whole-vault change walks the vault again. A deleted Register leaves the list. Changes inside `.obsidian/` and `.git/` are ignored.
 
 When the watch is refused (Linux with more than 4096 folders, or Herdr's 64-folder limit), a banner says "<vault> is too big to watch. Command Centr checks every 10 seconds." It then reads the known Registers again every 10 seconds while the window is visible. `r` walks the vault again to find new ones.
+
+In WSL mode a vault under `/mnt/<drive>/` is read as `<DRIVE>:/…`, the form Herdr lists, and is watched. A vault only Linux has is not supported: Herdr 0.1.19 does not let it list such a folder, and the banner shows its read error (see The vault).
 
 A Register that cannot be read shows the banner "Cannot read decisions.md in <ticket>: <message>". When it was never read, the list shows its ticket heading, in either scope and whatever the filters, with "Cannot read decisions.md: <message>" under it on one line (the full text in its tooltip), or "decisions.md is over 1 MiB. Command Centr reads up to 1 MiB." for a file over 1 MiB. When it was read before, as when another program holds the file for a moment, its last good Items and the cursor stay until the next read. A Register leaves the list only when its file is gone. `readTextFile` reads up to 1 MiB, about 5,000 rows, but see Limits for long Registers.
 

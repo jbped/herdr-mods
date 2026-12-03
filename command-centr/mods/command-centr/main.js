@@ -25,6 +25,7 @@ import { makeSeen } from "./seen.js";
 import { classify, makeIndex, locate, section, toMarkdown, parseLink, blocks, blockedLink } from "./evidence.js";
 import { toggle, toggleable, localDate, addItem, supersede, supersedable, supersedeChoices } from "./actions.js";
 import { line, targetPath, defaultTarget, targetGroups } from "./talk.js";
+import { windowsHere, opener, driveForm } from "./platform.js";
 
 const VAULT = "command-centr.vault";
 const VAULTR_VAULT = "vaultr.vault";
@@ -91,7 +92,6 @@ const KEYS = [
 
 const slash = (p) => String(p).replace(/\\/g, "/");
 const clean = (p) => (p ? slash(String(p).trim()).replace(/\/+$/, "") : null);
-const configured = () => clean(shared(VAULT)) ?? clean(shared(VAULTR_VAULT));
 const base = (p) => p.slice(p.lastIndexOf("/") + 1);
 const stem = (p) => base(p).replace(/\.md$/i, "");
 // localStorage, reached only inside seen.js's guards: a missing or failing one loses seen marks only.
@@ -100,13 +100,17 @@ const STORAGE = { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => lo
 const agentName = (a) => a.program?.name || a.app || a.address;
 const lastIndex = (list, fn) => { for (let i = list.length - 1; i >= 0; i--) if (fn(list[i])) return i; return -1; };
 
-// The default browser for a URL (copied from Vaultr's platform.js). Call from handlers or tasks.
+// The default browser for a URL. Call from handlers or tasks.
 function openExternal(target) {
-  const p = win()?.platform;
-  const [cmd, args] = p === "windows" ? ["rundll32", ["url.dll,FileProtocolHandler", target]]
-    : p === "macos" ? ["open", [target]] : ["xdg-open", [target]];
+  const [cmd, args] = opener(win()?.platform, target);
   return exec(cmd, args).catch(() => {});
 }
+
+// WSL mode (Herdr 0.1.19): the window is Windows, this computer is Linux.
+const wslMode = () => win()?.platform === "windows" && !windowsHere(win()?.platform, settings()?.wsl);
+// A folder as Herdr's fs reads it: in WSL mode a /mnt/<drive>/ path in its drive form.
+const readable = (p) => (p && wslMode() ? driveForm(p) : p);
+const configured = () => readable(clean(shared(VAULT)) ?? clean(shared(VAULTR_VAULT)));
 
 // The keymap is the app's, so bind once per module load. Escape inside Command Centr steps back
 // a layer instead of letting Herdr close the dialog. Tab moves between the list and the Evidence,
@@ -392,7 +396,7 @@ export default class CommandCentr extends View {
       const dir = clean(await pickFolder({ prompt: "Use this vault" }));
       if (!dir) return;
       let ok = false;
-      try { ok = await fs.exists(dir); } catch { ok = false; }
+      try { ok = await fs.exists(readable(dir)); } catch { ok = false; }
       if (!ok) { this.banner = { text: `Cannot read ${dir}. Command Centr reads folders in your home folder.`, color: "blocked" }; cx.notify(); return; }
       this.focusHome();
       setShared(VAULT, dir); // every copy sees it and starts over in render()
@@ -707,7 +711,7 @@ export default class CommandCentr extends View {
       const space = list.find((s) => s.id === a.space);
       const tabs = new Set((space?.tabs ?? []).map((t) => t.id));
       const cwds = all.filter((p) => tabs.has(p.tab) && p.cwd).map((p) => p.cwd);
-      return { ...a, ticket: spaceTicket(space, cwds, only), cwd: all.find((p) => p.pane === a.pane)?.cwd ?? null };
+      return { ...a, ticket: spaceTicket(space, cwds, only), cwd: all.find((p) => p.pane === a.pane)?.cwd ?? null, here: !space?.machine };
     });
   }
 
@@ -773,7 +777,10 @@ export default class CommandCentr extends View {
     const a = this.ask;
     const agent = this.talkAgents(a.ticket).find((x) => x.address === a.target);
     if (!agent) { a.target = null; a.list = true; a.at = 0; a.error = "That agent is gone. Pick another."; this.focusHome(); cx.notify(); return; }
-    const text = line(a.code, targetPath(a.path, agent.cwd), this.askTalk.value());
+    // With no folder known, an agent on this computer reads POSIX paths when the computer is POSIX:
+    // WSL mode, Linux or macOS.
+    const posixHere = agent.here && !windowsHere(win()?.platform, settings()?.wsl);
+    const text = line(a.code, targetPath(a.path, agent.cwd, posixHere), this.askTalk.value());
     const who = `${agentName(agent)} in ${agent.space_name}`;
     a.saving = true;
     a.error = null;

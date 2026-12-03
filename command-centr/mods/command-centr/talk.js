@@ -7,12 +7,16 @@ export function line(code, path, text) {
   return `${code} in ${path}#${code}${said ? `: ${said}` : ""}`;
 }
 
-// path as an agent whose live folder is agentCwd reads it: a drive path C:/x becomes /mnt/c/x
-// when that folder is a POSIX path. Otherwise the path stays as read.
-export function targetPath(path, agentCwd) {
-  const m = /^([A-Za-z]):[\\/](.*)$/.exec(String(path));
-  if (!m || !String(agentCwd ?? "").startsWith("/")) return path;
-  return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}`;
+// path as an agent whose live folder is agentCwd reads it. The agent reads POSIX paths when that
+// folder is one, or, with no folder known, when posixHere (the agent is on this computer and it is
+// POSIX: WSL mode, Linux or macOS). Then a drive path C:/x becomes /mnt/c/x. Otherwise the path
+// stays as read.
+export function targetPath(path, agentCwd, posixHere = false) {
+  const cwd = String(agentCwd ?? "");
+  if (!(cwd ? cwd.startsWith("/") : posixHere)) return path;
+  const s = String(path).replace(/\\/g, "/");
+  const drive = /^([A-Za-z]):\/(.*)$/.exec(s);
+  return drive ? `/mnt/${drive[1].toLowerCase()}/${drive[2]}` : path;
 }
 
 // agents: { address, ticket, seq, focused }, ticket being the one their space names (or null).
