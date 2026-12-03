@@ -16,3 +16,7 @@ We stream rows instead of loading a table, because the largest table is 4 GB. Th
 ## Further Notes
 
 The team is happy with the plan.
+
+Cause: the first staging run was slow because the writer flushed after every row.
+
+Risk: the writer holds a table lock while it runs.

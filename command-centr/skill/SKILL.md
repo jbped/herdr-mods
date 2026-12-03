@@ -19,6 +19,7 @@ node <this skill's folder>/decision.mjs --vault <vault> <command> ...
 
 - `--vault <path>`: the vault folder from your instructions. When they name none, ask the person. Never guess it.
 - `--ticket <id>`: leave it out when the branch starts with the ticket id (`<id>-<slug>`) or the working folder is a `.worktrees/<id>-...` folder. Else pass it.
+- `--repo <name>`: the repo folder of the vault to look in. Pass it only when exit 2 says the ticket is in more than one folder, after the person picks one.
 - `--json`: one JSON object instead of text.
 
 | Command | Does |
@@ -32,8 +33,8 @@ node <this skill's folder>/decision.mjs --vault <vault> <command> ...
 | Exit | Means |
 |---|---|
 | 0 | Done. The output is the row as written. |
-| 1 | Usage, or the row is invalid. Nothing was written. Fix it and run again. |
-| 2 | No ticket folder for the ticket, or the ticket is in more than one folder. The candidates are printed: ask the person which. |
+| 1 | Usage, the row is invalid, or `decisions.md` is a link (symlink). Nothing was written. Fix it and run again, or tell the person about the link. |
+| 2 | No ticket folder for the ticket, or the ticket is in more than one repo folder. The candidates are printed: ask the person which, then run the same command again with `--repo <name>`. |
 | 3 | The write could not be confirmed. Tell the person, with the row and the path it printed. Never say it is saved. |
 
 ## When to log
@@ -46,7 +47,7 @@ node <this skill's folder>/decision.mjs --vault <vault> <command> ...
 
 - Type: `D` decision, `Q` question, `O` option, `F` finding, `R` risk.
 - Sentence: one sentence, under about 25 words, with the why. Reasoning goes in the Evidence note, not here.
-- Evidence: one link. A wikilink to the note section, `[[<note>#<heading>]]`, is checked: the note must be in the vault and the heading in it. When the heading holds more than one item, add an alias naming the item: `[[<note>#<heading>|R1]]`. A path or a web link is also taken, unchecked.
+- Evidence: one link. A wikilink to the note section, `[[<note>#<heading>]]`, is checked: the note must be in the vault and the heading in it. When the heading holds more than one item, add an alias naming the item: `[[<note>#<heading>|R1]]`. A Markdown link, a web link or a path (with a `/`, or ending `.md`) is also taken, unchecked. Any other text exits 1.
 - Codes are never reused. The command picks the next one.
 
 ## After a write
@@ -61,7 +62,7 @@ Fills a ticket's Register from its plans, specs, findings and research, so a lat
 
 1. Run `scan`. Propose as active the folders whose newest source date is in the last 30 days, and ask the person to confirm or edit the list.
 2. Backfill the first ticket as a dry run and show it to the person. Correct types, sentences or skips as they say, edit your items file, and run the dry run again until they say write.
-3. Run it with `--write`. Then do each other ticket on the list: show its dry run, then write it without waiting for an answer, so the person can stop it.
+3. Run it with `--write`. Then do each other ticket on the list the same way: show its dry run and wait for the person's go before you run it with `--write`.
 
 ### Read the docs
 
@@ -78,6 +79,7 @@ Read the `.md` notes in the ticket folder's `plans/`, `specs/`, `findings/`, `re
 | A list item that starts with a code (`**Q3.**`, `R2.`) under any other heading | Its letter's type when the letter is D, Q, O, F or R. Any other letter (actions, collisions) is skipped. |
 | Steps, plan, tasks, done, status log, PR, test cases, integration order, worktrees | Skipped, one line per section: "steps". |
 | Background, context, problem statement, solution, user stories, further notes, out of scope, withdrawn | Skipped, one line per section. |
+| A paragraph that starts with a type word as its label (`Cause:`, `Result:`, `Fix:`, `Decision:`, `Risk:`, `Question:`), under any heading | Read as a heading of that name, by the rows above. The row is `judged`. |
 | Free prose under any other heading | Only a sentence that states a choice with its reason (D), an unanswered question (Q) or a named risk (R). Each such row is `judged`. Everything else in the section is skipped with "prose, nothing to log". |
 
 - The sentence is your own one-sentence summary, under about 25 words. Never copy the source paragraph.

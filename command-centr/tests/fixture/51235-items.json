@@ -10,7 +10,9 @@
     { "type": "Q", "text": "Who can download an export?", "evidence": "[[51235 Spec#Open questions\\|Q3]]" },
     { "type": "D", "text": "Rows are streamed, not loaded whole, because the largest table is 4 GB.", "evidence": "[[export-notes#2026-11-28 Approach\\|para 1]]", "judged": true },
     { "type": "F", "text": "Staging exported in 12 minutes.", "evidence": "[[export-notes#Results\\|item 1]]" },
-    { "type": "F", "text": "The backup window starts at 02:00.", "evidence": "[[export-notes#Results\\|item 2]]" }
+    { "type": "F", "text": "The backup window starts at 02:00.", "evidence": "[[export-notes#Results\\|item 2]]" },
+    { "type": "F", "text": "The first staging run was slow because the writer flushed after every row.", "evidence": "[[export-notes#Further Notes\\|para 2]]", "judged": true },
+    { "type": "R", "text": "The writer holds a table lock while it runs.", "evidence": "[[export-notes#Further Notes\\|para 3]]", "judged": true }
   ],
   "skipped": [
     { "source": "plans/51235 Plan.md#Steps", "count": 4, "reason": "steps" },

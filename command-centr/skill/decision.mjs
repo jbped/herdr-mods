@@ -2,18 +2,21 @@
 // The decision skill's command: finds a ticket's Register (decisions.md) in the vault and writes one
 // row to it, with the Code, the bytes and the read-back done here rather than by the agent.
 //
-//   node decision.mjs --vault <path> [--ticket <id>] [--json] find
-//   node decision.mjs --vault <path> [--ticket <id>] [--json] add <D|Q|O|F|R> "<sentence>" --evidence "<link>" [--status <s>] [--date <d>]
-//   node decision.mjs --vault <path> [--ticket <id>] [--json] set <code> <open|settled|"superseded by <code>">
-//   node decision.mjs --vault <path> [--json] scan
-//   node decision.mjs --vault <path> [--ticket <id>] [--json] backfill <items.json> [--write]
+//   node decision.mjs --vault <path> [--ticket <id>] [--repo <name>] [--json] find
+//   node decision.mjs --vault <path> [--ticket <id>] [--repo <name>] [--json] add <D|Q|O|F|R> "<sentence>" --evidence "<link>" [--status <s>] [--date <d>]
+//   node decision.mjs --vault <path> [--ticket <id>] [--repo <name>] [--json] set <code> <open|settled|"superseded by <code>">
+//   node decision.mjs --vault <path> [--repo <name>] [--json] scan
+//   node decision.mjs --vault <path> [--ticket <id>] [--repo <name>] [--json] backfill <items.json> [--write]
 //
-// Exit codes: 0 done, 1 usage or an invalid row (nothing written), 2 no ticket folder or the ticket in
-// more than one folder, 3 a write could not be confirmed.
+// Exit codes: 0 done, 1 usage, an invalid row or a linked Register (nothing written), 2 no ticket folder
+// or the ticket in more than one repo folder (--repo picks one), 3 a write could not be confirmed.
+//
+// Linked (symlinked) repo and ticket folders are not followed, and a linked decisions.md is never
+// written, so every write stays in the vault.
 //
 // It reuses Command Centr's register.js and evidence.js. Node resolves these imports from this file's
 // real path, so they hold when the skill folder is reached through a symlink.
-import { readFileSync, writeFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, realpathSync, statSync, lstatSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -67,6 +70,8 @@ const readOrNull = (path) => {
   try { return readFileSync(path, "utf8"); } catch (e) { if (e.code === "ENOENT") return null; throw e; }
 };
 
+const isSymlink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
 // The session hook's rule: the leading digits of the branch, else of a .worktrees/<id>- folder in the
@@ -82,11 +87,14 @@ function ticketHere(cwd) {
   return w ? w[1] : null;
 }
 
+// The vault's repo folders: every real folder not starting with ".", or only the one --repo names.
+const repoFolders = (vault, only) => readdirSync(vault, { withFileTypes: true })
+  .filter((r) => r.isDirectory() && !r.name.startsWith(".") && (only == null || r.name === only));
+
 // Every <repo>/<id>-<slug> folder of the vault for this ticket.
-function ticketFolders(vault, ticket) {
+function ticketFolders(vault, ticket, only) {
   const out = [];
-  for (const repo of readdirSync(vault, { withFileTypes: true })) {
-    if (!repo.isDirectory() || repo.name.startsWith(".")) continue;
+  for (const repo of repoFolders(vault, only)) {
     for (const f of readdirSync(join(vault, repo.name), { withFileTypes: true })) {
       const m = TICKET_FOLDER.exec(f.name);
       if (f.isDirectory() && m && m[1] === ticket) out.push(join(vault, repo.name, f.name));
@@ -95,11 +103,13 @@ function ticketFolders(vault, ticket) {
   return out.sort();
 }
 
-function ticketFolder(vault, ticket) {
-  const found = ticketFolders(vault, ticket);
+function ticketFolder(vault, ticket, only) {
+  const found = ticketFolders(vault, ticket, only);
   if (found.length === 1) return found[0];
-  if (!found.length) throw new Exit(2, `no ticket folder for ${ticket} in ${vault}`);
-  throw new Exit(2, `ticket ${ticket} is in ${found.length} folders, ask which:\n${found.join("\n")}`, { candidates: found });
+  if (!found.length) throw new Exit(2, `no ticket folder for ${ticket} in ${only == null ? vault : join(vault, only)}`);
+  const repos = found.map((f) => relative(vault, f).split(sep)[0]);
+  throw new Exit(2, `ticket ${ticket} is in ${found.length} folders. Ask the person which, then pass --repo <name> (${repos.join(", ")}):\n${found.join("\n")}`,
+    { candidates: found, repos });
 }
 
 // Every file below the vault, with "/", skipping dot folders and node_modules as Command Centr does.
@@ -117,10 +127,17 @@ function vaultFiles(vault) {
   return out;
 }
 
-// A wikilink must open a note in the vault, and its heading must be in that note. A web link, a path
-// or a Markdown link is taken as written.
+// One link: a wikilink, a Markdown link, a URL, or a path (it has a / or ends .md).
+const isLink = (s) => /^\[\[[^\]\n]+\]\]$/.test(s) || /^\[[^\]\n]*\]\([^)\n]+\)$/.test(s)
+  || /^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(s) || s.includes("/") || /\.md$/i.test(s);
+
+// Evidence must be one link. A wikilink must open a note in the vault, and its heading must be in that
+// note. A web link, a path or a Markdown link is taken as written.
 function checkEvidence(vault, register, evidence) {
   if (!evidence.trim()) throw new Exit(1, "--evidence is required: one link to the note section, a path or a web link");
+  if (!isLink(evidence.trim())) {
+    throw new Exit(1, `--evidence '${evidence}' is not a link: use [[<note>#<heading>]], a Markdown link, a URL or a path`);
+  }
   if (!evidence.includes("[[")) return;
   const cell = classify(evidence);
   if (cell.kind !== "note") return;
@@ -137,6 +154,7 @@ function checkEvidence(vault, register, evidence) {
 const header = (ticket) => `---\nticket: ${ticket}\ntype: decisions\n---\n# ${ticket} decisions\n`;
 
 async function write(path, change) {
+  if (isSymlink(path)) throw new Exit(1, `${path} is a link (symlink). Nothing was written: the skill writes only a real decisions.md in the vault.`, { path });
   let r;
   try {
     r = await oneWrite({ path, read: readOrNull, write: (p, t) => writeFileSync(p, t, "utf8"), change });
@@ -147,6 +165,19 @@ async function write(path, change) {
   if (r.kind === "busy") throw new Exit(3, `${path} kept changing while it was read ${TRIES} times. Nothing was written.`, { path });
   if (r.kind === "lost") throw new Exit(3, `wrote ${path}, but the read-back does not match. Check the file for this row:\n${r.row}`, { path, row: r.row });
   return r;
+}
+
+// One new Item at the end of the Register, with the next Code from a fresh read, through the one
+// write. Creates the Register with its header when the folder has none. -> { row, code, created }
+async function addRow(place, item) {
+  let created = false;
+  const r = await write(place.register, (text) => {
+    created = text == null;
+    const base = text ?? header(place.ticket);
+    const code = nextCode(parse(base, place.register).items, item.type);
+    return { text: append(base, { code, status: item.status, date: item.date, text: item.text, evidence: item.evidence }), code };
+  });
+  return { row: r.row, code: /^\| (\S+) /.exec(r.row)[1], created };
 }
 
 async function add(o, place, args) {
@@ -161,16 +192,9 @@ async function add(o, place, args) {
   const probe = parse(formatRow({ code: `${letter}1`, status, date, text: sentence, evidence: o.evidence ?? "" }), "").items[0];
   if (!probe?.ok) throw new Exit(1, `--date '${date}' is not a real YYYY-MM-DD`);
   checkEvidence(o.vault, place.register, o.evidence ?? "");
-  let created = false;
-  const r = await write(place.register, (text) => {
-    created = text == null;
-    const base = text ?? header(place.ticket);
-    const code = nextCode(parse(base, place.register).items, letter);
-    return { text: append(base, { code, status, date, text: sentence, evidence: o.evidence }), code };
-  });
-  const code = /^\| (\S+) /.exec(r.row)[1];
-  return { ok: true, action: "add", path: place.register, created, code, row: r.row,
-    lines: [...(created ? [`created ${place.register}`] : []), `added ${code} to ${place.register}`, r.row] };
+  const { row, code, created } = await addRow(place, { type: letter, status, date, text: sentence, evidence: o.evidence });
+  return { ok: true, action: "add", path: place.register, created, code, row,
+    lines: [...(created ? [`created ${place.register}`] : []), `added ${code} to ${place.register}`, row] };
 }
 
 async function set(o, place, args) {
@@ -332,16 +356,27 @@ function readItems(ctx, ticket, path) {
 
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
-// The dry run's or the write's lines: rows, haves, skips, marks and the summary.
-function backfillLines(place, folderRel, rows, have, skipped, nothing, write) {
-  const cell = (r) => splitCells(formatRow(r));
-  const codeW = Math.max(5, ...rows.map((r) => r.code.length + 1), ...have.map((h) => h.code.length + 1));
-  const textW = Math.max(0, ...rows.map((r) => cell(r)[3].length));
-  const out = [`backfill ${place.ticket} in ${folderRel}: ${write ? `writing ${place.register}` : "dry run, nothing written"}`];
-  for (const r of rows) {
-    const [, , , text, evidence] = cell(r);
-    out.push(`${(write ? "wrote" : "new").padEnd(7)}${r.judged ? "~ " : "  "}${r.code.padEnd(codeW)}${r.status.padEnd(10)}${r.date}${r.modified ? "*" : " "} ${text.padEnd(textW)}  ${evidence}`);
-  }
+// The column widths of the dry run's or the write's row lines, from the planned rows.
+function backfillWidths(rows, have) {
+  return {
+    codeW: Math.max(5, ...rows.map((r) => r.code.length + 1), ...have.map((h) => h.code.length + 1)),
+    textW: Math.max(0, ...rows.map((r) => splitCells(formatRow(r))[3].length)),
+  };
+}
+
+const backfillTitle = (place, folderRel, write) =>
+  `backfill ${place.ticket} in ${folderRel}: ${write ? `writing ${place.register}` : "dry run, nothing written"}`;
+
+// One row's line: "new" in a dry run, "wrote" once it is written.
+function rowLine(r, { codeW, textW }, write) {
+  const [, , , text, evidence] = splitCells(formatRow(r));
+  return `${(write ? "wrote" : "new").padEnd(7)}${r.judged ? "~ " : "  "}${r.code.padEnd(codeW)}${r.status.padEnd(10)}${r.date}${r.modified ? "*" : " "} ${text.padEnd(textW)}  ${evidence}`;
+}
+
+// The dry run's or the write's lines: title, rows, haves, skips, marks and the summary.
+function backfillLines(place, folderRel, rows, have, skipped, nothing, write, widths) {
+  const out = [backfillTitle(place, folderRel, write), ...rows.map((r) => rowLine(r, widths, write))];
+  const { codeW } = widths;
   for (const h of have) out.push(`${"have".padEnd(9)}${h.code.padEnd(codeW)}${h.evidence}`);
   const counted = skipped.some((s) => s.count != null);
   const srcW = Math.max(0, ...skipped.map((s) => s.source.length));
@@ -364,7 +399,8 @@ function backfillLines(place, folderRel, rows, have, skipped, nothing, write) {
   return out;
 }
 
-async function backfill(o, place, args) {
+// emit(line), when given, prints a line at once: --write prints the title and each row as it lands.
+async function backfill(o, place, args, emit) {
   const ctx = backfillContext(o.vault, place);
   const { items, skipped } = readItems(ctx, place.ticket, args[0]);
   const register = readOrNull(place.register);
@@ -381,19 +417,19 @@ async function backfill(o, place, args) {
     known.push({ letter: i.type, num: Number(code.slice(1)) });
     return { ...i, code };
   });
-  let created = false;
+  const widths = backfillWidths(rows, have);
+  let created = false, printed = 0;
   if (o.write) {
     const written = [];
+    const say = (line) => { if (emit) { emit(line); printed++; } };
+    if (rows.length) say(backfillTitle(place, ctx.folderRel, true));
     for (const r of rows) {
       try {
-        const w = await write(place.register, (text) => {
-          if (text == null) created = true;
-          const base = text ?? header(place.ticket);
-          const code = nextCode(parse(base, place.register).items, r.type);
-          return { text: append(base, { code, status: r.status, date: r.date, text: r.text, evidence: r.evidence }), code };
-        });
-        r.code = /^\| (\S+) /.exec(w.row)[1];
+        const w = await addRow(place, r);
+        created ||= w.created;
+        r.code = w.code;
         written.push(w.row);
+        say(rowLine(r, widths, true));
       } catch (e) {
         if (!(e instanceof Exit)) throw e;
         const before = written.length ? `\nwritten before it:\n${written.join("\n")}` : "\nnothing was written before it.";
@@ -401,10 +437,10 @@ async function backfill(o, place, args) {
       }
     }
   }
-  const lines = backfillLines(place, ctx.folderRel, rows, have, skipped, !items.length, !!o.write);
+  const lines = backfillLines(place, ctx.folderRel, rows, have, skipped, !items.length, !!o.write, widths);
   return {
     ok: true, action: "backfill", ticket: place.ticket, folder: ctx.folderRel, path: place.register, write: !!o.write, created,
-    new: rows.map(({ key: _k, ...r }) => ({ ...r, row: formatRow(r) })), have, skipped, lines,
+    new: rows.map(({ key: _k, ...r }) => ({ ...r, row: formatRow(r) })), have, skipped, lines, printed,
   };
 }
 
@@ -412,8 +448,7 @@ async function backfill(o, place, args) {
 function scan(o) {
   const files = vaultFiles(o.vault);
   const folders = [];
-  for (const repo of readdirSync(o.vault, { withFileTypes: true })) {
-    if (!repo.isDirectory() || repo.name.startsWith(".")) continue;
+  for (const repo of repoFolders(o.vault, o.repo)) {
     for (const f of readdirSync(join(o.vault, repo.name), { withFileTypes: true })) {
       if (!f.isDirectory() || !TICKET_FOLDER.test(f.name)) continue;
       const folderRel = `${repo.name}/${f.name}`;
@@ -434,11 +469,13 @@ function scan(o) {
 
 const COMMANDS = { find, add, set, backfill };
 
-export async function main(argv, cwd = process.cwd()) {
+// emit(line), when given, prints lines as they happen. The result's printed counts the lines it took,
+// which the caller then leaves out of the result's lines.
+export async function main(argv, cwd = process.cwd(), emit = null) {
   let parsed;
   try {
     parsed = parseArgs({ args: argv, allowPositionals: true, options: {
-      vault: { type: "string" }, ticket: { type: "string" }, json: { type: "boolean" },
+      vault: { type: "string" }, ticket: { type: "string" }, repo: { type: "string" }, json: { type: "boolean" },
       evidence: { type: "string" }, status: { type: "string" }, date: { type: "string" }, write: { type: "boolean" },
     } });
   } catch (e) {
@@ -447,15 +484,16 @@ export async function main(argv, cwd = process.cwd()) {
   const o = parsed.values;
   const [name, ...args] = parsed.positionals;
   const run = COMMANDS[name];
-  if (!run && name !== "scan") throw new Exit(1, `usage: decision.mjs --vault <path> [--ticket <id>] [--json] <find|add|set|scan|backfill> ...${name ? ` ('${name}' is not a command)` : ""}`);
+  if (!run && name !== "scan") throw new Exit(1, `usage: decision.mjs --vault <path> [--ticket <id>] [--repo <name>] [--json] <find|add|set|scan|backfill> ...${name ? ` ('${name}' is not a command)` : ""}`);
   if (!o.vault) throw new Exit(1, "--vault <path> is required: the vault from your instructions, else ask the person");
   if (!isDir(o.vault)) throw new Exit(1, `no vault folder at ${o.vault}`);
+  if (o.repo != null && (!o.repo.trim() || /[\\/]/.test(o.repo) || o.repo.startsWith("."))) throw new Exit(1, `--repo '${o.repo}' is not a repo folder name`);
   if (name === "scan") return scan(o);
   const ticket = o.ticket ?? ticketHere(cwd);
   if (!ticket) throw new Exit(1, "no ticket in the branch or the working folder: pass --ticket <id>");
   if (!/^\d{4,6}$/.test(ticket)) throw new Exit(1, `--ticket '${ticket}' is not 4 to 6 digits`);
-  const folder = ticketFolder(o.vault, ticket);
-  return run(o, { ticket, folder, register: join(folder, REGISTER) }, args);
+  const folder = ticketFolder(o.vault, ticket, o.repo);
+  return run(o, { ticket, folder, register: join(folder, REGISTER) }, args, emit);
 }
 
 const isMain = () => {
@@ -465,9 +503,10 @@ const isMain = () => {
 if (isMain()) {
   const json = process.argv.includes("--json");
   try {
-    const r = await main(process.argv.slice(2));
-    const { lines, ...rest } = r;
-    process.stdout.write(json ? JSON.stringify(rest) + "\n" : lines.join("\n") + "\n");
+    const emit = json ? null : (line) => process.stdout.write(line + "\n");
+    const r = await main(process.argv.slice(2), process.cwd(), emit);
+    const { lines, printed = 0, ...rest } = r;
+    process.stdout.write(json ? JSON.stringify(rest) + "\n" : lines.slice(printed).join("\n") + "\n");
   } catch (e) {
     const code = e instanceof Exit ? e.code : 1;
     const message = e instanceof Exit ? e.message : `failed: ${e.message}`;

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync, symlinkSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -156,10 +156,24 @@ test("case 1: add refuses a bad type, status, date, empty sentence or broken Evi
   assert.equal(readFileSync(path, "utf8"), before);
 });
 
-test("case 1: a web link or a path is taken as Evidence without a check", (t) => {
+test("case 1: a web link, a Markdown link or a path is taken as Evidence without a check", (t) => {
   const dir = vault(t);
   assert.equal(run(dir, "--ticket", "51234", "add", "F", "The PR is up.", "--evidence", "https://example.com/pr/1").code, 0);
   assert.equal(run(dir, "--ticket", "51234", "add", "F", "The check lives here.", "--evidence", "src/check.js").code, 0);
+  assert.equal(run(dir, "--ticket", "51234", "add", "F", "The notes say so.", "--evidence", "notes.md").code, 0);
+  assert.equal(run(dir, "--ticket", "51234", "add", "F", "The PR says so.", "--evidence", "[the PR](https://example.com/pr/2)").code, 0);
+});
+
+test("RF4: Evidence that is not a link exits 1 and writes nothing", (t) => {
+  const dir = vault(t);
+  const path = join(dir, SAMPLE);
+  const before = readFileSync(path, "utf8");
+  for (const ev of ["see notes", "the spec", "[[sample-spec#Further Notes]] and the plan", "PR 12"]) {
+    const r = run(dir, "--ticket", "51234", "add", "F", "A fact.", "--evidence", ev);
+    assert.equal(r.code, 1, ev);
+    assert.match(r.err, /is not a link/, ev);
+  }
+  assert.equal(readFileSync(path, "utf8"), before);
 });
 
 test("case 2: add to a ticket folder with no Register creates it with the exact header", (t) => {
@@ -213,6 +227,52 @@ test("find prints the Register, and a ticket with no folder or two folders exits
   assert.equal(r.code, 2);
   assert.match(r.err, /other-repo/);
   assert.match(r.err, /sample-repo/);
+});
+
+test("RF1: a ticket in two repo folders is narrowed with --repo", (t) => {
+  const dir = vault(t);
+  mkdirSync(join(dir, "other-repo", "51234-same-id"), { recursive: true });
+  const r = run(dir, "--ticket", "51234", "find");
+  assert.equal(r.code, 2);
+  assert.match(r.err, /ask the person which, then pass --repo <name> \(other-repo, sample-repo\)/i);
+  assert.equal(run(dir, "--ticket", "51234", "--repo", "sample-repo", "find").out, join(dir, SAMPLE) + "\n");
+  assert.equal(run(dir, "--ticket", "51234", "--repo", "other-repo", "find").out, `none ${join(dir, "other-repo", "51234-same-id")}\n`);
+  const add = run(dir, "--ticket", "51234", "--repo", "sample-repo", "add", "Q", "Which repo owns it?", "--evidence", "[[sample-spec#Further Notes]]");
+  assert.equal(add.code, 0, add.err);
+  assert.match(readFileSync(join(dir, SAMPLE), "utf8"), /\| Q5 \| open \| .* \| Which repo owns it\? \|/);
+  assert.equal(run(dir, "--ticket", "51234", "--repo", "sample-repo", "set", "Q5", "settled").code, 0);
+  assert.equal(run(dir, "--ticket", "51234", "--repo", "sample-repo", "backfill", ITEMS).code, 1);
+  assert.equal(run(dir, "--ticket", "51234", "--repo", "no-repo", "find").code, 2);
+  assert.equal(run(dir, "--ticket", "51234", "--repo", "../x", "find").code, 1);
+  const j = JSON.parse(run(dir, "--ticket", "51234", "--json", "find").out);
+  assert.deepEqual(j.repos, ["other-repo", "sample-repo"]);
+  assert.equal(run(dir, "--repo", "other-repo", "scan").out, "other-repo/51234-same-id  0 docs  -\n");
+  assert.ok(!run(dir, "--repo", "sample-repo", "scan").out.includes("other-repo"));
+});
+
+test("RF2: a decisions.md that is a link is never written, and a linked ticket folder is not followed", (t) => {
+  const dir = vault(t);
+  const outside = mkdtempSync(join(tmpdir(), "decision-outside-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const target = join(outside, "decisions.md");
+  const path = join(dir, SAMPLE);
+  renameSync(path, target);
+  symlinkSync(target, path);
+  const before = readFileSync(target, "utf8");
+  const ev = ["--evidence", "[[sample-spec#Further Notes]]"];
+  for (const args of [["add", "Q", "Linked?", ...ev], ["set", "Q2", "settled"]]) {
+    const r = run(dir, "--ticket", "51234", ...args);
+    assert.equal(r.code, 1, args.join(" "));
+    assert.match(r.err, /is a link \(symlink\)\. Nothing was written/);
+  }
+  const items = itemsFile(t, { items: [{ type: "Q", text: "Linked?", evidence: "[[sample-spec#Further Notes|para 9]]", date: "2026-11-24" }] });
+  assert.equal(run(dir, "--ticket", "51234", "backfill", items, "--write").code, 1);
+  assert.equal(readFileSync(target, "utf8"), before);
+  // A linked ticket folder is not followed.
+  const real = join(outside, "51299-linked");
+  mkdirSync(real);
+  symlinkSync(real, join(dir, "sample-repo", "51299-linked"));
+  assert.equal(run(dir, "--ticket", "51299", "find").code, 2);
 });
 
 test("--json prints one object", (t) => {
@@ -277,23 +337,25 @@ test("case 4: backfill without --write prints the dry run and changes no byte in
   const m = modified(dir);
   assert.equal(r.out, [
     "backfill 51235 in sample-repo/51235-sample-no-register: dry run, nothing written",
-    "new      D1   settled   2026-11-25  Exports run nightly so the database is quiet while they run.             [[51235 Plan#Decisions taken as defaults (D)\\|D1]]",
-    "new      D2   settled   2026-11-25  An export writes one CSV per table.                                      [[51235 Plan#Decisions taken as defaults (D)\\|D2]]",
-    "new      R1   open      2026-11-25  A nightly export may overlap the backup window.                          [[51235 Plan#Risks found (R)\\|R1]]",
-    "new      R2   open      2026-11-25  Large tables may not fit in one file.                                    [[51235 Plan#Risks found (R)\\|R2]]",
-    "new      D3   settled   2026-11-26  Export files are named by table and date.                                [[51235 Spec#Implementation Decisions\\|item 1]]",
-    "new      D4   settled   2026-11-26  Exports skip archived rows.                                              [[51235 Spec#Implementation Decisions\\|item 2]]",
-    "new      Q1   open      2026-11-26  Should an export include deleted rows?                                   [[51235 Spec#Open questions\\|item 1]]",
-    "new      Q2   open      2026-11-26  Who can download an export?                                              [[51235 Spec#Open questions\\|Q3]]",
-    "new    ~ D5   settled   2026-11-28  Rows are streamed, not loaded whole, because the largest table is 4 GB.  [[export-notes#2026-11-28 Approach\\|para 1]]",
-    `new      F1   settled   ${m}* Staging exported in 12 minutes.                                          [[export-notes#Results\\|item 1]]`,
-    `new      F2   settled   ${m}* The backup window starts at 02:00.                                       [[export-notes#Results\\|item 2]]`,
+    "new      D1   settled   2026-11-25  Exports run nightly so the database is quiet while they run.                [[51235 Plan#Decisions taken as defaults (D)\\|D1]]",
+    "new      D2   settled   2026-11-25  An export writes one CSV per table.                                         [[51235 Plan#Decisions taken as defaults (D)\\|D2]]",
+    "new      R1   open      2026-11-25  A nightly export may overlap the backup window.                             [[51235 Plan#Risks found (R)\\|R1]]",
+    "new      R2   open      2026-11-25  Large tables may not fit in one file.                                       [[51235 Plan#Risks found (R)\\|R2]]",
+    "new      D3   settled   2026-11-26  Export files are named by table and date.                                   [[51235 Spec#Implementation Decisions\\|item 1]]",
+    "new      D4   settled   2026-11-26  Exports skip archived rows.                                                 [[51235 Spec#Implementation Decisions\\|item 2]]",
+    "new      Q1   open      2026-11-26  Should an export include deleted rows?                                      [[51235 Spec#Open questions\\|item 1]]",
+    "new      Q2   open      2026-11-26  Who can download an export?                                                 [[51235 Spec#Open questions\\|Q3]]",
+    "new    ~ D5   settled   2026-11-28  Rows are streamed, not loaded whole, because the largest table is 4 GB.     [[export-notes#2026-11-28 Approach\\|para 1]]",
+    `new      F1   settled   ${m}* Staging exported in 12 minutes.                                             [[export-notes#Results\\|item 1]]`,
+    `new      F2   settled   ${m}* The backup window starts at 02:00.                                          [[export-notes#Results\\|item 2]]`,
+    `new    ~ F3   settled   ${m}* The first staging run was slow because the writer flushed after every row.  [[export-notes#Further Notes\\|para 2]]`,
+    `new    ~ R3   open      ${m}* The writer holds a table lock while it runs.                                [[export-notes#Further Notes\\|para 3]]`,
     "skipped  plans/51235 Plan.md#Steps               4 items  steps",
     "skipped  specs/51235 Spec.md#Background                   background",
     "skipped  specs/51235 Spec.md#Out of scope                 out of scope",
     "skipped  findings/export-notes.md#Further Notes           prose, nothing to log",
     "~ judged from prose: check these first. * dated by the note's modified date.",
-    "11 new (2 Q, 2 R, 5 D, 2 F), 0 already in the Register, 4 skipped. Add --write to write them.",
+    "13 new (2 Q, 3 R, 5 D, 3 F), 0 already in the Register, 4 skipped. Add --write to write them.",
     "",
   ].join("\n"));
 });
@@ -305,13 +367,13 @@ test("case 5: backfill --write creates the Register and adds every new row, and 
   const text = readFileSync(join(dir, NO_REGISTER, "decisions.md"), "utf8");
   assert.ok(text.startsWith("---\nticket: 51235\ntype: decisions\n---\n# 51235 decisions\n| Code | Status | Date | Decision and why | Evidence |\n|---|---|---|---|---|\n"));
   const items = parse(text, "").items;
-  assert.equal(items.length, 11);
+  assert.equal(items.length, 13);
   assert.ok(items.every((i) => i.ok));
-  assert.deepEqual(items.map((i) => i.code), ["D1", "D2", "R1", "R2", "D3", "D4", "Q1", "Q2", "D5", "F1", "F2"]);
+  assert.deepEqual(items.map((i) => i.code), ["D1", "D2", "R1", "R2", "D3", "D4", "Q1", "Q2", "D5", "F1", "F2", "F3", "R3"]);
   assert.equal(items[0].evidence, "[[51235 Plan#Decisions taken as defaults (D)|D1]]");
   assert.equal(items[8].date, "2026-11-28");
   assert.match(r.out, /^wrote    D1   settled   2026-11-25 /m);
-  assert.match(r.out, /^11 written \(2 Q, 2 R, 5 D, 2 F\), 0 already in the Register, 4 skipped\.$/m);
+  assert.match(r.out, /^13 written \(2 Q, 3 R, 5 D, 3 F\), 0 already in the Register, 4 skipped\.$/m);
 });
 
 test("case 5: backfill --write continues each letter's Codes from the highest in the Register", (t) => {
@@ -347,9 +409,9 @@ test("case 6: rerunning the same backfill --write adds nothing and reports every
   assert.equal(r.code, 0, r.err);
   assert.equal(readFileSync(path, "utf8"), once);
   const lines = r.out.trimEnd().split("\n");
-  assert.equal(lines.filter((l) => l.startsWith("have ")).length, 11);
+  assert.equal(lines.filter((l) => l.startsWith("have ")).length, 13);
   assert.ok(!lines.some((l) => l.startsWith("new ") || l.startsWith("wrote ")));
-  assert.equal(lines.at(-1), "nothing new: 11 already in the Register, 4 skipped.");
+  assert.equal(lines.at(-1), "nothing new: 13 already in the Register, 4 skipped.");
   assert.match(r.out, /^have     D1   \[\[51235 Plan#Decisions taken as defaults \(D\)\\\|D1\]\]$/m);
 });
 
@@ -428,25 +490,64 @@ test("backfill: an empty items file has nothing to add, and a bad file is a usag
   assert.equal(run(dir, "--ticket", "51235", "backfill", itemsFile(t, { rows: [] })).code, 1);
 });
 
-test("backfill --write: sentences over the special characters read back as given", async (t) => {
+test("backfill --write: 10,000 seeded sentences over the special characters read back as given", async (t) => {
   const dir = vault(t);
-  const chars = "ab |\\`[]*#_ -.:!?é";
+  const register = join(dir, NO_REGISTER, "decisions.md");
+  const chars = "ab |\\`[]*#_ -.:!?é<>(){\t\n";
   let seed = 7;
   const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
-  const want = [];
-  for (let i = 0; i < 400; i++) {
-    let s = "";
-    const len = 1 + rand(30);
-    for (let j = 0; j < len; j++) s += chars[rand(chars.length)];
-    s = s.replace(/\s+/g, " ").trim() || "x";
-    want.push(s);
+  // 100 Registers of 100 rows each: one long Register would make every write re-read 10,000 rows.
+  for (let batch = 0; batch < 100; batch++) {
+    const given = [];
+    for (let i = 0; i < 100; i++) {
+      let s = "";
+      const len = 1 + rand(30);
+      for (let j = 0; j < len; j++) s += chars[rand(chars.length)];
+      given.push(s.trim() ? s : "x");
+    }
+    // formatRow's rule: a line break and the spaces around it become one space, then the ends are trimmed.
+    const want = given.map((s) => s.replace(/\s*\r?\n\s*/g, " ").trim());
+    const items = itemsFile(t, { items: given.map((text, i) => ({ type: "F", text, evidence: `[[export-notes#Results|case ${i}]]`, date: "2026-11-30" })) });
+    const r = await main(["--vault", dir, "--ticket", "51235", "backfill", items, "--write"], dir);
+    assert.equal(r.new.length, 100);
+    const got = parse(readFileSync(register, "utf8"), "").items;
+    assert.deepEqual(got.map((i) => i.ok && i.text), want, `batch ${batch}`);
+    assert.deepEqual(got.map((i) => i.evidence), want.map((_s, i) => `[[export-notes#Results|case ${i}]]`));
+    rmSync(register);
   }
-  const items = itemsFile(t, { items: want.map((text, i) => ({ type: "F", text, evidence: `[[export-notes#Results|case ${i}]]`, date: "2026-11-30" })) });
-  const r = await main(["--vault", dir, "--ticket", "51235", "backfill", items, "--write"], dir);
-  assert.equal(r.new.length, 400);
-  const got = parse(readFileSync(join(dir, NO_REGISTER, "decisions.md"), "utf8"), "").items;
-  assert.deepEqual(got.map((i) => i.ok && i.text), want);
-  assert.deepEqual(got.map((i) => i.evidence), want.map((_s, i) => `[[export-notes#Results|case ${i}]]`));
+});
+
+test("RF3: backfill --write prints each wrote line as its row lands", async (t) => {
+  const dir = vault(t);
+  const register = join(dir, NO_REGISTER, "decisions.md");
+  const seen = [];
+  const r = await main(["--vault", dir, "--ticket", "51235", "backfill", ITEMS, "--write"], dir, (line) => {
+    const m = /^wrote  [~ ] (\S+)/.exec(line);
+    // A wrote line's row is already in the file when it prints.
+    if (m) assert.ok(parse(readFileSync(register, "utf8"), "").items.some((i) => i.code === m[1]), line);
+    seen.push(line);
+  });
+  assert.equal(r.printed, 14);
+  assert.deepEqual(seen, r.lines.slice(0, 14));
+  assert.match(seen[0], /^backfill 51235 in .*: writing /);
+  // The command line prints the same text once.
+  const other = vault(t);
+  const out = run(other, "--ticket", "51235", "backfill", ITEMS, "--write").out;
+  assert.equal(out.replaceAll(other, dir), r.lines.join("\n") + "\n");
+});
+
+test("Q39: a labelled paragraph's row is judged and its alias names the paragraph", (t) => {
+  const dir = vault(t);
+  const r = run(dir, "--ticket", "51235", "backfill", ITEMS, "--write");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^wrote  ~ F3 .*\[\[export-notes#Further Notes\\\|para 2\]\]$/m);
+  assert.match(r.out, /^wrote  ~ R3 .*\[\[export-notes#Further Notes\\\|para 3\]\]$/m);
+  const items = parse(readFileSync(join(dir, NO_REGISTER, "decisions.md"), "utf8"), "").items;
+  assert.equal(items.find((i) => i.code === "F3").evidence, "[[export-notes#Further Notes|para 2]]");
+  assert.equal(items.find((i) => i.code === "R3").evidence, "[[export-notes#Further Notes|para 3]]");
+  const again = run(dir, "--ticket", "51235", "backfill", ITEMS);
+  assert.match(again.out, /^have     F3   \[\[export-notes#Further Notes\\\|para 2\]\]$/m);
+  assert.match(again.out, /^have     R3   \[\[export-notes#Further Notes\\\|para 3\]\]$/m);
 });
 
 test("case 8: scan lists the register-less ticket folder and not the one with a Register", (t) => {
