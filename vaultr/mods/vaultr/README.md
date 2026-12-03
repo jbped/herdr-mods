@@ -18,7 +18,7 @@ Each time the dialog closes, by its ✕, Escape or anything else, Vaultr adds 1 
 
 `]` switches to the next saved vault and `[` to the one before, going round. The commands `vaultr.next` and `vaultr.prev` do the same for the copy that is showing, so a key in `keys.json` can switch without Vaultr having the keyboard, for example `"alt-v": "vaultr.next"`. Each vault opens on the note it last showed, with the folders it had open.
 
-The folder must be inside your home folder. Herdr only lets a mod read files there, and Vaultr says so when the folder is outside it.
+The folder must be inside your home folder. Herdr only lets a mod read files there, and Vaultr says so when the folder is outside it. In Herdr's WSL mode that is your Windows home, and a vault in WSL's own files is read another way (see Herdr's WSL mode).
 
 One copy can read a different vault through its props: `{ "vault": "<folder>", "note": "<path below the vault>" }`. `note` is optional. That copy stays on its vault, and `]` / `[` do nothing in it.
 
@@ -96,7 +96,7 @@ A link finds its note the way Obsidian does: a path from the vault's root, then 
 ## Limits
 
 - Read-only. Edit in Obsidian (`o`).
-- The vault must be on this computer and inside your home folder.
+- The vault must be on this computer and inside your home folder, or in WSL mode in WSL's own files.
 - Folders whose name starts with a dot, and `node_modules`, are skipped.
 - Search shows at most 200 notes.
 - Backlinks need every note read once. Measured at about 18 ms a note, so a vault of 280 notes takes about 5 seconds. The note you opened shows first.
@@ -104,7 +104,7 @@ A link finds its note the way Obsidian does: a path from the vault's root, then 
 - `]`, `[` and heading links put the heading at the top of the view. Near the end of a note there is not enough text below it, so it stops lower.
 - Each image you view is copied to `~/.config/herdr-app/data/vaultr/<vault id>/`, because Herdr only draws images from its own folder. The copies are refreshed when the file changes and are never removed. Delete the folder to clear them.
 - On Linux, Herdr refuses to watch a vault with more than 4096 folders. Vaultr then stops following changes. Press `ctrl-r` to read the vault again.
-- Only Windows has been tested. The macOS and Linux paths (`cp`, `open`, `xdg-open`) have not been run.
+- Only Windows has been tested, in Windows mode and WSL mode. The macOS and Linux paths (`cp`, `open`, `xdg-open`) have not been run.
 
 ## Herdr's WSL mode
 
@@ -112,15 +112,17 @@ When Herdr runs "This computer" inside WSL (Settings > Machines, `"wsl"` in `set
 
 - Images are copied with `sh` and `cp`, with the app's folder given as `/mnt/<drive>/...`.
 - Web links, other files and Open in Obsidian go to `rundll32.exe`, with the vault path in Windows form: `/mnt/c/x` as `C:/x`, and a folder in WSL's own files as `//wsl.localhost/<distro>/...`.
-- Herdr does not report changes in a folder in WSL's own files (such as `~/vault`). For such a vault Vaultr runs `find` on it every 4 seconds while the window shows, and redraws only when a file was added, removed, or changed size or time. It does the same for any vault whose watch Herdr refuses. A vault on a Windows drive (`/mnt/c/...` or `C:/...`) is watched as in Windows mode.
+- A vault on a Windows drive, typed as `C:/x` or `/mnt/c/x`, is read in its `C:/x` form, the only form Herdr lets a mod read in WSL mode, and only inside your Windows home (`C:/Users/<you>`). It is watched as in Windows mode. A drive is `/mnt/` and a lowercase letter: `/mnt/D` is a folder in WSL's own files.
+- A vault in WSL's own files, typed as `/home/<you>/x` or `//wsl.localhost/<distro>/home/<you>/x` (or `\\wsl.localhost\...`, `\\wsl$\...`), is read from the distro by its Linux path: `find` lists its files, Herdr's `readTextFile` reads a note, and `test -d` checks the folder when you add it. The vault list keeps the path as you typed it.
+- Herdr does not report changes in WSL's own files. For such a vault Vaultr runs `find` on it every 4 seconds while the window shows, and redraws only when a file was added, removed, or changed size or time. While the window is hidden no timer runs, and the vault is listed again when it shows. It does the same for any vault whose watch Herdr refuses.
 
 ## Files
 
 - `main.js`: the view.
 - `md.js`: Obsidian markdown to what the text view draws.
 - `vault.js`: which file a link names, and the list's rows.
-- `system.js`: which program runs and which path form it gets, on each system and in WSL mode, and when a vault is listed instead of watched.
-- `platform.js`: runs what `system.js` decides: opening a URL, copying a file, listing a vault.
+- `system.js`: which program runs and which path form it gets, on each system and in WSL mode, how a vault is read, and when it is listed instead of watched.
+- `platform.js`: runs what `system.js` decides: reading the vault, opening a URL, copying a file, listing a vault.
 - `vault.svg`: an icon for a side panel button.
 
 `md.js`, `vault.js` and `system.js` have tests: `sh vaultr/tests/run.sh` in the repo.
