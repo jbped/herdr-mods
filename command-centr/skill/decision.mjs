@@ -21,7 +21,7 @@ import { join, relative, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { parse, append, setStatus, nextCode, formatRow, splitCells, aliasPipes, TICKET_FOLDER, LETTERS } from "../mods/command-centr/register.js";
+import { parse, append, setStatus, nextCode, formatRow, splitCells, aliasPipes, TICKET_FOLDER, TICKET_ID, LETTERS } from "../mods/command-centr/register.js";
 import { classify, makeIndex, resolve, section, headingKey, splitFrontmatter } from "../mods/command-centr/evidence.js";
 import { localDate, newStatus } from "../mods/command-centr/actions.js";
 
@@ -74,17 +74,17 @@ const isSymlink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch {
 
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
-// The session hook's rule: the leading digits of the branch, else of a .worktrees/<id>- folder in the
+// The ticket folder rule applied to the branch, else to the .worktrees/<id>-<slug> folder in the
 // working path.
 function ticketHere(cwd) {
   let branch = "";
   try {
     branch = execFileSync("git", ["-C", cwd, "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
   } catch { /* not a repo */ }
-  const b = /^(\d{4,6})-/.exec(branch);
+  const b = TICKET_FOLDER.exec(branch);
   if (b) return b[1];
-  const w = /\/\.worktrees\/(\d{4,6})-/.exec(cwd.replace(/\\/g, "/"));
-  return w ? w[1] : null;
+  const w = /\/\.worktrees\/([^/]+)/.exec(cwd.replace(/\\/g, "/"));
+  return (w && TICKET_FOLDER.exec(w[1])?.[1]) ?? null;
 }
 
 // The vault's repo folders: every real folder not starting with ".", or only the one --repo names.
@@ -491,7 +491,7 @@ export async function main(argv, cwd = process.cwd(), emit = null) {
   if (name === "scan") return scan(o);
   const ticket = o.ticket ?? ticketHere(cwd);
   if (!ticket) throw new Exit(1, "no ticket in the branch or the working folder: pass --ticket <id>");
-  if (!/^\d{4,6}$/.test(ticket)) throw new Exit(1, `--ticket '${ticket}' is not 4 to 6 digits`);
+  if (!TICKET_ID.test(ticket)) throw new Exit(1, `--ticket '${ticket}' is not 1 to 6 digits without a leading zero`);
   const folder = ticketFolder(o.vault, ticket, o.repo);
   return run(o, { ticket, folder, register: join(folder, REGISTER) }, args, emit);
 }

@@ -1,18 +1,12 @@
 // What Command Centr lists: the ticket a space names, the scope and filters, the order, the header
 // count and where the cursor starts. Pure, so node can test it.
-import { LETTERS } from "./register.js";
+import { LETTERS, ticketOf } from "./register.js";
 
-// The session hook's rule for a ticket in a branch or a path.
-const TICKET = /(?:^|\/)(\d{4,6})-[a-z0-9]/;
 export const STATUSES = ["all", "open", "settled", "superseded"];
 export const TYPE_NAMES = { Q: "Questions", R: "Risks", O: "Options", D: "Decisions", F: "Findings" };
 
 // A branch or a folder -> the ticket id it names, or null.
-export function ticketIn(s) {
-  if (!s) return null;
-  const m = TICKET.exec(String(s).replace(/\\/g, "/"));
-  return m ? m[1] : null;
-}
+export const ticketIn = ticketOf;
 
 // space: { branch, folder }. paneCwds: the live folders of the space's panes. known: ticket ids
 // that have a Register. The first of branch, folder, pane folders that names a known ticket.

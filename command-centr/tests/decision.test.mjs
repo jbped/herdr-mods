@@ -192,6 +192,34 @@ test("case 2: add to a ticket folder with no Register creates it with the exact 
   assert.equal(run(dir, "--ticket", "51235", "find").out, `${path}\n`);
 });
 
+test("Q44: --ticket 73 adds to a <repo>/73-<slug> folder; 0, 073 and 7 digits are refused", (t) => {
+  const dir = vault(t);
+  const folder = join(dir, "sample-repo", "73-sample-short");
+  mkdirSync(folder);
+  const r = run(dir, "--ticket", "73", "add", "Q", "Does a short id work?", "--evidence", "[[sample-spec#Further Notes]]");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /created /);
+  const reg = parse(readFileSync(join(folder, "decisions.md"), "utf8"), join(folder, "decisions.md"));
+  assert.equal(reg.ticket, "73");
+  assert.deepEqual(reg.items.map((i) => i.code), ["Q1"]);
+  for (const bad of ["0", "073", "1234567", "7a"]) {
+    const b = run(dir, "--ticket", bad, "find");
+    assert.equal(b.code, 1, bad);
+    assert.match(b.err, /is not 1 to 6 digits/, bad);
+  }
+});
+
+test("Q44: a date folder is not a ticket folder, for --ticket and for scan", (t) => {
+  const dir = vault(t);
+  mkdirSync(join(dir, "sample-repo", "2026-11-16-dockr-plan"));
+  mkdirSync(join(dir, "sample-repo", "2026-11"));
+  mkdirSync(join(dir, "sample-repo", "73-sample-short"));
+  assert.equal(run(dir, "--ticket", "2026", "find").code, 2);
+  const out = run(dir, "scan").out;
+  assert.match(out, /^sample-repo\/73-sample-short /m);
+  assert.ok(!out.includes("2026-11"), out);
+});
+
 test("case 3: set changes only that row, to the status and today", (t) => {
   const dir = vault(t);
   const path = join(dir, SAMPLE);
@@ -299,6 +327,24 @@ test("the ticket comes from a .worktrees/<id>- folder in the working path", (t) 
   const out = execFileSync(process.execPath, [CMD, "--vault", dir, "find"], { cwd: wt, encoding: "utf8" });
   assert.equal(out, join(dir, SAMPLE) + "\n");
   assert.equal(existsSync(join(dir, SAMPLE)), true);
+});
+
+test("Q44: a .worktrees/<id>- folder of 1 to 6 digits names the ticket, a date folder does not", (t) => {
+  const dir = vault(t);
+  mkdirSync(join(dir, "sample-repo", "73-sample-short"));
+  const wt = join(dir, "repo", ".worktrees", "73-short");
+  mkdirSync(wt, { recursive: true });
+  const out = execFileSync(process.execPath, [CMD, "--vault", dir, "find"], { cwd: wt, encoding: "utf8" });
+  assert.equal(out, `none ${join(dir, "sample-repo", "73-sample-short")}\n`);
+  const date = join(dir, "repo", ".worktrees", "2026-11-16-plan");
+  mkdirSync(date, { recursive: true });
+  try {
+    execFileSync(process.execPath, [CMD, "--vault", dir, "find"], { cwd: date, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    assert.fail("a date folder named a ticket");
+  } catch (e) {
+    assert.equal(e.status, 1);
+    assert.match(e.stderr, /no ticket in the branch/);
+  }
 });
 
 // --- Seam 1, cases 4 to 8: scan and backfill. ---

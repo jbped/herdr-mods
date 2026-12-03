@@ -26,6 +26,12 @@ test("the ticket comes from a branch or a worktree folder, and none from main", 
   assert.equal(ticketIn("release-2026-11"), null);
   assert.equal(ticketIn("x51234-dup"), null);
   assert.equal(ticketIn(null), null);
+  assert.equal(ticketIn("73-decision-skill"), "73");
+  assert.equal(ticketIn("/mnt/c/dev/herdr-mods/.worktrees/61-command-centr"), "61");
+  assert.equal(ticketIn("/v/herdr-mods/2026-11-16-dockr-plan"), null);
+  assert.equal(ticketIn("/v/2026-11"), null);
+  assert.equal(ticketIn("/v/1234567-x"), null);
+  assert.equal(ticketIn("/v/073-x"), null);
 });
 
 test("a space's ticket: branch, then folder, then pane folders, counting only ids with a Register", () => {
@@ -34,6 +40,7 @@ test("a space's ticket: branch, then folder, then pane folders, counting only id
   assert.equal(spaceTicket({ branch: "main", folder: "/home/me" }, ["/x/.worktrees/40001-older"], known), "40001");
   assert.equal(spaceTicket({ branch: "main", folder: "/home/me" }, ["/x/12345-unknown"], known), null);
   assert.equal(spaceTicket(null, [], known), null);
+  assert.equal(spaceTicket({ branch: "73-decision-skill", folder: "/home/me" }, [], new Set(["73"])), "73");
 });
 
 test("a space folder names the ticket whatever path form it and the vault have (WSL mode)", () => {

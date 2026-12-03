@@ -16,7 +16,7 @@ The folder must be inside your home folder. Herdr only lets a mod read files the
 
 ## Registers
 
-At open it walks the vault, skipping dot folders and `node_modules`, and reads every file named `decisions.md` whose folder matches `^\d{4,6}-[a-z0-9]` (the session hook's rule). The ticket id is the folder's leading digits and the repo is the folder above it. A front matter `ticket:` that disagrees shows in the ticket heading's tooltip.
+At open it walks the vault, skipping dot folders and `node_modules`, and reads every file named `decisions.md` in a ticket folder: a ticket id of 1 to 6 digits without a leading zero, a hyphen, then a lowercase letter or digit (`73-decision-skill`, `51234-dup-check`). A folder named for a date (`2026-11`, `2026-11-16-plan`) is not a ticket folder. The rule is `TICKET_FOLDER` in `register.js`, which the `decision` skill shares. The ticket id is the folder's leading digits and the repo is the folder above it. A front matter `ticket:` that disagrees shows in the ticket heading's tooltip.
 
 A row is an Item when its first cell is a Code (`^[A-Z]\d+$`). Cells split on `|` that is not escaped (`\|`) and not inside a closed `[[…]]` or a closed backtick span, so `[[note#Heading\|alias]]` is one cell. A `[[` or backtick with no closer protects nothing, so the pipe after `see [[note` still splits. Every other line is ignored. An Item it cannot read is listed dimmed with the first reason:
 
@@ -32,7 +32,7 @@ Unreadable Items show under every Status filter, so nothing in the file is hidde
 
 ## Scope and order
 
-- **This ticket.** The focused space's ticket: the first of its branch, its folder and its panes' live folders that matches `(?:^|/)(\d{4,6})-[a-z0-9]` and has a Register. It starts with the Status filter at All.
+- **This ticket.** The focused space's ticket: the first of its branch, its folder and its panes' live folders that has a path segment that is a ticket folder (the walk's rule) and has a Register. It starts with the Status filter at All.
 - **All tickets.** Every Register, starting at Open, so it lists every ticket with an open Item. It is the default when the space names no ticket, and then `a` does nothing and the scope chip says "This space names no ticket."
 - Each scope keeps its own Status filter. The type toggles apply to both. When the focused space changes ticket, Command Centr starts again on that ticket.
 - Order: tickets by id, newest first; then Questions, Risks, Options, Decisions, Findings (unknown letters last, under Other); then the Code's number.
@@ -246,7 +246,7 @@ The share's `skill/` folder holds the `decision` skill: `SKILL.md`, which tells 
 node decision.mjs --vault <path> [--ticket <id>] [--repo <name>] [--json] <command> ...
 ```
 
-The ticket defaults to the leading digits of the git branch (`<id>-<slug>`), else of a `.worktrees/<id>-` folder in the working path. Its folder is the one `<repo>/<id>-<slug>` folder of the vault that matches `^\d{4,6}-[a-z0-9]`. When the id is in more than one repo folder, `--repo <name>` picks one. `scan` takes `--repo` too, to list one repo folder.
+The ticket id is 1 to 6 digits without a leading zero. It defaults to the id of the git branch when the branch is a ticket folder name (`<id>-<slug>`), else of the `.worktrees/<id>-<slug>` folder in the working path. Its folder is the one `<repo>/<id>-<slug>` ticket folder of the vault (the walk's rule). When the id is in more than one repo folder, `--repo <name>` picks one. `scan` takes `--repo` too, to list one repo folder.
 
 Linked (symlinked) repo and ticket folders are not followed: their tickets are not found and `scan` leaves them out. A `decisions.md` that is a link is never written: the command exits 1 and writes nothing.
 
