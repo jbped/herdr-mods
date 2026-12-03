@@ -1029,3 +1029,28 @@ test("with revive off nothing is resumed and the record is dropped, and agentGon
   r = run({ type: "agentGone", terminals: ["wsl/t2c", "wsl/none"] }, w, config(), r.state);
   assert.deepEqual(r.state.revive, {});
 });
+
+test("a space that moved to this computer keeps its Group, name and pin, and its old row is forgotten", () => {
+  const c = config();
+  const w0 = world([space("wsl/s1", { machine: "wsl", name: "one" }), space("wsl/s2", { machine: "wsl", name: "two" })], { repos: { "wsl/s1": repo(FRONT, "/srv/f"), "wsl/s2": null } });
+  let s = view(w0, c).state;
+  s = run({ type: "addCustom", name: "Box" }, w0, c, s).state;
+  s = run({ type: "move", space: "wsl/s1", group: "custom:box", sub: null }, w0, c, s).state;
+  s = run({ type: "pin", space: "wsl/s2", on: true }, w0, c, s).state;
+  s = { ...s, revive: { "wsl/t1": { pid: 1 }, t1: { pid: 2 }, "wsl/t9": { pid: 3 } } };
+  // Herdr now runs This computer in that distro: the same spaces, no Machine "wsl", s2 was closed before.
+  const w = world([space("s1", { name: "one" })], { machines: [{ name: null, layout: "ready" }], repos: { s1: repo(FRONT, "/srv/f") } });
+  const after = view(w, c, s);
+  assert.deepEqual(rowIds(after.tree, "custom:box"), ["s1"]);
+  assert.deepEqual(after.state.place, { s1: { group: "custom:box", sub: null } });
+  assert.deepEqual(Object.keys(after.state.snap).sort(), ["s1", "wsl/s2"], "a space with no twin here stays remembered");
+  assert.deepEqual(after.state.pinned, ["wsl/s2"]);
+  assert.deepEqual(Object.keys(after.state.revive).sort(), ["t1", "wsl/t9"]);
+  // A pin moves with the space.
+  const both = view(world([space("s1", { name: "one" }), space("s2", { name: "two" })], { machines: [{ name: null, layout: "ready" }] }), c, s);
+  assert.deepEqual(both.state.pinned, ["s2"]);
+  assert.deepEqual(Object.keys(both.state.snap).sort(), ["s1", "s2"]);
+  // A space still on its Machine is not touched, whatever is open here.
+  const still = view(world([space("wsl/s1", { machine: "wsl", name: "one" }), space("s1", { name: "other" })], { repos: { "wsl/s1": repo(FRONT, "/srv/f") } }), c, s);
+  assert.equal(still.state.place["wsl/s1"].group, "custom:box");
+});

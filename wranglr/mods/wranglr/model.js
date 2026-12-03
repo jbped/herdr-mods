@@ -465,6 +465,32 @@ function forget(s, id) {
   delete s.open[id];
 }
 
+// A space that moved to this computer keeps its id without the Machine in front: "wsl/sp1" is
+// "sp1" once Herdr runs This computer inside that WSL distro (Herdr 0.1.19), and the Machine is
+// gone for good. What was remembered under the old id (its Group, its name, its pin, its place in
+// the order) goes to the space, and the old row is forgotten instead of staying dimmed.
+function syncMoved(c) {
+  const { world, s } = c;
+  const here = new Set(world.spaces.filter((sp) => (sp.machine ?? null) === null).map((sp) => sp.id));
+  const ids = new Set([s.place, s.started, s.snap, s.names, s.titles, s.naming, s.active, s.open].flatMap(Object.keys));
+  for (const id of s.pinned) ids.add(id);
+  for (const list of Object.values(s.order.spaces)) for (const id of list) ids.add(id);
+  for (const old of ids) {
+    const now = old.slice(old.indexOf("/") + 1);
+    if (now === old || !here.has(now) || world.spaces.some((sp) => sp.id === old)) continue;
+    for (const map of [s.place, s.started, s.names, s.naming, s.open]) if (old in map) map[now] = map[old];
+    const swap = (list) => (list.includes(now) ? list.filter((x) => x !== old) : list.map((x) => (x === old ? now : x)));
+    for (const key of Object.keys(s.order.spaces)) s.order.spaces[key] = swap(s.order.spaces[key]);
+    s.pinned = swap(s.pinned);
+    forget(s, old);
+  }
+  // The same for remembered agents: "wsl/t7" is "t7" now.
+  for (const old of Object.keys(s.revive || {})) {
+    const now = old.slice(old.indexOf("/") + 1);
+    if (now !== old && s.revive[now]) delete s.revive[old];
+  }
+}
+
 function syncForget(c) {
   const { world, s } = c;
   const live = new Set(world.spaces.map((sp) => sp.id));
@@ -536,6 +562,7 @@ function doSync(a, c) {
   syncSpaces(c);
   syncClosing(c);
   syncPending(c, known);
+  syncMoved(c);
   syncForget(c);
   syncPlacements(c);
   syncNaming(c);
