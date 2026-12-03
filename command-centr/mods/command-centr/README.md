@@ -246,7 +246,7 @@ The share's `skill/` folder holds the `decision` skill: `SKILL.md`, which tells 
 node decision.mjs --vault <path> [--ticket <id>] [--repo <name>] [--json] <command> ...
 ```
 
-The ticket id is 1 to 6 digits without a leading zero. It defaults to the id of the first `/` segment of the git branch that names a ticket (`73-x`, `feature/73-x`, `40999-Update-2`), the branch rule Command Centr uses, else of the `.worktrees/<id>-<slug>` folder in the working path. Its folder is the one `<repo>/<id>-<slug>` ticket folder of the vault (the walk's rule). When the id is in more than one repo folder, `--repo <name>` picks one. `scan` takes `--repo` too, to list one repo folder.
+The ticket id is 1 to 6 digits without a leading zero. It defaults to the id of the first `/` segment of the git branch that names a ticket (`73-x`, `feature/73-x`, `40999-Update-2`), the branch rule Command Centr uses, else of the `.worktrees/<id>-<slug>` folder in the working path. Its folder is the one `<repo>/<id>-<slug>` ticket folder of the vault (the walk's rule). An id of 1 to 3 digits counts only in the repo folder named like the git repo the command runs in (the main repo's name, also from a worktree), as This ticket does. Elsewhere it exits 2 with the candidates. When the id is in more than one repo folder, or a short id is not in the git repo's, `--repo <name>` picks one. `scan` takes `--repo` too, to list one repo folder.
 
 Linked (symlinked) repo and ticket folders are not followed: their tickets are not found and `scan` leaves them out. A `decisions.md` that is a link is never written: the command exits 1 and writes nothing.
 
@@ -266,7 +266,7 @@ Every write re-reads the file, computes the row from that read, reads again and 
 |---|---|
 | 0 | Done. Prints the row (and `created <path>` for a new Register). |
 | 1 | Usage, an invalid row, or a `decisions.md` that is a link. Nothing was written. |
-| 2 | No ticket folder, or the ticket in more than one repo folder (the candidates are printed: rerun with `--repo <name>`). |
+| 2 | No ticket folder, the ticket in more than one repo folder, or an id of 1 to 3 digits not in the git repo's repo folder (the candidates are printed: rerun with `--repo <name>`). |
 | 3 | The write could not be confirmed: the file kept changing, the read-back did not match, or the write failed. Prints the row and the path. |
 
 `--json` prints the same facts as one object: `ok`, `action`, `path`, `code`, `row`, `created`, or `ok: false` with `exit` and `error`. `scan` gives `folders` (`folder`, `docs`, `newest`). `backfill` gives `ticket`, `folder`, `path`, `write`, `created`, `new` (each row with its `code`, `type`, `status`, `date`, `modified`, `judged`, `text`, `evidence` and `row`), `have` (`code`, `evidence`) and `skipped`.

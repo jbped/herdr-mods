@@ -8,8 +8,9 @@
 //   node decision.mjs --vault <path> [--repo <name>] [--json] scan
 //   node decision.mjs --vault <path> [--ticket <id>] [--repo <name>] [--json] backfill <items.json> [--write]
 //
-// Exit codes: 0 done, 1 usage, an invalid row or a linked Register (nothing written), 2 no ticket folder
-// or the ticket in more than one repo folder (--repo picks one), 3 a write could not be confirmed.
+// Exit codes: 0 done, 1 usage, an invalid row or a linked Register (nothing written), 2 no ticket folder,
+// the ticket in more than one repo folder, or an id of 1 to 3 digits with no folder in the git repo's
+// repo folder (D6) (--repo picks one), 3 a write could not be confirmed.
 //
 // Linked (symlinked) repo and ticket folders are not followed, and a linked decisions.md is never
 // written, so every write stays in the vault.
@@ -17,7 +18,7 @@
 // It reuses Command Centr's register.js and evidence.js. Node resolves these imports from this file's
 // real path, so they hold when the skill folder is reached through a symlink.
 import { readFileSync, writeFileSync, readdirSync, realpathSync, statSync, lstatSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -87,6 +88,14 @@ function ticketHere(cwd) {
   return (w && TICKET_FOLDER.exec(w[1])?.[1]) ?? null;
 }
 
+// The basename of the git repo the command runs in: the main repo's, also from a worktree. null outside a repo.
+function gitRepo(cwd) {
+  try {
+    const common = execFileSync("git", ["-C", cwd, "--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
+    return common ? basename(dirname(common)) : null;
+  } catch { return null; }
+}
+
 // The vault's repo folders: every real folder not starting with ".", or only the one --repo names.
 const repoFolders = (vault, only) => readdirSync(vault, { withFileTypes: true })
   .filter((r) => r.isDirectory() && !r.name.startsWith(".") && (only == null || r.name === only));
@@ -103,11 +112,21 @@ function ticketFolders(vault, ticket, only) {
   return out.sort();
 }
 
-function ticketFolder(vault, ticket, only) {
-  const found = ticketFolders(vault, ticket, only);
+// D6: an id of 1 to 3 digits is reused across repos, so its folder counts only in the repo folder --repo
+// names, else in the one named like the git repo the command runs in. 4 to 6 digits: any repo folder.
+function ticketFolder(vault, ticket, only, cwd) {
+  const all = ticketFolders(vault, ticket, only);
+  const repoOf = (f) => relative(vault, f).split(sep)[0];
+  const here = only == null && ticket.length <= 3 ? gitRepo(cwd) : null;
+  const found = only == null && ticket.length <= 3 ? all.filter((f) => repoOf(f) === here) : all;
   if (found.length === 1) return found[0];
+  if (!found.length && all.length) {
+    const repos = all.map(repoOf);
+    throw new Exit(2, `ticket ${ticket} has 1 to 3 digits, so its folder must be in the repo folder of the git repo here (${here ?? "not a git repo"}). Ask the person which repo, then pass --repo <name> (${repos.join(", ")}):\n${all.join("\n")}`,
+      { candidates: all, repos });
+  }
   if (!found.length) throw new Exit(2, `no ticket folder for ${ticket} in ${only == null ? vault : join(vault, only)}`);
-  const repos = found.map((f) => relative(vault, f).split(sep)[0]);
+  const repos = found.map(repoOf);
   throw new Exit(2, `ticket ${ticket} is in ${found.length} folders. Ask the person which, then pass --repo <name> (${repos.join(", ")}):\n${found.join("\n")}`,
     { candidates: found, repos });
 }
@@ -492,7 +511,7 @@ export async function main(argv, cwd = process.cwd(), emit = null) {
   const ticket = o.ticket ?? ticketHere(cwd);
   if (!ticket) throw new Exit(1, "no ticket in the branch or the working folder: pass --ticket <id>");
   if (!TICKET_ID.test(ticket)) throw new Exit(1, `--ticket '${ticket}' is not 1 to 6 digits without a leading zero`);
-  const folder = ticketFolder(o.vault, ticket, o.repo);
+  const folder = ticketFolder(o.vault, ticket, o.repo, cwd);
   return run(o, { ticket, folder, register: join(folder, REGISTER) }, args, emit);
 }
 
