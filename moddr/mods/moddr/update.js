@@ -11,7 +11,7 @@ import { appHome, exec, knownAgents, machines, run, focused, spaces } from "herd
 import * as fs from "fs/promises";
 import * as store from "./store.js";
 import { sourceUrl, writePlan } from "./track.js";
-import { argPath, copyCommand, placePath } from "./platform.js";
+import { argPath, copyCommand, herdrAppCommands, placePath } from "./platform.js";
 
 const TEXT = /\.(m?js|cjs|json|md|svg|txt|css|ts|html|toml|ya?ml|csv)$/i;
 const KEEP_BACKUPS = 3;
@@ -161,7 +161,7 @@ async function agentPlace() {
   return null;
 }
 
-function brief({ name, entry, live, paths, backupDir, diffStat }) {
+function brief({ name, entry, live, paths, backupDir, diffStat, herdrApp }) {
   const c = entry.check ?? {};
   const lines = [
     `# ${name}: drift from its source`,
@@ -195,7 +195,7 @@ function brief({ name, entry, live, paths, backupDir, diffStat }) {
     "1. Read `drift.diff` and the commits. Explain, file by file, what changed upstream, what was changed here, and where the two overlap.",
     "2. Recommend one of: take upstream, keep the local files, or merge. Say what each loses. Ask the person before changing anything.",
     "3. To apply a choice, change the live folder one file at a time: other files first, then `.js` modules, then `mod.json`, then `main.js` last, a few seconds apart. Never copy the whole folder at once: a burst of reloads can crash Herdr.",
-    `4. Then run \`herdr-app check ${paths.live}\` and \`herdr-app status\`. Tell the person to press Refresh in Moddr. Moddr's Restore button puts the backup back.`,
+    `4. Then run \`${herdrApp.check}\` and \`${herdrApp.status}\`. Tell the person to press Refresh in Moddr. Moddr's Restore button puts the backup back.`,
     "",
     `Before writing mod code, read Herdr's mod guide: \`${paths.agents}\`.`,
   ];
@@ -230,6 +230,7 @@ export async function openDrift(name, entry, { onStep = () => {} } = {}) {
   await fs.writeFile(`${dir}/BRIEF.md`, brief({
     name, entry,
     paths: { live: conv(live), backup: conv(backupDir), agents: conv(agentsMd) },
+    herdrApp: herdrAppCommands(live, place.machine, windowsHere(), appOnWindows()),
     diffStat: stat?.stdout?.trim().split("\n").slice(-12).join("\n") ?? "",
   }));
   onStep("Opening the space");

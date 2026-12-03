@@ -115,7 +115,7 @@ An update does not change your `keys.json` or layout. When a mod's install steps
 
 `a`, or Discuss drift, on a tracked mod that is not up to date:
 
-1. Finds an agent: the first installed one in Herdr's agent list (most used first), on the focused space's machine when that machine can see this computer's files (WSL on Windows), else on this computer. In Herdr's WSL mode this computer is the distro, so the space folder and the paths in `BRIEF.md` are `/mnt/<drive>/` paths.
+1. Finds an agent: the first installed one in Herdr's agent list (most used first), on the focused space's machine when that machine can see this computer's files (WSL on Windows), else on this computer. In Herdr's WSL mode this computer is the distro, so the space folder and the paths in `BRIEF.md` are `/mnt/<drive>/` paths. An agent in Linux on Windows (WSL mode, or the WSL machine) is told to run `herdr-app.exe check '<C:\...\mods\name>'` and `herdr-app.exe status`, because Herdr is a Windows program.
 2. Prepares `data/moddr/drift/<name>/`: `local/` (a copy of your files), `upstream/` (the source's newest files), `drift.diff` (`git diff --no-index local upstream`) and `BRIEF.md` (the source, versions, commits, edited files, the live folder, a fresh backup, and the safe way to write into a live mod).
 3. Opens a space named "<name> drift" there, with the agent asked to read `BRIEF.md`, explain the drift and recommend what to do, and not to change the live folder until you say so.
 

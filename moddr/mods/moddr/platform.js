@@ -30,3 +30,14 @@ export const placePath = (p, machine, windowsHere) => (machine === null && windo
 export const openCommand = (url, platform) => platform === "windows"
   ? ["rundll32.exe", ["url.dll,FileProtocolHandler", url]]
   : platform === "macos" ? ["open", [url]] : ["xdg-open", [url]];
+
+/** BRIEF.md's `herdr-app check <live>` and `herdr-app status` for an agent on `machine`.
+ *  Herdr itself is a Windows program when appOnWindows, so an agent in Linux there (WSL mode,
+ *  or another machine) runs herdr-app.exe and gives it the Windows path, quoted for the shell. */
+export const herdrAppCommands = (live, machine, windowsHere, appOnWindows) => {
+  if (appOnWindows && !(machine === null && windowsHere)) {
+    const quoted = `'${backslashes(live).replace(/'/g, "'\\''")}'`;
+    return { check: `herdr-app.exe check ${quoted}`, status: "herdr-app.exe status" };
+  }
+  return { check: `herdr-app check ${placePath(live, machine, windowsHere)}`, status: "herdr-app status" };
+};

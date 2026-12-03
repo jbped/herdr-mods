@@ -2,7 +2,7 @@
 // (0.1.19, "This computer" in WSL) and on Linux or macOS. node --test moddr/tests/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { argPath, copyCommand, isWindowsHere, openCommand, placePath, wslPath } from "../mods/moddr/platform.js";
+import { argPath, copyCommand, herdrAppCommands, isWindowsHere, openCommand, placePath, wslPath } from "../mods/moddr/platform.js";
 
 // appHome() as Herdr gives it on Windows, in both modes, and paths Moddr builds under it.
 const HOME = "C:\\Users\\me\\AppData\\Roaming\\herdr-app";
@@ -66,4 +66,29 @@ test("openCommand: rundll32.exe on a Windows window, whatever the mode", () => {
   assert.deepEqual(openCommand(url, "windows"), ["rundll32.exe", ["url.dll,FileProtocolHandler", url]]);
   assert.deepEqual(openCommand(url, "macos"), ["open", [url]]);
   assert.deepEqual(openCommand(url, "linux"), ["xdg-open", [url]]);
+});
+
+// herdrAppCommands(live, machine, windowsHere, appOnWindows): BRIEF.md step 4.
+const LIVE = `${HOME}/mods/x`;
+
+test("herdrAppCommands: Windows mode on this computer, as before", () => {
+  assert.deepEqual(herdrAppCommands(LIVE, null, true, true),
+    { check: `herdr-app check ${HOME}\\mods\\x`, status: "herdr-app status" });
+});
+
+test("herdrAppCommands: an agent in Linux on Windows runs herdr-app.exe with the Windows path", () => {
+  const want = { check: `herdr-app.exe check '${HOME}\\mods\\x'`, status: "herdr-app.exe status" };
+  assert.deepEqual(herdrAppCommands(LIVE, null, false, true), want, "WSL mode, this computer");
+  assert.deepEqual(herdrAppCommands(LIVE, "wsl", true, true), want, "Windows mode, wsl machine");
+  assert.deepEqual(herdrAppCommands(LIVE, "wsl", false, true), want, "WSL mode, wsl machine");
+});
+
+test("herdrAppCommands: a ' in the path stays inside the shell quotes", () => {
+  assert.equal(herdrAppCommands("C:/Users/o'neil/mods/x", null, false, true).check,
+    "herdr-app.exe check 'C:\\Users\\o'\\''neil\\mods\\x'");
+});
+
+test("herdrAppCommands: Linux and macOS keep herdr-app and the path as is", () => {
+  assert.deepEqual(herdrAppCommands("/home/me/.config/herdr-app/mods/x", null, false, false),
+    { check: "herdr-app check /home/me/.config/herdr-app/mods/x", status: "herdr-app status" });
 });
