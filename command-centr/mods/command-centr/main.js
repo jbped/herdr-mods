@@ -18,7 +18,7 @@ import {
 import * as fs from "fs/promises";
 import { parse, registerPlace, keepGood, nextCode } from "./register.js";
 import {
-  spaceTicket, initialState, cycleStatus, toggleScope, toggleType, clearFilters, isFiltered, filtered,
+  spaceTicket, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, isFiltered, filtered,
   view, cursorStart, stepTicket, headerCount, toggleUnseen, setQuery, clearSearch, isSearched, TYPE_NAMES,
 } from "./scope.js";
 import { makeSeen } from "./seen.js";
@@ -160,7 +160,7 @@ export default class CommandCentr extends View {
     this.lastSel = null;   // { key, path, code } of the Item the cursor was on: marked seen when it leaves
     // The ask strip for n and x: { kind: "new" | "supersede", path, old, step, letter, by, at, error, saving }.
     // step: "type" | "pick" | "text" | "evidence". A refused save keeps its draft for the next n or x.
-    // For t: { kind: "talk", path, code, ticket, step: "talk", target, list, at, error, saving }:
+    // For t: { kind: "talk", path, reg, code, ticket, step: "talk", target, list, at, error, saving }:
     // target is the agent's address, list is true while the agent list has the keyboard.
     this.ask = null;
     this.draft = null;
@@ -404,7 +404,7 @@ export default class CommandCentr extends View {
     });
   }
 
-  // The focused space's ticket, when a Register has it.
+  // The focused space's focus { ticket, repo }, when a Register has it.
   focusedTicket() {
     const f = focused();
     const list = spaces();
@@ -412,8 +412,14 @@ export default class CommandCentr extends View {
     if (!space) return null;
     const tabs = new Set(space.tabs.map((t) => t.id));
     const cwds = panes().filter((p) => tabs.has(p.tab) && p.cwd).map((p) => p.cwd);
-    const known = new Set([...this.registers.values()].map((r) => r.ticket));
-    return spaceTicket(space, cwds, known);
+    return spaceTicket(space, cwds, [...this.registers.values()]);
+  }
+
+  // The first Register of This ticket that passes ok, in the order This ticket lists them (repo name), or
+  // null. With one repo in the focus it is that repo's Register.
+  mine(ok = () => true) {
+    const regs = [...this.registers.values()].filter((r) => inFocus(r, this.ticket) && ok(r));
+    return regs.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0))[0] ?? null;
   }
 
   narrow() { return this.size != null && this.size.width < NARROW; }
@@ -538,7 +544,7 @@ export default class CommandCentr extends View {
   openNew(cx) {
     const row = this.v.items.find((r) => r.key === this.sel);
     const reg = row ? this.askRegister(row.reg.path)
-      : this.state?.scope === "ticket" ? [...this.registers.values()].find((r) => r.ticket === this.ticket && !r.error && r.text != null) : null;
+      : this.state?.scope === "ticket" ? this.mine((r) => !r.error && r.text != null) : null;
     if (!reg) { this.note = "Select an Item in the Register to add to."; cx.notify(); return; }
     const evidence = row?.item.ok ? row.item.evidence : "";
     this.showAsk({ kind: "new", path: reg.path, old: null, step: "type", letter: null, by: undefined, at: 0 }, evidence, cx);
@@ -704,26 +710,27 @@ export default class CommandCentr extends View {
     else this.banner = { text, color };
   }
 
-  // Every agent, with the live folder of its pane and whether its space names ticket.
-  talkAgents(ticket) {
-    const list = spaces(), all = panes(), only = new Set([ticket]);
+  // Every agent, with the live folder of its pane and whether its space names reg's ticket (by id and
+  // repo, as This ticket).
+  talkAgents(reg) {
+    const list = spaces(), all = panes(), only = [reg];
     return agents().map((a) => {
       const space = list.find((s) => s.id === a.space);
       const tabs = new Set((space?.tabs ?? []).map((t) => t.id));
       const cwds = all.filter((p) => tabs.has(p.tab) && p.cwd).map((p) => p.cwd);
-      return { ...a, ticket: spaceTicket(space, cwds, only), cwd: all.find((p) => p.pane === a.pane)?.cwd ?? null, here: !space?.machine };
+      return { ...a, ticket: spaceTicket(space, cwds, only)?.ticket ?? null, cwd: all.find((p) => p.pane === a.pane)?.cwd ?? null, here: !space?.machine };
     });
   }
 
   // The agent list, flat, in the order it shows.
   talkChoices() {
-    return this.ask?.kind === "talk" ? targetGroups(this.talkAgents(this.ask.ticket), this.ask.ticket).flatMap((g) => g.agents) : [];
+    return this.ask?.kind === "talk" ? targetGroups(this.talkAgents(this.ask.reg), this.ask.ticket).flatMap((g) => g.agents) : [];
   }
 
   // The list's child index of choice n: each group's heading is a child too.
   talkRowIndex(n) {
     let i = 0, seen = 0;
-    for (const g of targetGroups(this.talkAgents(this.ask.ticket), this.ask.ticket)) {
+    for (const g of targetGroups(this.talkAgents(this.ask.reg), this.ask.ticket)) {
       i++;
       if (n < seen + g.agents.length) return i + n - seen;
       i += g.agents.length;
@@ -738,11 +745,11 @@ export default class CommandCentr extends View {
     if (!row) return;
     if (!row.item.code) { this.note = "This row has no Code to talk about."; cx.notify(); return; }
     const ticket = row.reg.ticket;
-    const list = this.talkAgents(ticket);
+    const list = this.talkAgents(row.reg);
     if (!list.length) { this.notice("No agent to talk to. Start one in the ticket's space.", "working"); cx.notify(); return; }
     const target = defaultTarget(list, ticket, focused()?.terminal ?? null);
     this.askTalk.set_value("");
-    this.showAsk({ kind: "talk", path: row.reg.path, code: row.item.code, ticket, step: "talk", target, list: !target, at: 0 }, "", cx);
+    this.showAsk({ kind: "talk", path: row.reg.path, reg: row.reg, code: row.item.code, ticket, step: "talk", target, list: !target, at: 0 }, "", cx);
     if (!target) { this.ask.error = `No agent in a ${ticket} space. Pick one.`; this.focusHome(); }
     this.talkScroll.scroll_to_item(0);
     cx.notify();
@@ -775,7 +782,7 @@ export default class CommandCentr extends View {
   // Sends the one line with hc send, which pastes it and presses Enter. The text stays if it fails.
   sendTalk(cx) {
     const a = this.ask;
-    const agent = this.talkAgents(a.ticket).find((x) => x.address === a.target);
+    const agent = this.talkAgents(a.reg).find((x) => x.address === a.target);
     if (!agent) { a.target = null; a.list = true; a.at = 0; a.error = "That agent is gone. Pick another."; this.focusHome(); cx.notify(); return; }
     // With no folder known, an agent on this computer reads POSIX paths when the computer is POSIX:
     // WSL mode, Linux or macOS.
@@ -1100,7 +1107,7 @@ export default class CommandCentr extends View {
     const s = this.vault && !this.error ? this.state : null;
     const regs = [...this.registers.values()];
     const count = s ? headerCount(regs, s, this.ticket, (r, i) => this.unseen(r, i)) : { open: 0, unseen: 0 };
-    const mine = this.ticket ? regs.find((r) => r.ticket === this.ticket) : null;
+    const mine = this.mine();
     const scopeLabel = s?.scope === "ticket" && mine ? `${mine.ticket} · ${mine.repo}` : "All tickets";
     const f = s ? filtered(s) : { status: "all", unseen: false, hidden: [] };
     const status = this.loading
@@ -1417,7 +1424,7 @@ export default class CommandCentr extends View {
   // The ask strip for t: the target line (or the agent list), the field, Cancel and Send.
   talkStrip(t) {
     const a = this.ask;
-    const all = this.talkAgents(a.ticket);
+    const all = this.talkAgents(a.reg);
     const to = all.find((x) => x.address === a.target);
     const dot = (status) => div().flex_none().size(6).rounded(3).bg(t[status] ?? t.unknown);
     const where = (x) => `${x.space_name} · ${x.tab_name}`;
@@ -1568,7 +1575,7 @@ export default class CommandCentr extends View {
     // The focused space decides the scope while nothing is chosen, and again when it changes.
     if (!this.loading) {
       const ticket = this.focusedTicket();
-      if (ticket !== this.ticket || !this.state) {
+      if (!sameFocus(ticket, this.ticket) || !this.state) {
         this.ticket = ticket;
         this.state = initialState(ticket);
         this.sel = null;

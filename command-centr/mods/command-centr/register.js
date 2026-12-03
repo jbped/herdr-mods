@@ -13,19 +13,28 @@ const slash = (p) => String(p).replace(/\\/g, "/");
 const ID = "[1-9]\\d{0,5}";
 export const TICKET_ID = new RegExp(`^${ID}$`);
 
+// A folder or branch segment that starts with a date (2026-11, 2026-11-16-plan) does not name a ticket.
+// Only months 01 to 12 count, so 5123-24-hour-clock is ticket 5123.
+const NOT_DATE = "(?!\\d{4}-(?:0[1-9]|1[0-2])(?:-|$))";
+
 // The one rule for a ticket folder, shared with the decision skill: the id, a hyphen, then a lowercase
-// letter or digit. A folder named for a date (2026-11, 2026-11-16-plan) is not a ticket folder.
-export const TICKET_FOLDER = new RegExp(`^(?!\\d{4}-\\d{2}(?:-|$))(${ID})-[a-z0-9]`);
+// letter or digit, and not a date.
+export const TICKET_FOLDER = new RegExp(`^${NOT_DATE}(${ID})-[a-z0-9]`);
+
+// The one rule for a branch segment, shared with the decision skill: as a ticket folder, but any case
+// after the hyphen (40999-Update-2).
+export const TICKET_BRANCH = new RegExp(`^${NOT_DATE}(${ID})-[A-Za-z0-9]`);
+
+const ids = (s, rule) => (s ? slash(s).split("/").map((part) => rule.exec(part)?.[1]).filter(Boolean) : []);
+
+// A path -> the id of every segment that is a ticket folder, in order.
+export const pathTickets = (s) => ids(s, TICKET_FOLDER);
+
+// A branch -> the id of every "/" segment that names a ticket, in order.
+export const branchTickets = (s) => ids(s, TICKET_BRANCH);
 
 // A branch or a path -> the id of its first segment that is a ticket folder, or null.
-export function ticketOf(s) {
-  if (!s) return null;
-  for (const part of slash(s).split("/")) {
-    const m = TICKET_FOLDER.exec(part);
-    if (m) return m[1];
-  }
-  return null;
-}
+export const ticketOf = (s) => pathTickets(s)[0] ?? null;
 
 // A Register's path -> { ticket, repo, folder }, or null when its folder is not a ticket folder.
 export function registerPlace(path) {

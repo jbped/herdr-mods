@@ -21,7 +21,7 @@ import { join, relative, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { parse, append, setStatus, nextCode, formatRow, splitCells, aliasPipes, TICKET_FOLDER, TICKET_ID, LETTERS } from "../mods/command-centr/register.js";
+import { parse, append, setStatus, nextCode, formatRow, splitCells, aliasPipes, TICKET_FOLDER, TICKET_ID, branchTickets, LETTERS } from "../mods/command-centr/register.js";
 import { classify, makeIndex, resolve, section, headingKey, splitFrontmatter } from "../mods/command-centr/evidence.js";
 import { localDate, newStatus } from "../mods/command-centr/actions.js";
 
@@ -74,15 +74,15 @@ const isSymlink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch {
 
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
-// The ticket folder rule applied to the branch, else to the .worktrees/<id>-<slug> folder in the
-// working path.
+// The first "/" segment of the branch that names a ticket (Command Centr's branch rule), else the
+// .worktrees/<id>-<slug> folder in the working path (the ticket folder rule).
 function ticketHere(cwd) {
   let branch = "";
   try {
     branch = execFileSync("git", ["-C", cwd, "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
   } catch { /* not a repo */ }
-  const b = TICKET_FOLDER.exec(branch);
-  if (b) return b[1];
+  const b = branchTickets(branch)[0];
+  if (b) return b;
   const w = /\/\.worktrees\/([^/]+)/.exec(cwd.replace(/\\/g, "/"));
   return (w && TICKET_FOLDER.exec(w[1])?.[1]) ?? null;
 }

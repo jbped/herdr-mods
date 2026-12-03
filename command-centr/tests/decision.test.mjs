@@ -347,6 +347,26 @@ test("Q44: a .worktrees/<id>- folder of 1 to 6 digits names the ticket, a date f
   }
 });
 
+// A git repo outside the vault on branch, as the working folder.
+function repoOn(t, branch) {
+  const dir = mkdtempSync(join(tmpdir(), "decision-repo-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", "-b", branch, dir]);
+  execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]);
+  return dir;
+}
+
+test("RF3, RF5: the branch names the ticket in its first ticket / segment, with any case after the hyphen", (t) => {
+  const dir = vault(t);
+  mkdirSync(join(dir, "sample-repo", "73-sample-short"));
+  mkdirSync(join(dir, "sample-repo", "40999-update"));
+  const find = (branch) => execFileSync(process.execPath, [CMD, "--vault", dir, "find"], { cwd: repoOn(t, branch), encoding: "utf8" });
+  assert.equal(find("feature/73-x"), `none ${join(dir, "sample-repo", "73-sample-short")}\n`);
+  assert.equal(find("40999-Update-2"), `none ${join(dir, "sample-repo", "40999-update")}\n`);
+  // A date segment is skipped, so the next segment names the ticket.
+  assert.equal(find("2026-11-16-Plan/73-y"), `none ${join(dir, "sample-repo", "73-sample-short")}\n`);
+});
+
 // --- Seam 1, cases 4 to 8: scan and backfill. ---
 
 // Every file below dir -> its text, to show a dry run wrote nothing.

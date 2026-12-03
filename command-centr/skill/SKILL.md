@@ -18,7 +18,7 @@ node <this skill's folder>/decision.mjs --vault <vault> <command> ...
 ```
 
 - `--vault <path>`: the vault folder from your instructions. When they name none, ask the person. Never guess it.
-- `--ticket <id>`: the ticket id, 1 to 6 digits without a leading zero (`73`, `51234`). Leave it out when the branch starts with the ticket id (`<id>-<slug>`) or the working folder is a `.worktrees/<id>-...` folder. Else pass it.
+- `--ticket <id>`: the ticket id, 1 to 6 digits without a leading zero (`73`, `51234`). Leave it out when a `/` segment of the branch starts with the ticket id (`<id>-<slug>`, `feature/<id>-<slug>`) or the working folder is a `.worktrees/<id>-...` folder. Else pass it.
 - `--repo <name>`: the repo folder of the vault to look in. Pass it only when exit 2 says the ticket is in more than one folder, after the person picks one.
 - `--json`: one JSON object instead of text.
 

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parse, splitCells, registerPlace, TICKET_FOLDER, TICKET_ID, ticketOf, setStatus, keepGood, append, nextCode, formatRow, aliasPipes } from "../mods/command-centr/register.js";
+import { parse, splitCells, registerPlace, TICKET_FOLDER, TICKET_BRANCH, TICKET_ID, ticketOf, pathTickets, branchTickets, setStatus, keepGood, append, nextCode, formatRow, aliasPipes } from "../mods/command-centr/register.js";
 
 const PATH = "C:/vault/sample-repo/51234-sample-duplicate-check/decisions.md";
 const fixture = readFileSync(new URL("./fixture/vault/sample-repo/51234-sample-duplicate-check/decisions.md", import.meta.url), "utf8");
@@ -154,6 +154,32 @@ test("ticketOf finds the first path segment that is a ticket folder", () => {
   assert.equal(ticketOf("/v/073-x"), null);
   assert.equal(ticketOf("main"), null);
   assert.equal(ticketOf(null), null);
+});
+
+test("RF4: the date guard counts only months 01 to 12", () => {
+  const id = (name) => TICKET_FOLDER.exec(name)?.[1] ?? null;
+  assert.equal(id("5123-24-hour-clock"), "5123");
+  assert.equal(id("2026-13-x"), "2026");
+  assert.equal(id("2026-00-x"), "2026");
+  assert.equal(id("2026-01-x"), null);
+  assert.equal(id("2026-12"), null);
+  assert.equal(TICKET_BRANCH.exec("5123-24-hour-clock")?.[1], "5123");
+  assert.equal(TICKET_BRANCH.exec("2026-11-16-plan"), null);
+});
+
+test("RF1: pathTickets lists every ticket folder segment, in order", () => {
+  assert.deepEqual(pathTickets("/work/1-active/repo/.worktrees/51234-x"), ["1", "51234"]);
+  assert.deepEqual(pathTickets("C:/Users/u/10-19 Projects/app/.worktrees/51234-x"), ["10", "51234"]);
+  assert.deepEqual(pathTickets("C:\\v\\2026-11\\73-x"), ["73"]);
+  assert.deepEqual(pathTickets(null), []);
+});
+
+test("RF3, RF5: a branch names a ticket in any / segment, with any case after the hyphen", () => {
+  assert.deepEqual(branchTickets("40999-Update-2"), ["40999"]);
+  assert.deepEqual(branchTickets("feature/73-x"), ["73"]);
+  assert.deepEqual(branchTickets("40123/14-sample-spike"), ["14"]);
+  assert.deepEqual(branchTickets("51234-Fix/7-a"), ["51234", "7"]);
+  for (const no of ["main", "073-x", "1234567-x", "2026-11-16-plan", "73-", "73-_x", "x73-y"]) assert.deepEqual(branchTickets(no), [], no);
 });
 
 // The lines of a and b that differ, as [index, old, new].
