@@ -107,6 +107,9 @@ function openExternal(target) {
   return exec(cmd, args).catch(() => {});
 }
 
+// WSL mode (Herdr 0.1.19): the window is Windows, this computer is Linux.
+const wslMode = () => win()?.platform === "windows" && !windowsHere(win()?.platform, settings()?.wsl);
+
 // The keymap is the app's, so bind once per module load. Escape inside Command Centr steps back
 // a layer instead of letting Herdr close the dialog. Tab moves between the list and the Evidence,
 // and never reaches on_key_down. A context is one word: "Command Centr" does not parse.
@@ -219,6 +222,8 @@ export default class CommandCentr extends View {
     if (!keep) { this.state = null; this.sel = null; this.ticket = undefined; }
     if (!vault) return;
     const live = () => gen === this.gen;
+    // watchFolder reports nothing for a folder only WSL has: read it on a timer instead.
+    const watched = !(wslMode() && linuxOnly(vault));
     cx.spawn(async (cx) => {
       try {
         await this.walk(live);
@@ -229,6 +234,7 @@ export default class CommandCentr extends View {
       if (!live()) return;
       this.loading = false;
       cx.notify();
+      if (!watched) { this.startPolling(cx, `${vault} is a Linux folder Herdr cannot watch.`); return; }
       for (;;) {
         let changed;
         // Windows reports long paths ("\\?\C:\..."): drop the prefix so they match the vault's.
@@ -367,10 +373,10 @@ export default class CommandCentr extends View {
     this.showReadErrors();
   }
 
-  // Linux will not watch more than 4096 folders: re-read the known Registers every 10 s while
-  // the window shows. r walks the vault again for new ones.
-  startPolling(cx) {
-    this.banner = { text: `${this.vault} is too big to watch. Command Centr checks every 10 seconds.`, color: "working" };
+  // Linux will not watch more than 4096 folders, and WSL mode none only WSL has: re-read the known
+  // Registers every 10 s while the window shows. r walks the vault again for new ones.
+  startPolling(cx, why = `${this.vault} is too big to watch.`) {
+    this.banner = { text: `${why} Command Centr checks every 10 seconds.`, color: "working" };
     this.polling = true;
     this.resumePoll(cx);
     cx.notify();
