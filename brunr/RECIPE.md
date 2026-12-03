@@ -65,6 +65,7 @@ Programs, all through `exec`:
 - Listing: `sh -c` on any Machine, `powershell -NoProfile -NonInteractive -Command` on Windows when `fs` is refused. Reading on another Machine: `sh -c` with `cat`. Reports on another Machine: `cat` and `rm`.
 - File changes on this computer: `writeTextFile` with the expected text, and `node -e <fixed script>` for mkdir, move and the permanent delete. The trash: PowerShell's Recycle Bin call through `node` on Windows, `trash` on macOS and `gio trash` on Linux.
 - Open Bruno: `cmd /d /c start` with `Bruno.exe` on Windows, `open /Applications/Bruno.app` on macOS and `bruno` on Linux.
+- WSL mode (`settings().wsl` set, Herdr 0.1.19): `window().platform` stays `windows` but programs are Linux. Brunr then runs plain `bru` through `sh`, `sh` listings, `gio trash`, and `bruno` or `cmd.exe /d /c start` with `Bruno.exe`. A `C:\x` path on this computer becomes `/mnt/c/x`. `watchFolder` never fires for a folder outside `/mnt`, so such a Collection is compared with `find` on a 3 s `cx.timer` while the window is visible.
 
 Art: fourteen SVG icons on a 16 by 16 viewBox in `mods/brunr/icons/`: `chevron-down`, `chevron-right`, `close`, `collection`, `expand`, `eye`, `eye-off`, `folder`, `globe`, `play`, `reload`, `shrink`, `spinner` and `warning`. They take `currentColor`.
 
