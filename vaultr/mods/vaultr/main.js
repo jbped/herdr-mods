@@ -5,17 +5,19 @@
 // or props { vault, note? } for one copy.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input, ScrollHandle } from "gpui-base";
-import { props, theme, appHome, watchFolder, checking, nextCommand, shared, setShared, pickFolder, closeOverlay } from "herdr";
+import { props, theme, window, appHome, watchFolder, checking, nextCommand, shared, setShared, pickFolder, closeOverlay } from "herdr";
 import * as fs from "fs/promises";
 import { splitFrontmatter, transform, parseLink, linkTargets, splitTarget, headingKey, isImage } from "./md.js";
 import { slash, base, stem, isNote, order, ancestors, makeIndex, resolve, rows, vaultKey, vaultList, nextVault } from "./vault.js";
-import { openExternal, copyFile, fileUrl } from "./platform.js";
+import { openExternal, openInObsidian, copyFile, fileUrl, pollsHere, listVault } from "./platform.js";
+import { changedPaths } from "./system.js";
 
 const VAULT = "vaultr.vault";   // shared: every copy reads the same vault
 const VAULTS = "vaultr.vaults"; // shared: the vaults to switch between
 const CLOSED = "vaultr.closed"; // shared: goes up each time the dialog closes, so the mod that opened it can take the keyboard back
 const NARROW = 620;           // below this width the list and the note take turns
 const ROW_H = 24;
+const POLL_MS = 4000;         // how often a vault that cannot be watched is listed (WSL mode)
 // The legend: [key, what]. CORE is the footer line, KEYS the list "?" shows.
 const CORE = [["j/k", "move"], ["enter", "open"], ["/", "search"], ["{ / }", "heading"], ["[ / ]", "vault"], ["?", "keys"]];
 const KEYS = [
@@ -119,10 +121,36 @@ export default class Vaultr extends View {
       } catch (e) { if (live()) { this.loading = false; this.error = `Cannot read ${vault}: ${e?.message ?? e}`; } }
       if (!live()) return;
       cx.notify();
+      let polling = pollsHere(vault);
+      let listing = polling ? await listVault(vault).catch(() => null) : null;
+      // The next change found by listing the vault every POLL_MS while the window shows. A listing
+      // that starts or stops failing changes everything. Null once this vault is no longer shown.
+      const poll = async () => {
+        for (;;) {
+          await new Promise((done) => cx.timer.after(POLL_MS, () => done()));
+          if (!live()) return null;
+          if (!window()?.visible) continue;
+          const now = await listVault(vault).catch(() => null);
+          const before = listing;
+          listing = now;
+          if (!now || !before) { if (now !== before) return [vault]; continue; }
+          const changed = changedPaths(vault, before, now);
+          if (changed.length) return changed;
+        }
+      };
       for (;;) {
         let changed;
-        // Too many folders to watch (Linux), or the folder is gone: r still reloads.
-        try { this.watch = watchFolder(vault); changed = (await this.watch).map(slash); } catch { return; }
+        if (polling) { changed = await poll(); if (!changed) return; }
+        else {
+          // Too many folders to watch (Linux), or the folder is gone: r still reloads. In WSL mode
+          // the vault is polled instead.
+          try { this.watch = watchFolder(vault); changed = (await this.watch).map(slash); } catch {
+            if (!live() || !pollsHere(vault, true)) return;
+            polling = true;
+            listing = await listVault(vault).catch(() => null);
+            continue;
+          }
+        }
         if (!live()) return;
         // Obsidian rewrites .obsidian/workspace.json as the person clicks around.
         if (!changed.length || changed.every((p) => p.includes("/.obsidian/"))) continue;
@@ -411,7 +439,7 @@ export default class Vaultr extends View {
       else if (k === "?" || (e.modifiers?.shift && k === "/")) this.help = !this.help;
       else if (k === "b") this.listShown = !this.listShown;
       else if (k === "]" || k === "[") this.cycle(k === "]" ? 1 : -1);
-      else if (k === "o") { if (this.note) openExternal(`obsidian://open?path=${encodeURIComponent(`${this.vault}/${this.note.path}`)}`); }
+      else if (k === "o") { if (this.note) openInObsidian(`${this.vault}/${this.note.path}`); }
       else if (k === "escape" && this.query) this.search.set_value("");
       else if (k === "escape" && this.narrow() && this.listShown && this.note) this.listShown = false;
       else return;
@@ -521,7 +549,7 @@ export default class Vaultr extends View {
         .child(tool("vaultr-list-toggle", "☰", (_e, cx) => { this.listShown = !this.listShown; cx.notify(); }))
         .child(tool("vaultr-back", "←", (_e, cx) => this.back(cx), this.history.length > 0))
         .child(this.crumbs(t))
-        .when(Boolean(n), (el) => el.child(tool("vaultr-obsidian", "Open in Obsidian", () => openExternal(`obsidian://open?path=${encodeURIComponent(`${this.vault}/${n.path}`)}`))))
+        .when(Boolean(n), (el) => el.child(tool("vaultr-obsidian", "Open in Obsidian", () => openInObsidian(`${this.vault}/${n.path}`))))
         .when(Boolean(props()?.overlay), (el) => el.child(tool("vaultr-close", "✕", () => closeOverlay(props().overlay)))))
       .when(Boolean(strip), (el) => el.child(div().flex_none().px(12).py(6).text_color(this.error ? t.blocked : t.muted).bg(t.surface).child(strip ?? "")))
       .child(v_flex().id(`vaultr-note-${this.nav}`).flex_1().min_h(0).px(16).py(12).gap(10).overflow_y_scrollbar().track_scroll(this.noteScroll)
