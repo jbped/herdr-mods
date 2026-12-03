@@ -235,15 +235,44 @@ test("localPath converts this distro's UNC path in WSL mode only", () => {
   assert.equal(machine.localPath("\\\\wsl.localhost\\Ubuntu\\home\\sam"), "\\\\wsl.localhost\\Ubuntu\\home\\sam");
 });
 
-test("a polling watch on a folder that cannot be listed checks once, then rejects and stops its timer", async () => {
+test("a polling watch on a folder that cannot be listed retries FIRST_TRIES checks, then rejects and stops its timer", async () => {
   reset();
   const t = handTimer();
   const w = machine.watch(join(scratch(), "gone"), t);
-  const outcome = await w.then(() => "resolved", () => "rejected");
+  let outcome = null;
+  w.then(() => { outcome = "resolved"; }, () => { outcome = "rejected"; });
+  await settle(); await settle();
+  for (let i = 1; i < machine.FIRST_TRIES; i++) {
+    assert.equal(outcome, null, `still watching after ${i} failed checks`);
+    t.fn({}); await settle(); await settle();
+  }
   assert.equal(outcome, "rejected", "main.js drops a rejected watch instead of starting another");
   assert.equal(t.cancelled, 1);
   assert.equal(t.fn, null, "no more ticks");
-  assert.equal(calls.filter((x) => x.cmd === "sh").length, 1, "the tree check ran once");
+  assert.equal(calls.filter((x) => x.cmd === "sh").length, machine.FIRST_TRIES, "a bounded number of tree checks ran");
+  assert.ok(machine.FIRST_TRIES * machine.POLL_EVERY <= 12000, "it gives up within about 10 s");
+});
+
+test("a polling watch whose folder fails its first check, then lists, resolves on the next real change", async () => {
+  const parent = scratch();
+  const dir = join(parent, "coll");
+  reset();
+  const t = handTimer();
+  const w = machine.watch(dir, t);
+  let done = null, failed = false;
+  w.then((paths) => { done = paths; }, () => { failed = true; });
+  await settle(); await settle();
+  execFileSync("mkdir", [dir]);
+  writeFileSync(join(dir, "a.yml"), "a");
+  t.fn({}); await settle(); await settle();
+  assert.equal(done, null, "the first good listing is the baseline, not a change");
+  t.fn({}); await settle(); await settle();
+  assert.equal(done, null, "nothing changed yet");
+  writeFileSync(join(dir, "b.yml"), "b");
+  t.fn({}); await settle(); await settle();
+  assert.equal(failed, false);
+  assert.deepEqual(done, [`${dir}/b.yml`]);
+  assert.equal(t.cancelled, 1);
 });
 
 test("no default workspace: every path tried is kept for the message", async () => {
