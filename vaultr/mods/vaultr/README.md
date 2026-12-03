@@ -98,6 +98,7 @@ A link finds its note the way Obsidian does: a path from the vault's root, then 
 - Read-only. Edit in Obsidian (`o`).
 - The vault must be on this computer and inside your home folder, or in WSL mode in WSL's own files.
 - Folders whose name starts with a dot, and `node_modules`, are skipped.
+- In WSL mode, a note over 1 MiB in a vault in WSL's own files does not open, and its links are missing from backlinks: Herdr's `readTextFile` reads at most 1 MiB.
 - Search shows at most 200 notes.
 - Backlinks need every note read once. Measured at about 18 ms a note, so a vault of 280 notes takes about 5 seconds. The note you opened shows first.
 - The list draws every row of every open folder. It was tested with 280 notes.
