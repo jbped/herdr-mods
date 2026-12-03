@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   windowsHere, windowsForm, linuxForm, openCommand, outsidePath, obsidianUrl, copyCommand, pollsVault,
-  listCommand, parseListing, changedPaths,
+  listCommand, parseListing, changedPaths, readPlan, copyFailed,
 } from "../mods/vaultr/system.js";
 
 const WIN = { platform: "windows" };
@@ -39,6 +39,16 @@ test("a path converts to the form Linux programs read", () => {
   assert.equal(linuxForm("/mnt/c/x", "Ubuntu"), "/mnt/c/x");
 });
 
+test("a backslash converts only in a Windows-form path, and only a lowercase /mnt drive is a drive", () => {
+  assert.equal(linuxForm("/home/me/a\\b", "Ubuntu"), "/home/me/a\\b");
+  assert.equal(windowsForm("/home/me/a\\b", "Ubuntu"), "//wsl.localhost/Ubuntu/home/me/a\\b");
+  assert.equal(linuxForm("//wsl.localhost/Ubuntu/home/me/a\\b", "Ubuntu"), "/home/me/a\\b");
+  assert.equal(linuxForm("\\\\wsl.localhost\\Ubuntu\\home\\me", "Ubuntu"), "/home/me");
+  assert.equal(linuxForm("C:\\Users/me\\v", "Ubuntu"), "/mnt/c/Users/me/v");
+  assert.equal(windowsForm("/mnt/D/x", "Ubuntu"), "//wsl.localhost/Ubuntu/mnt/D/x");
+  assert.equal(pollsVault(WSL, "/mnt/D/x"), true);
+});
+
 test("the two forms read each other back", () => {
   for (const p of ["/mnt/c/a b/c", "/home/me/v", "/mnt/z", "/"]) assert.equal(linuxForm(windowsForm(p, "Ubuntu"), "Ubuntu"), p.replace(/^\/mnt\/z$/, "/mnt/z/"));
   for (const p of ["C:/a b/c", "//wsl.localhost/Ubuntu/home/me"]) assert.equal(windowsForm(linuxForm(p, "Ubuntu"), "Ubuntu"), p);
@@ -66,6 +76,16 @@ test("the Obsidian URL names the note as Obsidian's OS sees it", () => {
   assert.equal(obsidianUrl(WSL, "/mnt/c/v/a b.md"), "obsidian://open?path=C%3A%2Fv%2Fa%20b.md");
   assert.equal(obsidianUrl(WSL, "/home/me/v/a.md"), "obsidian://open?path=%2F%2Fwsl.localhost%2FUbuntu%2Fhome%2Fme%2Fv%2Fa.md");
   assert.equal(obsidianUrl(LINUX, "/home/me/v/a.md"), "obsidian://open?path=%2Fhome%2Fme%2Fv%2Fa.md");
+});
+
+test("a copy failed by robocopy's rule in Windows mode and by its exit code elsewhere", () => {
+  assert.equal(copyFailed(WIN, { code: 1, stdout: "copied" }), null);
+  assert.equal(copyFailed(WIN, { code: 7, stdout: "" }), null);
+  assert.equal(copyFailed(WIN, { code: 8, stdout: " ERROR x \n", stderr: "" }), "ERROR x");
+  assert.equal(copyFailed(WIN, { code: 16, stdout: "", stderr: "" }), "copy failed");
+  assert.equal(copyFailed(WSL, { code: 0, stderr: "" }), null);
+  assert.equal(copyFailed(WSL, { code: 1, stderr: "cp: cannot stat 'x'\n" }), "cp: cannot stat 'x'");
+  assert.equal(copyFailed(LINUX, { code: 1, stderr: "" }), "copy failed");
 });
 
 test("Windows mode copies with robocopy and backslash paths, as before", () => {
@@ -108,7 +128,28 @@ test("the listing runs find on the Linux path, skipping what the walk skips", ()
   const [cmd, args] = listCommand(WSL, "//wsl.localhost/Ubuntu/home/me/v");
   assert.equal(cmd, "find");
   assert.deepEqual(args, ["/home/me/v", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune",
-    "-o", "-type", "f", "-printf", "%P\\t%s\\t%T@\\n"]);
+    "-o", "!", "-type", "d", "-printf", "%P\\t%s\\t%T@\\n"]);
+});
+
+test("a vault is read by fs as given outside WSL mode", () => {
+  for (const env of [WIN, MAC, LINUX]) for (const v of ["C:/Users/me/v", "//wsl.localhost/Ubuntu/home/me/v", "/home/me/v", "/mnt/c/v"]) {
+    assert.deepEqual(readPlan(env, v), { fs: true, root: v });
+  }
+});
+
+test("in WSL mode a vault on a Windows drive is read by fs in C: form, any other by Linux path", () => {
+  assert.deepEqual(readPlan(WSL, "C:/Users/me/v"), { fs: true, root: "C:/Users/me/v" });
+  assert.deepEqual(readPlan(WSL, "c:/Users/me/v"), { fs: true, root: "C:/Users/me/v" });
+  assert.deepEqual(readPlan(WSL, "C:\\Users\\me\\v"), { fs: true, root: "C:/Users/me/v" });
+  assert.deepEqual(readPlan(WSL, "/mnt/c/Users/me/v"), { fs: true, root: "C:/Users/me/v" });
+  assert.deepEqual(readPlan(WSL, "/mnt/d"), { fs: true, root: "D:/" });
+  assert.deepEqual(readPlan(WSL, "/home/me/v"), { fs: false, root: "/home/me/v" });
+  assert.deepEqual(readPlan(WSL, "/mnt/D/v"), { fs: false, root: "/mnt/D/v" });
+  assert.deepEqual(readPlan(WSL, "/mnt/wsl/v"), { fs: false, root: "/mnt/wsl/v" });
+  assert.deepEqual(readPlan(WSL, "//wsl.localhost/Ubuntu/home/me/v"), { fs: false, root: "/home/me/v" });
+  assert.deepEqual(readPlan(WSL, "\\\\wsl.localhost\\Ubuntu\\home\\me\\v"), { fs: false, root: "/home/me/v" });
+  assert.deepEqual(readPlan(WSL, "\\\\wsl$\\Ubuntu\\home\\me\\v"), { fs: false, root: "/home/me/v" });
+  assert.deepEqual(readPlan(WSL, "//wsl.localhost/Debian/home/me/v"), { fs: true, root: "//wsl.localhost/Debian/home/me/v" });
 });
 
 test("a listing parses into paths with their size and time", () => {
@@ -125,16 +166,17 @@ test("changed paths are the added, removed and changed files, below the vault", 
 });
 
 test("random paths survive the trip to Windows form and back", () => {
-  const parts = ["a", "B", " ", "é", "$", "'", '"', "%", "#", "&", "(", ")", "-", ".", "wsl$", "mnt", "c:", "x"];
+  const parts = ["a", "B", " ", "é", "$", "'", '"', "%", "#", "&", "(", ")", "-", ".", "wsl$", "mnt", "c:", "x", "\\"];
   let seed = 7;
   const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
   const name = () => Array.from({ length: 1 + rand(6) }, () => parts[rand(parts.length)]).join("").replace(/\//g, "") || "n";
   for (let i = 0; i < 5000; i++) {
     const segs = Array.from({ length: 1 + rand(4) }, name);
-    const root = ["/home/me", "/mnt/c", "/tmp", "/mnt/wsl", ""][rand(5)];
+    const root = ["/home/me", "/mnt/c", "/tmp", "/mnt/wsl", "/mnt/D", ""][rand(6)];
     const p = `${root}/${segs.join("/")}`;
-    assert.equal(linuxForm(windowsForm(p, "Ubuntu"), "Ubuntu"), p, p);
-    const w = `${"CD"[rand(2)]}:/${segs.join("/")}`;
+    // A Windows drive cannot hold a backslash in a name, so only other Linux paths keep one.
+    if (!root.startsWith("/mnt/c") || !p.includes("\\")) assert.equal(linuxForm(windowsForm(p, "Ubuntu"), "Ubuntu"), p, p);
+    const w = `${"CD"[rand(2)]}:/${segs.join("/").replace(/\\/g, "_")}`;
     assert.equal(windowsForm(linuxForm(w, "Ubuntu"), "Ubuntu"), w, w);
   }
 });

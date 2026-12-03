@@ -8,9 +8,11 @@
 export const windowsHere = (env) => env.platform === "windows" && !env.wsl;
 const wslMode = (env) => env.platform === "windows" && Boolean(env.wsl);
 
-const slashed = (p) => p.replace(/\\/g, "/");
+// Separators turn into "/" only in a Windows-form path ("C:\x", "\\server\x"): a "\" in a Linux
+// path is part of a name.
+const slashed = (p) => (/^([A-Za-z]:|\\\\)/.test(p) ? p.replace(/\\/g, "/") : p);
 const DRIVE = /^([A-Za-z]):(\/|$)/;
-const MNT = /^\/mnt\/([A-Za-z])(\/|$)/;
+const MNT = /^\/mnt\/([a-z])(\/|$)/; // WSL mounts drives in lowercase: /mnt/D is a Linux folder
 const UNC = /^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)(\/.*|$)/i;
 
 // "/mnt/c/x" -> "C:/x", "/home/x" -> "//wsl.localhost/<distro>/home/x". A Windows path stays.
@@ -44,8 +46,20 @@ export const outsidePath = (env, path) => (wslMode(env) ? windowsForm(path, env.
 
 export const obsidianUrl = (env, path) => `obsidian://open?path=${encodeURIComponent(outsidePath(env, path))}`;
 
+// How a vault is read -> { fs, root }. fs: through the mod's fs, which in WSL mode reads only below
+// the Windows home and only in "C:/" form, so a Windows-drive vault goes to it in that form. Any
+// other vault in WSL mode is read from the distro by its Linux path (listVault, readTextFile).
+// Another distro's vault stays with fs, which says why it cannot read it.
+export function readPlan(env, vault) {
+  if (!wslMode(env)) return { fs: true, root: vault };
+  const p = linuxForm(vault, env.wsl);
+  if (MNT.test(p)) return { fs: true, root: windowsForm(p, env.wsl) };
+  if (p.startsWith("/") && !p.startsWith("//")) return { fs: false, root: p };
+  return { fs: true, root: vault };
+}
+
 // Copies the file `name` from one folder to another, making the target folder. -> [program, args].
-// robocopy skips a file that is already the same, and exits below 8 when nothing failed.
+// robocopy skips a file that is already the same.
 export function copyCommand(env, fromDir, toDir, name) {
   if (windowsHere(env)) {
     const w = (p) => p.replace(/\//g, "\\");
@@ -53,6 +67,12 @@ export function copyCommand(env, fromDir, toDir, name) {
   }
   const l = (p) => (wslMode(env) ? linuxForm(p, env.wsl) : p);
   return ["sh", ["-c", 'mkdir -p "$2" && cp -p "$1/$3" "$2/"', "vaultr", l(fromDir), l(toDir), name]];
+}
+
+// copyCommand's result -> null, or why the copy failed. robocopy exits below 8 when nothing failed.
+export function copyFailed(env, r) {
+  if (windowsHere(env)) return r.code >= 8 ? (r.stdout || r.stderr || "copy failed").trim() : null;
+  return r.code !== 0 ? (r.stderr || "copy failed").trim() : null;
 }
 
 // Whether the vault is polled instead of watched, in WSL mode only: watchFolder never fires for a
@@ -64,10 +84,11 @@ export function pollsVault(env, vault, rejected = false) {
   return rejected || (!DRIVE.test(p) && !MNT.test(p));
 }
 
-// Every file below the vault with its size and time, skipping what the walk skips. -> [program, args]
+// Everything below the vault that is not a folder, with its size and time, skipping what the walk
+// skips. It is the file list of a vault read by Linux path, and the poll's signature. -> [program, args]
 export function listCommand(env, vault) {
   return ["find", [linuxForm(vault, env.wsl), "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune",
-    "-o", "-type", "f", "-printf", "%P\\t%s\\t%T@\\n"]];
+    "-o", "!", "-type", "d", "-printf", "%P\\t%s\\t%T@\\n"]];
 }
 
 // listCommand's output -> Map of path below the vault -> "size time".
