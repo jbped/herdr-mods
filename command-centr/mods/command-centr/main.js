@@ -25,6 +25,7 @@ import { makeSeen } from "./seen.js";
 import { classify, makeIndex, locate, section, toMarkdown, parseLink, blocks, blockedLink } from "./evidence.js";
 import { toggle, toggleable, localDate, addItem, supersede, supersedable, supersedeChoices } from "./actions.js";
 import { line, targetPath, defaultTarget, targetGroups } from "./talk.js";
+import { windowsHere, opener, linuxOnly } from "./platform.js";
 
 const VAULT = "command-centr.vault";
 const VAULTR_VAULT = "vaultr.vault";
@@ -100,11 +101,9 @@ const STORAGE = { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => lo
 const agentName = (a) => a.program?.name || a.app || a.address;
 const lastIndex = (list, fn) => { for (let i = list.length - 1; i >= 0; i--) if (fn(list[i])) return i; return -1; };
 
-// The default browser for a URL (copied from Vaultr's platform.js). Call from handlers or tasks.
+// The default browser for a URL. Call from handlers or tasks.
 function openExternal(target) {
-  const p = win()?.platform;
-  const [cmd, args] = p === "windows" ? ["rundll32", ["url.dll,FileProtocolHandler", target]]
-    : p === "macos" ? ["open", [target]] : ["xdg-open", [target]];
+  const [cmd, args] = opener(win()?.platform, target);
   return exec(cmd, args).catch(() => {});
 }
 
