@@ -1,0 +1,90 @@
+// What differs between Windows, Herdr's WSL mode, macOS and Linux, as data: which program runs and
+// which path form it gets. Pure, so node can test it. env is { platform, wsl }: window().platform
+// and settings().wsl. In WSL mode (Herdr 0.1.19) platform stays "windows" while exec() runs in the
+// distro named by wsl: Windows programs need ".exe" and take Windows paths, Linux programs take
+// Linux paths, and appHome() stays a Windows path.
+
+// True when programs on this computer are Windows programs. False in WSL mode.
+export const windowsHere = (env) => env.platform === "windows" && !env.wsl;
+const wslMode = (env) => env.platform === "windows" && Boolean(env.wsl);
+
+const slashed = (p) => p.replace(/\\/g, "/");
+const DRIVE = /^([A-Za-z]):(\/|$)/;
+const MNT = /^\/mnt\/([A-Za-z])(\/|$)/;
+const UNC = /^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)(\/.*|$)/i;
+
+// "/mnt/c/x" -> "C:/x", "/home/x" -> "//wsl.localhost/<distro>/home/x". A Windows path stays.
+export function windowsForm(path, distro) {
+  const p = slashed(path);
+  if (DRIVE.test(p) || p.startsWith("//")) return p;
+  const m = MNT.exec(p);
+  if (m) return `${m[1].toUpperCase()}:/${p.slice(m[0].length)}`;
+  return `//wsl.localhost/${distro}${p}`;
+}
+
+// "C:/x" -> "/mnt/c/x", "//wsl.localhost/<distro>/x" -> "/x". Another distro's path stays.
+export function linuxForm(path, distro) {
+  const p = slashed(path);
+  const d = DRIVE.exec(p);
+  if (d) return `/mnt/${d[1].toLowerCase()}/${p.slice(d[0].length)}`;
+  const u = UNC.exec(p);
+  if (u && u[1].toLowerCase() === String(distro).toLowerCase()) return u[2] || "/";
+  return p;
+}
+
+// The default browser, or the default app for a file or obsidian:// URL. In WSL mode that is still
+// the Windows one, called with ".exe".
+export function openCommand(env, target) {
+  return env.platform === "windows" ? ["rundll32.exe", ["url.dll,FileProtocolHandler", target]]
+    : env.platform === "macos" ? ["open", [target]] : ["xdg-open", [target]];
+}
+
+// A vault path as the program openCommand starts reads it.
+export const outsidePath = (env, path) => (wslMode(env) ? windowsForm(path, env.wsl) : path);
+
+export const obsidianUrl = (env, path) => `obsidian://open?path=${encodeURIComponent(outsidePath(env, path))}`;
+
+// Copies the file `name` from one folder to another, making the target folder. -> [program, args].
+// robocopy skips a file that is already the same, and exits below 8 when nothing failed.
+export function copyCommand(env, fromDir, toDir, name) {
+  if (windowsHere(env)) {
+    const w = (p) => p.replace(/\//g, "\\");
+    return ["robocopy", [w(fromDir), w(toDir), name, "/NJH", "/NJS", "/NP", "/NFL", "/NDL", "/R:0", "/W:0"]];
+  }
+  const l = (p) => (wslMode(env) ? linuxForm(p, env.wsl) : p);
+  return ["sh", ["-c", 'mkdir -p "$2" && cp -p "$1/$3" "$2/"', "vaultr", l(fromDir), l(toDir), name]];
+}
+
+// Whether the vault is polled instead of watched, in WSL mode only: watchFolder never fires for a
+// folder in WSL's own files, and a watch that rejected (too many folders) polls too. A Windows
+// drive, in either path form, is watched.
+export function pollsVault(env, vault, rejected = false) {
+  if (!wslMode(env)) return false;
+  const p = slashed(vault);
+  return rejected || (!DRIVE.test(p) && !MNT.test(p));
+}
+
+// Every file below the vault with its size and time, skipping what the walk skips. -> [program, args]
+export function listCommand(env, vault) {
+  return ["find", [linuxForm(vault, env.wsl), "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune",
+    "-o", "-type", "f", "-printf", "%P\\t%s\\t%T@\\n"]];
+}
+
+// listCommand's output -> Map of path below the vault -> "size time".
+export function parseListing(text) {
+  const out = new Map();
+  for (const line of text.split("\n")) {
+    const f = line.split("\t");
+    if (f.length < 3) continue;
+    out.set(f.slice(0, -2).join("\t"), `${f[f.length - 2]} ${f[f.length - 1]}`);
+  }
+  return out;
+}
+
+// The files added, removed or changed between two listings, as full paths like watchFolder gives.
+export function changedPaths(vault, before, after) {
+  const out = [];
+  for (const [p, s] of after) if (before.get(p) !== s) out.push(`${vault}/${p}`);
+  for (const p of before.keys()) if (!after.has(p)) out.push(`${vault}/${p}`);
+  return out;
+}

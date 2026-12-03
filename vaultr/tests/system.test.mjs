@@ -1,0 +1,140 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  windowsHere, windowsForm, linuxForm, openCommand, outsidePath, obsidianUrl, copyCommand, pollsVault,
+  listCommand, parseListing, changedPaths,
+} from "../mods/vaultr/system.js";
+
+const WIN = { platform: "windows" };
+const WSL = { platform: "windows", wsl: "Ubuntu" };
+const MAC = { platform: "macos" };
+const LINUX = { platform: "linux" };
+
+test("programs here are Windows programs only in Windows mode", () => {
+  assert.equal(windowsHere(WIN), true);
+  assert.equal(windowsHere(WSL), false);
+  assert.equal(windowsHere(MAC), false);
+  assert.equal(windowsHere(LINUX), false);
+  assert.equal(windowsHere({ platform: "windows", wsl: "" }), true);
+});
+
+test("a path converts to the form Windows programs read", () => {
+  assert.equal(windowsForm("/mnt/c/Users/me/vault", "Ubuntu"), "C:/Users/me/vault");
+  assert.equal(windowsForm("/mnt/d", "Ubuntu"), "D:/");
+  assert.equal(windowsForm("/home/me/vault", "Ubuntu"), "//wsl.localhost/Ubuntu/home/me/vault");
+  assert.equal(windowsForm("/mnt/wsl/x", "Ubuntu"), "//wsl.localhost/Ubuntu/mnt/wsl/x");
+  assert.equal(windowsForm("C:/Users/me/vault", "Ubuntu"), "C:/Users/me/vault");
+  assert.equal(windowsForm("C:\\Users\\me", "Ubuntu"), "C:/Users/me");
+  assert.equal(windowsForm("//wsl.localhost/Ubuntu/home/me", "Ubuntu"), "//wsl.localhost/Ubuntu/home/me");
+});
+
+test("a path converts to the form Linux programs read", () => {
+  assert.equal(linuxForm("C:/Users/me/AppData/Roaming/herdr-app", "Ubuntu"), "/mnt/c/Users/me/AppData/Roaming/herdr-app");
+  assert.equal(linuxForm("C:\\Users\\me", "Ubuntu"), "/mnt/c/Users/me");
+  assert.equal(linuxForm("d:/", "Ubuntu"), "/mnt/d/");
+  assert.equal(linuxForm("//wsl.localhost/Ubuntu/home/me/vault", "Ubuntu"), "/home/me/vault");
+  assert.equal(linuxForm("\\\\wsl$\\ubuntu\\home\\me", "Ubuntu"), "/home/me");
+  assert.equal(linuxForm("//wsl.localhost/Debian/home/me", "Ubuntu"), "//wsl.localhost/Debian/home/me");
+  assert.equal(linuxForm("/home/me/vault", "Ubuntu"), "/home/me/vault");
+  assert.equal(linuxForm("/mnt/c/x", "Ubuntu"), "/mnt/c/x");
+});
+
+test("the two forms read each other back", () => {
+  for (const p of ["/mnt/c/a b/c", "/home/me/v", "/mnt/z", "/"]) assert.equal(linuxForm(windowsForm(p, "Ubuntu"), "Ubuntu"), p.replace(/^\/mnt\/z$/, "/mnt/z/"));
+  for (const p of ["C:/a b/c", "//wsl.localhost/Ubuntu/home/me"]) assert.equal(windowsForm(linuxForm(p, "Ubuntu"), "Ubuntu"), p);
+});
+
+test("a URL opens with rundll32.exe on Windows, in both modes", () => {
+  assert.deepEqual(openCommand(WIN, "https://x"), ["rundll32.exe", ["url.dll,FileProtocolHandler", "https://x"]]);
+  assert.deepEqual(openCommand(WSL, "https://x"), ["rundll32.exe", ["url.dll,FileProtocolHandler", "https://x"]]);
+  assert.deepEqual(openCommand(MAC, "https://x"), ["open", ["https://x"]]);
+  assert.deepEqual(openCommand(LINUX, "https://x"), ["xdg-open", ["https://x"]]);
+});
+
+test("a vault file goes to Windows programs as a Windows path only in WSL mode", () => {
+  assert.equal(outsidePath(WIN, "C:/v/a.png"), "C:/v/a.png");
+  assert.equal(outsidePath(WIN, "//wsl.localhost/Ubuntu/v/a.png"), "//wsl.localhost/Ubuntu/v/a.png");
+  assert.equal(outsidePath(WSL, "/home/me/v/a.png"), "//wsl.localhost/Ubuntu/home/me/v/a.png");
+  assert.equal(outsidePath(WSL, "/mnt/c/v/a.png"), "C:/v/a.png");
+  assert.equal(outsidePath(WSL, "C:/v/a.png"), "C:/v/a.png");
+  assert.equal(outsidePath(LINUX, "/home/me/v/a.png"), "/home/me/v/a.png");
+  assert.equal(outsidePath(MAC, "/Users/me/v/a.png"), "/Users/me/v/a.png");
+});
+
+test("the Obsidian URL names the note as Obsidian's OS sees it", () => {
+  assert.equal(obsidianUrl(WIN, "C:/v/a b.md"), "obsidian://open?path=C%3A%2Fv%2Fa%20b.md");
+  assert.equal(obsidianUrl(WSL, "/mnt/c/v/a b.md"), "obsidian://open?path=C%3A%2Fv%2Fa%20b.md");
+  assert.equal(obsidianUrl(WSL, "/home/me/v/a.md"), "obsidian://open?path=%2F%2Fwsl.localhost%2FUbuntu%2Fhome%2Fme%2Fv%2Fa.md");
+  assert.equal(obsidianUrl(LINUX, "/home/me/v/a.md"), "obsidian://open?path=%2Fhome%2Fme%2Fv%2Fa.md");
+});
+
+test("Windows mode copies with robocopy and backslash paths, as before", () => {
+  assert.deepEqual(copyCommand(WIN, "C:/v/img", "C:/Users/me/herdr/data/vaultr/k/img", "a.png"),
+    ["robocopy", ["C:\\v\\img", "C:\\Users\\me\\herdr\\data\\vaultr\\k\\img", "a.png", "/NJH", "/NJS", "/NP", "/NFL", "/NDL", "/R:0", "/W:0"]]);
+});
+
+test("WSL mode copies with sh, with both folders as Linux paths", () => {
+  const script = 'mkdir -p "$2" && cp -p "$1/$3" "$2/"';
+  assert.deepEqual(copyCommand(WSL, "/home/me/v/img", "C:/Users/me/herdr/data/vaultr/k/img", "a.png"),
+    ["sh", ["-c", script, "vaultr", "/home/me/v/img", "/mnt/c/Users/me/herdr/data/vaultr/k/img", "a.png"]]);
+  assert.deepEqual(copyCommand(WSL, "C:/v", "C:/h", "a.png"), ["sh", ["-c", script, "vaultr", "/mnt/c/v", "/mnt/c/h", "a.png"]]);
+  assert.deepEqual(copyCommand(LINUX, "/home/me/v", "/home/me/.config/herdr-app/data", "a.png"),
+    ["sh", ["-c", script, "vaultr", "/home/me/v", "/home/me/.config/herdr-app/data", "a.png"]]);
+});
+
+test("only a Linux-only vault in WSL mode is polled", () => {
+  assert.equal(pollsVault(WSL, "/home/me/vault"), true);
+  assert.equal(pollsVault(WSL, "/tmp/vault"), true);
+  assert.equal(pollsVault(WSL, "//wsl.localhost/Ubuntu/home/me/vault"), true);
+  assert.equal(pollsVault(WSL, "/mnt/wsl/vault"), true);
+  assert.equal(pollsVault(WSL, "/mnt/c/Users/me/vault"), false);
+  assert.equal(pollsVault(WSL, "/mnt/c"), false);
+  assert.equal(pollsVault(WSL, "C:/Users/me/vault"), false);
+  assert.equal(pollsVault(WIN, "C:/Users/me/vault"), false);
+  assert.equal(pollsVault(WIN, "//wsl.localhost/Ubuntu/home/me/vault"), false);
+  assert.equal(pollsVault(LINUX, "/home/me/vault"), false);
+  assert.equal(pollsVault(MAC, "/Users/me/vault"), false);
+});
+
+test("a rejected watch falls back to polling in WSL mode only", () => {
+  assert.equal(pollsVault(WSL, "/mnt/c/Users/me/vault", true), true);
+  assert.equal(pollsVault(WSL, "C:/Users/me/vault", true), true);
+  assert.equal(pollsVault(WIN, "C:/Users/me/vault", true), false);
+  assert.equal(pollsVault(LINUX, "/home/me/vault", true), false);
+  assert.equal(pollsVault(MAC, "/Users/me/vault", true), false);
+});
+
+test("the listing runs find on the Linux path, skipping what the walk skips", () => {
+  const [cmd, args] = listCommand(WSL, "//wsl.localhost/Ubuntu/home/me/v");
+  assert.equal(cmd, "find");
+  assert.deepEqual(args, ["/home/me/v", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune",
+    "-o", "-type", "f", "-printf", "%P\\t%s\\t%T@\\n"]);
+});
+
+test("a listing parses into paths with their size and time", () => {
+  const m = parseListing("a.md\t10\t1700000000.5\nsub dir/b c.md\t0\t1700000001.0\n\nodd\tname.md\t3\t1.0\n");
+  assert.deepEqual([...m], [["a.md", "10 1700000000.5"], ["sub dir/b c.md", "0 1700000001.0"], ["odd\tname.md", "3 1.0"]]);
+});
+
+test("changed paths are the added, removed and changed files, below the vault", () => {
+  const a = parseListing("a.md\t1\t1\nb.md\t1\t1\nc.md\t1\t1\n");
+  const b = parseListing("a.md\t1\t1\nb.md\t2\t1\nd.md\t1\t1\n");
+  assert.deepEqual(changedPaths("/home/me/v", a, b).sort(), ["/home/me/v/b.md", "/home/me/v/c.md", "/home/me/v/d.md"]);
+  assert.deepEqual(changedPaths("/home/me/v", a, parseListing("c.md\t1\t1\nb.md\t1\t1\na.md\t1\t1\n")), []);
+  assert.deepEqual(changedPaths("/home/me/v", a, a), []);
+});
+
+test("random paths survive the trip to Windows form and back", () => {
+  const parts = ["a", "B", " ", "é", "$", "'", '"', "%", "#", "&", "(", ")", "-", ".", "wsl$", "mnt", "c:", "x"];
+  let seed = 7;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const name = () => Array.from({ length: 1 + rand(6) }, () => parts[rand(parts.length)]).join("").replace(/\//g, "") || "n";
+  for (let i = 0; i < 5000; i++) {
+    const segs = Array.from({ length: 1 + rand(4) }, name);
+    const root = ["/home/me", "/mnt/c", "/tmp", "/mnt/wsl", ""][rand(5)];
+    const p = `${root}/${segs.join("/")}`;
+    assert.equal(linuxForm(windowsForm(p, "Ubuntu"), "Ubuntu"), p, p);
+    const w = `${"CD"[rand(2)]}:/${segs.join("/")}`;
+    assert.equal(windowsForm(linuxForm(w, "Ubuntu"), "Ubuntu"), w, w);
+  }
+});
