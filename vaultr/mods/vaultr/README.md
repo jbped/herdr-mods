@@ -106,12 +106,21 @@ A link finds its note the way Obsidian does: a path from the vault's root, then 
 - On Linux, Herdr refuses to watch a vault with more than 4096 folders. Vaultr then stops following changes. Press `ctrl-r` to read the vault again.
 - Only Windows has been tested. The macOS and Linux paths (`cp`, `open`, `xdg-open`) have not been run.
 
+## Herdr's WSL mode
+
+When Herdr runs "This computer" inside WSL (Settings > Machines, `"wsl"` in `settings.json`), Vaultr runs Linux programs in that distro and still opens links in Windows:
+
+- Images are copied with `sh` and `cp`, with the app's folder given as `/mnt/<drive>/...`.
+- Web links, other files and Open in Obsidian go to `rundll32.exe`, with the vault path in Windows form: `/mnt/c/x` as `C:/x`, and a folder in WSL's own files as `//wsl.localhost/<distro>/...`.
+- Herdr does not report changes in a folder in WSL's own files (such as `~/vault`). For such a vault Vaultr runs `find` on it every 4 seconds while the window shows, and redraws only when a file was added, removed, or changed size or time. It does the same for any vault whose watch Herdr refuses. A vault on a Windows drive (`/mnt/c/...` or `C:/...`) is watched as in Windows mode.
+
 ## Files
 
 - `main.js`: the view.
 - `md.js`: Obsidian markdown to what the text view draws.
 - `vault.js`: which file a link names, and the list's rows.
-- `platform.js`: opening a URL and copying a file on each system.
+- `system.js`: which program runs and which path form it gets, on each system and in WSL mode, and when a vault is listed instead of watched.
+- `platform.js`: runs what `system.js` decides: opening a URL, copying a file, listing a vault.
 - `vault.svg`: an icon for a side panel button.
 
-`md.js` and `vault.js` have tests: `sh vaultr/tests/run.sh` in the repo.
+`md.js`, `vault.js` and `system.js` have tests: `sh vaultr/tests/run.sh` in the repo.

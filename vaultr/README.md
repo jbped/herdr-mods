@@ -21,8 +21,9 @@ Read your Obsidian vault inside Herdr: the folder tree, name search, links that 
 
 - Herdr on Windows, macOS or Linux. Only Windows has been tested.
 - A vault inside your home folder. Herdr does not let a mod read files outside it.
-- It reads every note in the vault you are reading. It copies the images you view to `~/.config/herdr-app/data/vaultr/`, and runs `robocopy` (Windows) or `cp` (macOS, Linux) to do it.
-- It runs your system's opener (`rundll32`, `open` or `xdg-open`) for web links, other files and Open in Obsidian. It uses no network itself.
+- It reads every note in the vault you are reading. It copies the images you view to `~/.config/herdr-app/data/vaultr/`, and runs `robocopy` (Windows) or `cp` (macOS, Linux, Herdr's WSL mode) to do it.
+- It runs your system's opener (`rundll32.exe`, `open` or `xdg-open`) for web links, other files and Open in Obsidian. It uses no network itself.
+- In Herdr's WSL mode, it runs `find` on a vault in WSL's own files every 4 seconds, because Herdr does not report changes there.
 - It binds `ctrl-shift-y`. Check that your `keys.json` does not already use it.
 
 ## Install

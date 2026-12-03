@@ -44,15 +44,16 @@ Narrower than 620px there is one column: the list or the note. The list then has
 - `close()`: when the copy is a dialog (`props().overlay` set), it adds 1 to shared state `vaultr.closed`, so the mod that opened it can take the keyboard back. Herdr calls it whatever closed the dialog, the ✕ or Escape.
 - `mods/vaultr/md.js`, no Herdr imports: splits frontmatter, and turns the body into segments, `{type: "md", text, heading?}` or `{type: "image", target}`. A heading line starts a new segment. Wikilinks and relative markdown links become `[label](vaultr://open/<encoded target>)`. Callout first lines become bold. Fenced code and code spans are left alone.
 - `mods/vaultr/vault.js`, no Herdr imports: `makeIndex(files)`, `resolve(index, name, from)`, `rows(index, open, query)`, `vaultKey(path)`, `vaultList(saved, current)`, `nextVault(list, current, by)`.
-- `mods/vaultr/platform.js`: `openExternal(url)` and `copyFile(fromDir, toDir, name)`.
+- `mods/vaultr/system.js`, no Herdr imports, takes `env` `{ platform, wsl }` from `window().platform` and `settings().wsl`: `windowsHere`, `windowsForm`, `linuxForm`, `openCommand`, `outsidePath`, `obsidianUrl`, `copyCommand`, `pollsVault(env, vault, rejected)`, `listCommand`, `parseListing`, `changedPaths`.
+- `mods/vaultr/platform.js`: `fileUrl(path)`, `openExternal(url)`, `openInObsidian(path)`, `copyFile(fromDir, toDir, name)`, `pollsHere(vault, rejected)`, `listVault(vault)`.
 - `keys.json` in the share: `{ "global": { "ctrl-shift-y": "mod.open:vaultr" } }`.
-- Herdr functions: `props`, `theme`, `appHome`, `watchFolder`, `checking`, `nextCommand`, `shared`, `setShared`, `pickFolder`, `closeOverlay`, `exec`, `window`.
+- Herdr functions: `props`, `theme`, `appHome`, `watchFolder`, `checking`, `nextCommand`, `shared`, `setShared`, `pickFolder`, `closeOverlay`, `exec`, `window`, `settings`.
 - Other built-ins: `readdir`, `readFile` and `exists` from `fs/promises`; `TextView.markdown` with `on_link_click`, `InputState`, `Input` and `ScrollHandle` from `gpui-base`; `image` from `gpui-kit`; `localStorage`; `cx.spawn`, `cx.timer.after`, `cx.focus_handle`.
 - Shared state: `vaultr.vault`, the current vault folder with `/` separators, and `vaultr.vaults`, the array of saved vault folders. A vault set before the list existed counts as saved. `localStorage`: `note:<vault>` and `open:<vault>`.
-- Programs: `robocopy` on Windows, `sh` with `mkdir` and `cp` elsewhere, to copy an image. `rundll32 url.dll,FileProtocolHandler`, `open` or `xdg-open` to open a URL. Network: none.
+- Programs: `robocopy` on Windows, `sh` with `mkdir` and `cp` elsewhere and in Herdr's WSL mode (`settings().wsl` set while `window().platform` is `"windows"`), to copy an image. `rundll32.exe url.dll,FileProtocolHandler`, `open` or `xdg-open` to open a URL. In WSL mode, `find <vault> -mindepth 1 ( -name .* -o -name node_modules ) -prune -o -type f -printf "%P\t%s\t%T@\n"` every 4 s (`cx.timer.after`, skipped while `window().visible` is false) for a vault not on a Windows drive, or whose watch rejected. Network: none.
 - Files read: every file name under the vault, and every `.md` file. Files written: image copies under `<appHome>/data/vaultr/<vaultKey>/`, at the image's path below the vault.
 - Each markdown segment is its own `TextView.markdown(id, text).selectable(true)`, with the note's version in the id. Segments and images are direct children of the scroll area, so `ScrollHandle.scroll_to_item` can reach a heading.
-- Open in Obsidian is `obsidian://open?path=<encoded absolute path>`.
+- Open in Obsidian is `obsidian://open?path=<encoded absolute path>`. In WSL mode the path, and a file URL's path, is in Windows form (`C:/x`, `//wsl.localhost/<distro>/x`).
 - Theme tokens only. Art: `vault.svg`, a book outline for a side panel button. The mod itself does not draw it.
 
 ## Watch out
