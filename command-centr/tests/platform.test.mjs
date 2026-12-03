@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { windowsHere, opener, linuxOnly, driveForm } from "../mods/command-centr/platform.js";
+import { windowsHere, opener, driveForm } from "../mods/command-centr/platform.js";
 
 test("programs here are Windows programs only on Windows without a WSL distro", () => {
   assert.equal(windowsHere("windows", undefined), true);
@@ -17,12 +17,6 @@ test("a web link opens with rundll32.exe on Windows, in both modes, else open or
   assert.deepEqual(opener("macos", url), ["open", [url]]);
   assert.deepEqual(opener("linux", url), ["xdg-open", [url]]);
   assert.deepEqual(opener(undefined, url), ["xdg-open", [url]]);
-});
-
-test("a Linux-only folder is a POSIX path not under /mnt/<drive>/", () => {
-  for (const d of ["/home/me/vault", "/tmp/v", "/", "/mnt/wsl/x", "/mnt/cc/x", "/mntc/x"]) assert.equal(linuxOnly(d), true, d);
-  for (const d of ["/mnt/c/Users/me/vault", "/mnt/D/v", "/mnt/c", "C:/Users/me/vault", "C:\\Users\\me\\vault",
-    "//wsl.localhost/Ubuntu/home/me/v", "\\\\wsl$\\Ubuntu\\home", "", null, undefined]) assert.equal(linuxOnly(d), false, String(d));
 });
 
 test("a /mnt/<drive>/ path takes its drive form, which Herdr's fs reads in WSL mode; others stay", () => {

@@ -14,13 +14,6 @@ export function opener(platform, url) {
   return platform === "macos" ? ["open", [url]] : ["xdg-open", [url]];
 }
 
-// True for a folder only Linux has: a POSIX path that is not under /mnt/<drive>/. In WSL mode
-// watchFolder reports nothing for one, so Command Centr reads it on a timer instead.
-export function linuxOnly(dir) {
-  const s = String(dir ?? "").replace(/\\/g, "/");
-  return s.startsWith("/") && !s.startsWith("//") && !/^\/mnt\/[a-z](\/|$)/i.test(s);
-}
-
 // A path under /mnt/<drive>/ in its drive form: /mnt/c/x -> C:/x. Other paths stay. In WSL mode
 // Herdr's fs (readdir, exists) reads only Windows paths, though readTextFile reads every form.
 export function driveForm(path) {
