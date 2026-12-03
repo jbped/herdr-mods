@@ -71,7 +71,7 @@ Read the `.md` notes in the ticket folder's `plans/`, `specs/`, `findings/`, `re
 | Source shape | Becomes |
 |---|---|
 | A heading that ends in a type letter in brackets, such as `## Decisions taken as defaults (D)` or `(F)` | Each top-level list item under it: that type. The source's code is the alias. |
-| A heading naming a type: decision(s), implementation or testing decisions, defaults | D, settled |
+| A heading naming a type: decision(s), implementation or testing decisions, defaults, fix (the fix chosen) | D, settled |
 | open question(s), questions, unknowns | Q, open |
 | risk(s) | R, open |
 | option(s), fix options, alternatives, approaches | O, open |
