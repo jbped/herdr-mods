@@ -23,6 +23,16 @@ export function defaultWorkspacePath(platform, homeDir) {
   return `${h}/.config/bruno/default-workspace/workspace.yml`;
 }
 
+/**
+ * The default workspace files to try, in order. In WSL mode: the Linux one, then Bruno's Windows
+ * one under the Windows user folder (from the app home) as a /mnt path.
+ */
+export function defaultWorkspacePaths() {
+  const first = defaultWorkspacePath(machine.osHere(), home());
+  const user = machine.windowsUser();
+  return user ? [first, defaultWorkspacePath("windows", user)] : [first];
+}
+
 /** The key a Collection is stored and found by: its Machine and root. */
 export const collectionKey = (machineName, root) => `${machineName ?? ""}|${slash(root).replace(/\/+$/, "")}`;
 
@@ -75,8 +85,13 @@ export async function readConfig() {
  */
 export async function discover(config) {
   const problems = [...config.problems];
-  const wsPath = config.workspace ?? defaultWorkspacePath(machine.platform(), home());
-  const wsText = await machine.readText(null, wsPath);
+  let wsPath = config.workspace == null ? null : machine.localPath(config.workspace);
+  let wsText = null;
+  for (const p of wsPath == null ? defaultWorkspacePaths() : [wsPath]) {
+    wsPath ??= p;
+    wsText = await machine.readText(null, p);
+    if (wsText != null) { wsPath = p; break; }
+  }
   const ws = parseWorkspace(wsText ?? "");
   const workspace = { path: slash(wsPath), dir: dirName(wsPath), name: ws.name, missing: wsText == null, globals: [] };
   if (wsText != null) {
@@ -86,6 +101,7 @@ export async function discover(config) {
   const entries = [];
   const seen = new Set();
   const add = (m, root, name, wsKey) => {
+    if (m == null) root = machine.localPath(root);
     const key = collectionKey(m, root);
     if (seen.has(key)) return;
     seen.add(key);

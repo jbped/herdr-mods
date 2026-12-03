@@ -7,10 +7,10 @@
 //   its own and no shell ever sees one.
 // - trash: the system's trash. Windows: the shell's recycle bin through PowerShell, which gets the
 //   path in an environment variable from a `node` wrapper, never in its command text. macOS: its
-//   `trash` command. Linux: `gio trash`.
+//   `trash` command. Linux, and this computer in WSL mode: `gio trash`.
 // Effects are never performed for a Collection on another Machine, nor outside the Collection root.
 import { exec, readTextFile, writeTextFile } from "herdr";
-import { platform } from "./machine.js";
+import { osHere, windowsHere } from "./machine.js";
 
 const TIMEOUT = 30000;
 const slash = (p) => String(p ?? "").replace(/\\/g, "/");
@@ -57,7 +57,7 @@ const TRASH_WINDOWS = [
 export function insideRoot(root, path) {
   const r = trimEnd(root), p = slash(path);
   if (!r || !/^([A-Za-z]:)?\//.test(p) || p.split("/").some((s) => s === ".." || s === ".")) return false;
-  const fold = platform() === "windows" ? (s) => s.toLowerCase() : (s) => s;
+  const fold = windowsHere() ? (s) => s.toLowerCase() : (s) => s;
   return fold(p).startsWith(`${fold(r)}/`) && p.length > r.length + 1;
 }
 
@@ -108,7 +108,7 @@ async function doFs(e, i) {
 
 /** Moves one path to the system trash: `{ ok, missing, message }`. `missing` when there is no trash command. */
 export async function trash(path) {
-  const p = slash(path), os = platform();
+  const p = slash(path), os = osHere();
   try {
     if (os === "windows") {
       const r = await node([TRASH_WINDOWS, "--", p]);

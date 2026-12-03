@@ -307,7 +307,7 @@ export default class Brunr extends View {
           const entry = this.found?.entries.find((/** @type {any} */ e) => e.machine == null && e.root === root);
           if (!entry || !this.watches.has(root)) return;
           let w;
-          try { w = machine.watch(root); } catch { this.watches.delete(root); return; }
+          try { w = machine.watch(root, cx.timer); } catch { this.watches.delete(root); return; }
           this.watches.set(root, w);
           if (!first) await this.loadOne(cx, entry);
           first = false;
