@@ -4,6 +4,11 @@
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+// The platform of programs on this computer, from the window's platform and Herdr's `wsl` setting (the
+// distro This computer runs in, Herdr 0.1.19): "linux" for a Windows window with a distro set, else the
+// window's. runner.js reads both from Herdr.
+export const hostPlatformOf = (platform, wsl) => (platform === "windows" && wsl ? "linux" : platform);
+
 // A shell command line (a fixed one from a Provider, like a sign-in command) for a terminal tab,
 // through the runner. Herdr runs a tab's argv in the user's interactive shell, which stays open after.
 export function shellInvocation(runner, platform, line) {

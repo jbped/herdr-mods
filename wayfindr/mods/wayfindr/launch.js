@@ -544,9 +544,11 @@ export function localAgentArgv(runner, platform, folder, argv) {
 // machine: the Profile's, else (a wsl runner) the Herdr machine named after its distro or "wsl" when
 // there is one, else "" (this computer). On a machine, the space is at the runner-local path and runs the
 // agent itself: its core starts it in the user's shell with the task as the first message, so nothing
-// passes through wsl.exe (which splits a task into words). On this computer, the host path and the
-// runner's wrapper (spaceArgv). names: the machines Herdr knows (machines(), null for this computer).
-// A Profile's machine Herdr doesn't know is an error.
+// passes through wsl.exe (which splits a task into words). On this computer, the runner's wrapper
+// (spaceArgv) at the host path when this computer is Windows (platform "windows": the Windows form the
+// script printed), else the runner-local path: a Linux host (Linux, macOS, or Herdr's This computer
+// inside WSL) opens Linux folders only. names: the machines Herdr knows (machines(), null for this
+// computer). A Profile's machine Herdr doesn't know is an error.
 export function spaceTarget(runner, platform, machine, names, localPath, hostPath, argv) {
   const known = names.filter((n) => typeof n === "string" && n);
   let chosen = machine;
@@ -554,7 +556,7 @@ export function spaceTarget(runner, platform, machine, names, localPath, hostPat
     const distro = /^wsl:(\S+)$/.exec(runner)?.[1]?.toLowerCase();
     chosen = distro ? known.find((n) => n.toLowerCase() === distro) ?? known.find((n) => n.toLowerCase() === "wsl") ?? "" : "";
   }
-  if (chosen === "") return { machine: "", folder: hostPath, argv: spaceArgv(runner, platform, localPath, argv) };
+  if (chosen === "") return { machine: "", folder: platform === "windows" ? hostPath : localPath, argv: spaceArgv(runner, platform, localPath, argv) };
   if (!known.includes(chosen)) throw new Error(`Herdr has no machine "${chosen}" (the profile's machine)`);
   return { machine: chosen, folder: localPath, argv };
 }

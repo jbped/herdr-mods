@@ -39,6 +39,10 @@ $P type "$n" 'some text'                     # into what has the keyboard; a new
 - `--mod DIR`: repeatable. The folder is copied to `<home>/mods/<basename>`.
 - `--layout FILE.json`: installed and shown.
 - `--keep-home`: `stop` keeps the files.
+- `PA_WSL=<distro>` in the environment: the app runs **This computer** inside that WSL distro (Herdr 0.1.19, Settings > Machines), seeded in `settings.json`. Its Linux core is session `pa-<name>` under `~/.local/state/herdr-core` in the distro. `stop` doesn't know that core: after it, run `env -u HC_TERMINAL_SOCKET -u HC_TERMINAL_ID -u HC_SCOPE HC_SESSION=pa-<name> hc server stop` in the distro, delete that state folder, and end the instance's two `wsl.exe … herdr-app-keep-awake` processes (matched by start time, never by name alone).
+- `--shared KEY=VALUE`: repeatable. Sets a shared-state key before the first start, for example a mod's folder setting: `--shared 'command-centr.vault="C:/notes"'`. The value is read as JSON when it parses, else as a string.
+- `--keys FILE`: repeatable. A share's `keys.json`, merged into the `keys.json` the app writes at its first start, so the mod's open key works and Herdr's own keys stay. `--mod` copies only the mod folder, never the share's `keys.json`.
+- `--wsl-agents`: adds a Linux core in this WSL distro as machine `wsl`, with its own session `pa-<name>-wsl`. The Windows core never counts a terminal as an agent, so a stand-in agent runs there (see Stand-in agent). `stop` removes the machine, stops that core and deletes its state folder.
 
 `start` returns once `status` answers, in about 13 s.
 

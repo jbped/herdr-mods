@@ -371,6 +371,12 @@ d={"frame.welcomed": True}
 if sys.argv[2]: d["layout"]=sys.argv[2]
 open(sys.argv[1],"w").write(json.dumps(d)+"\n")' "$I_HOME/shared.json" "${layout:+$(basename "$layout" .json)}"
   [ -z "$version" ] || printf '{"last_run": "%s", "presented": []}\n' "$version" >"$I_HOME/update-notes.json"
+  # PA_WSL=<distro>: the app runs This computer inside that WSL distro (Herdr 0.1.19, Settings > Machines).
+  # Its Linux core is session pa-<name> under ~/.local/state/herdr-core in the distro; stop doesn't know it.
+  if [ -n "${PA_WSL:-}" ]; then
+    [[ $PA_WSL =~ ^[A-Za-z0-9._-]+$ ]] || die "PA_WSL: unexpected distro name '$PA_WSL'"
+    printf '{"wsl": "%s", "telemetry": false}\n' "$PA_WSL" >"$I_HOME/settings.json"
+  fi
   # Mods and the layout go in before the first start (see README: the app keeps them as they are).
   mkdir -p "$I_HOME/mods" "$I_HOME/layouts"
   for m in "${mods[@]}"; do cp -r "$(realpath "$m")" "$I_HOME/mods/"; done

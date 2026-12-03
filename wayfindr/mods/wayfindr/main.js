@@ -11,7 +11,7 @@ import * as fs from "fs/promises";
 import { run, exec, layout, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
 import { parseConfig, defaultRunner } from "./config.js";
 import { parseWranglr } from "./wranglr.js";
-import { createRunner } from "./runner.js";
+import { createRunner, hostPlatform } from "./runner.js";
 import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, readOrigins, originsToRead, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, taskWorktrees, renameProfileData } from "./flow.js";
 import * as edits from "./settings.js";
 import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, localAgentArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot, diffPaneName, newModPane, handoffText, parseHandoff, handoffOf, handoffFile } from "./launch.js";
@@ -84,11 +84,11 @@ const ORPHAN = "wayfindr.orphan", REMAKE = "wayfindr.remake";
 // Wranglr's config: its worktree rule is the default Worktree Placement when Wranglr is set up.
 const wranglrPath = () => `${appHome()}/wranglr.json`;
 
-const EXAMPLE = `{
+// The example config: the runner line only where the default isn't native (Windows, where commands run in WSL).
+const example = () => `{
   "activeProfile": "work",
   "profiles": {
-    "work": {
-      "runner": "wsl:Ubuntu",
+    "work": {${hostPlatform() === "windows" ? '\n      "runner": "wsl:Ubuntu",' : ""}
       "accounts": [{ "id": "gh-work", "provider": "github", "login": "<gh user>" }],
       "repos": [],
       "boards": [{ "id": "team", "account": "gh-work", "ref": { "owner": "<user or org>", "number": 1 } }]
@@ -850,7 +850,7 @@ export default class Wayfindr extends View {
       let text = null;
       try { text = await readTextFile(path); } catch (e) { this.state = { status: "invalid", path, errors: [String(e.message ?? e)] }; cx.notify(); return; }
       if (text == null) { this.state = { status: "missing", path }; cx.notify(); return; }
-      const parsed = parseConfig(text, herdrWindow().platform);
+      const parsed = parseConfig(text, hostPlatform());
       this.state = parsed.errors.length
         ? { status: "invalid", path, errors: parsed.errors }
         : { status: "ok", path, text, ...parsed, runner: createRunner(parsed.profile.runner) };
@@ -1072,7 +1072,7 @@ export default class Wayfindr extends View {
     const on = spaces().find((x) => x.id === task.space)?.machine ?? null;
     if (on) return { run: async (cmd, args, { timeout } = {}) => { try { return await exec(cmd, args, { on, timeout }); } catch (e) { return { code: 127, stdout: "", stderr: String(e.message ?? e) }; } } };
     if (this.profile) return this.io();
-    return { run: createRunner(defaultRunner(herdrWindow().platform)).run };
+    return { run: createRunner(defaultRunner(hostPlatform())).run };
   }
 
   // The confirm line (D3, D5): the first ask, answered with y or n or its buttons.
@@ -1438,7 +1438,7 @@ export default class Wayfindr extends View {
   // Runs an Account's sign-in command in a new tab, through the Profile's runner (D19).
   signInTab(account, command) {
     try {
-      const inv = shellInvocation(this.profile.runner, herdrWindow().platform, command);
+      const inv = shellInvocation(this.profile.runner, hostPlatform(), command);
       run("tab.new", { name: `Sign in: ${account.id}`, argv: [inv.command, ...inv.args] });
     } catch (e) {
       notify({ title: "Wayfindr", body: `Couldn't open the sign-in tab: ${e.message ?? e}`, level: "error" });
@@ -2288,7 +2288,7 @@ export default class Wayfindr extends View {
     this.renaming = null;
     if (to === from) { cx.notify(); return; }
     const rawProfile = s.config.profiles?.[from];
-    const platform = herdrWindow().platform;
+    const platform = hostPlatform();
     this.saveConfig((raw) => edits.renameProfile(raw, from, to), cx, {
       after: async () => {
         const runner = from === s.profile.name ? s.runner : createRunner(rawProfile?.runner ?? defaultRunner(platform));
@@ -2363,7 +2363,7 @@ export default class Wayfindr extends View {
     let raw;
     try { raw = change(base); } catch (e) { this.settingsError = String(e.message ?? e); cx.notify(); return this.settingsError; }
     const text = JSON.stringify(raw, null, 2) + "\n";
-    const parsed = parseConfig(text, herdrWindow().platform);
+    const parsed = parseConfig(text, hostPlatform());
     if (parsed.errors.length) { this.settingsError = parsed.errors[0]; cx.notify(); return this.settingsError; }
     this.settingsError = null;
     this.confirm = null;
@@ -3102,7 +3102,7 @@ export default class Wayfindr extends View {
         const made = await makeLaunchWorktrees(prefix, folder, this.scriptRepos(repos), io, wr, { origins, cli, handoff });
         const info = repos.map((r) => ({ id: r.id, branch: made.branch, worktree: made.worktrees?.[repoName(r)] ?? `${made.path}/${repoName(r)}` }));
         // On the runner's machine when Herdr has it (the agent runs there directly), else this computer.
-        const target = spaceTarget(runner, herdrWindow().platform, p.machine, machines().map((m) => m.name), made.path, made.space, argv);
+        const target = spaceTarget(runner, hostPlatform(), p.machine, machines().map((m) => m.name), made.path, made.space, argv);
         // A relaunch tells the agent where the Task is (D12); a Done one starts over at its first phase.
         const phase = prior && phases.includes(prior.phase) ? prior.phase : phases[0];
         const resume = prior ? this.handoffResume(prior, phase, made.branch) : null;
@@ -3129,7 +3129,7 @@ export default class Wayfindr extends View {
   // The machine the Launch space opens on, for the card's note: Herdr's name for it, or "this computer".
   launchMachine() {
     const p = this.profile;
-    try { return spaceTarget(p.runner, herdrWindow().platform, p.machine, machines().map((m) => m.name), "", "", ["x"]).machine || "this computer"; } catch { return p.machine ?? "this computer"; }
+    try { return spaceTarget(p.runner, hostPlatform(), p.machine, machines().map((m) => m.name), "", "", ["x"]).machine || "this computer"; } catch { return p.machine ?? "this computer"; }
   }
 
   // The card (#59 D4): the note line, one row per repo (checkbox, name, its worktree, exists or new), Add repo's list.
@@ -3290,7 +3290,7 @@ export default class Wayfindr extends View {
         const tpl = resolveTemplate(DEFAULT_REVIEW, templates?.review, repo.review);
         const wr = await this.readWranglr();
         const made = await makeReviewWorktree(reviewFolder(pr), { ...repo, name: repoName(repo) }, info.branch, io, repo.checkout ?? "worktree", wr);
-        const target = spaceTarget(runner, herdrWindow().platform, p.machine, machines().map((m) => m.name), made.path, made.space, agentArgv(tpl));
+        const target = spaceTarget(runner, hostPlatform(), p.machine, machines().map((m) => m.name), made.path, made.space, agentArgv(tpl));
         run("space.new", { name, ...target, task: reviewPrompt(pr, info, made.path, tpl) });
         if (tpl.pane !== false) this.openReviewPane(name, accountId, pr, cx);
         this.leaveForSpace();
@@ -3939,7 +3939,7 @@ export default class Wayfindr extends View {
           let argv;
           try { argv = agentArgv(tpl); } catch (e) { say(`Reviewer ${r.name}: ${e.message ?? e}`); continue; }
           if (local) {
-            try { argv = localAgentArgv(this.profile.runner, herdrWindow().platform, at, argv); } catch (e) { say(`Reviewer ${r.name}: ${e.message ?? e}`); continue; }
+            try { argv = localAgentArgv(this.profile.runner, hostPlatform(), at, argv); } catch (e) { say(`Reviewer ${r.name}: ${e.message ?? e}`); continue; }
           }
           const prompt = reviewerPrompt(r, task, { folder: at, base: scope.base, branch: scope.branch }, cli, r.name === "spec" ? ticket : null);
           try {
@@ -3973,7 +3973,7 @@ export default class Wayfindr extends View {
     if (s.status === "missing") {
       return this.message(t, "No configuration yet", [`Open Settings to add a profile, or create ${s.path} and press Refresh. A minimal file:`])
         .child(div().p(10).rounded(6).bg(t.surface).border_1().border_color(t.border).text_size(12)
-          .child(TextView.markdown("wf-example", "```json\n" + EXAMPLE + "\n```").selectable(true)));
+          .child(TextView.markdown("wf-example", "```json\n" + example() + "\n```").selectable(true)));
     }
     if (s.status === "invalid") return this.message(t, "The configuration has problems", [s.path, ...s.errors]);
     if (this.view === "board") return this.boardView(t);

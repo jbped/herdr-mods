@@ -35,6 +35,7 @@ test("invalid JSON is reported, not thrown", () => {
 
 test("runner defaults by platform", () => {
   assert.equal(defaultRunner("windows"), "wsl:Ubuntu");
+  assert.equal(defaultRunner("linux"), "native"); // Herdr's This computer inside WSL counts as linux
   assert.equal(parse({ profiles: { p: {} } }, "macos").profile.runner, "native");
 });
 

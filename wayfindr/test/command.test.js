@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { invocation } from "../mods/wayfindr/command.js";
+import { invocation, hostPlatformOf } from "../mods/wayfindr/command.js";
 
 test("wsl runner runs inside the distro", () => {
   assert.deepEqual(invocation("wsl:Ubuntu", "windows", "gh", ["--version"]),
@@ -25,4 +25,12 @@ test("native env on Windows, bad names and unknown runners throw", () => {
 
 test("null env values are skipped", () => {
   assert.deepEqual(invocation("native", "linux", "gh", [], { env: { A: null } }).command, "gh");
+});
+
+test("this computer is Linux when Herdr runs it inside a WSL distro", () => {
+  assert.equal(hostPlatformOf("windows", undefined), "windows");
+  assert.equal(hostPlatformOf("windows", ""), "windows");
+  assert.equal(hostPlatformOf("windows", "Ubuntu"), "linux");
+  assert.equal(hostPlatformOf("linux", undefined), "linux");
+  assert.equal(hostPlatformOf("macos", "Ubuntu"), "macos");
 });

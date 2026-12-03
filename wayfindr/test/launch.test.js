@@ -413,3 +413,14 @@ test("ticketDataLines: the Provider's other fields go under the URL, and the des
     fields: [{ label: "Severity", value: "4 - Low" }, { label: "Applicable languages", value: "ANZ;CAE" }] }).join("\n");
   assert.match(lines, /URL: https:\/\/x\/9\nSeverity: 4 - Low\nApplicable languages: ANZ;CAE\n\n## Summary\nthe text/);
 });
+
+test("on a Linux host (Herdr's This computer inside WSL) the space gets the Linux folder, whatever the runner", () => {
+  const argv = ["claude"];
+  // The scripts print the Windows form as the space folder when wslpath exists; a Linux host can't open it (Herdr 0.1.19 F6).
+  const native = spaceTarget("native", "linux", null, [null], "/mnt/c/x", "\\\\wsl.localhost\\Ubuntu\\mnt\\c\\x", argv);
+  assert.deepEqual(native, { machine: "", folder: "/mnt/c/x", argv: ["bash", "-lc", 'cd "$0" && exec "$@"', "/mnt/c/x", "claude"] });
+  const wsl = spaceTarget("wsl:Ubuntu", "linux", null, [null], "/mnt/c/x", "C:\\x", argv);
+  assert.equal(wsl.folder, "/mnt/c/x"); assert.equal(wsl.argv[0], "wsl.exe");
+  // A Windows host keeps the Windows form.
+  assert.equal(spaceTarget("wsl:Ubuntu", "windows", null, [null], "/mnt/c/x", "C:\\x", argv).folder, "C:\\x");
+});
