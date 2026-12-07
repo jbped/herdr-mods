@@ -20,7 +20,7 @@ import { sameRepo, scanRoots } from "./clones.js";
 import { diffRows, longestLine, loadBranchDiff, firstWorktree, branchScope } from "./prdiff.js";
 import { groupFiles, viewedKey, applyViewed, threadsOn, unplacedThreads, barePath } from "./prfiles.js";
 import { COMMENTS_DIR, parseComments, commentsOn, coveredRows, openAt, extendOpen, saveComment, removeComment, linesOf, rowOf, verdictsFor, verdictLabel, canPost, toReview, confirmText } from "./prcomments.js";
-import { newItems, toastsFor } from "./background.js";
+import { newItems, toastsFor, fetchPrList } from "./background.js";
 import { byColumn, byRepo, initials, trackColumns, can, repoFilter, moveTarget, NO_COLUMN } from "./providers/contract.js";
 import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, recordedPanes, remakePlan } from "./panes.js";
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, due, POLL_MS } from "./cache.js";
@@ -423,6 +423,7 @@ export default class Wayfindr extends View {
     this.draftKey = null; // the Ticket whose draft is in the box
     this.commenting = null; // { key, status, error }
     this.prs = null; // { status, data: loadPullRequests()'s list, at, tried, error }
+    this.prsSeq = 0; // the newest list fetch's number: an older one landing later is dropped (T2 RF2)
     this.opened = {}; // the Review chip's memory (#103): pr key -> the list row's head when last opened, from the cache
     this.reviewMemo = null; // { profile, data, opened, w }: reviewNow()'s last answer
     this.found = {}; // settings: account id -> { boards: { status, data, error }, repos: { ... } }
@@ -1376,23 +1377,21 @@ export default class Wayfindr extends View {
 
   // One request per Account. Accounts that fail show their error and the rest still list (D19). Each Account's
   // rows show as they land, in the Profile's Account order, the others' kept from the last list until theirs come.
+  // Only the newest fetch toasts and replaces the list (T2 RF2); the toasts diff against the list before it (fetchPrList).
   fetchPrs(cx) {
-    const prev = this.prs, profile = this.profile, tried = Date.now();
+    const prev = this.prs, profile = this.profile, tried = Date.now(), seq = ++this.prsSeq;
     this.prs = { status: "loading", data: prev?.data ?? null, at: prev?.at ?? null, tried };
     const io = this.io();
     cx.spawn(async (cx) => {
-      const parts = new Map((prev?.data ?? []).map((r) => [r.account, r]));
-      const data = await loadPullRequests(profile, io, undefined, (r) => {
-        if (this.profile?.name !== profile.name || this.prs?.tried !== tried) return;
-        parts.set(r.account, r);
-        this.prs = { ...this.prs, data: profile.accounts.map((a) => parts.get(a.id)).filter(Boolean) };
-        cx.notify();
+      const done = await fetchPrList({
+        prev: prev?.data ?? null, order: profile.accounts.map((a) => a.id), notifications: profile.notifications,
+        load: (onAccount) => loadPullRequests(profile, io, undefined, onAccount),
+        current: () => this.profile?.name === profile.name && this.prsSeq === seq,
+        onPart: (data) => { this.prs = { ...this.prs, data }; cx.notify(); },
       });
-      if (this.profile?.name !== profile.name) return; // a reload replaced the Profile meanwhile
-      const at = Date.now();
-      if (profile.notifications.enabled) { // the list before this fetch: the per-Account callback above already changed this.prs
-        this.announce(toastsFor(newItems({ prevPrs: prev?.data ?? null, nextPrs: data, prevBoards: {}, nextBoards: {}, newPullRequests: profile.notifications.newPullRequests })), cx);
-      }
+      if (!done) return; // a reload replaced the Profile, or a newer fetch started, meanwhile
+      const { data } = done, at = Date.now();
+      this.announce(done.toasts, cx);
       this.prs = { status: "ok", data, at, tried };
       cx.notify();
       await this.saveCache(profile, (c) => withPrs(c, prsKey(profile.accounts), data, at));

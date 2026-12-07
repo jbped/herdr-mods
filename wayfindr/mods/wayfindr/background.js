@@ -84,3 +84,25 @@ export function toastsFor(items, { maxEach = 5 } = {}) {
   }
   return out;
 }
+
+/**
+ * One Pull Request list fetch (#102), without Herdr so its baseline and its race are tested (T2 RF2, RF6).
+ * `prev`: the list captured before the fetch, the toast diff's baseline; the per-Account parts start from it.
+ * `load(onAccount)`: loadPullRequests with its per-Account callback. `order`: the Profile's Account ids.
+ * `current()`: this fetch is still the newest for the same Profile. `onPart(list)`: the list so far, as each Account
+ * lands. `notifications`: the Profile's. Null when a newer fetch or a Profile switch replaced this one: it then
+ * neither toasts nor replaces the list. Else { data, toasts }.
+ */
+export async function fetchPrList({ prev, order, load, current, onPart, notifications }) {
+  const parts = new Map((prev ?? []).map((r) => [r.account, r]));
+  const data = await load((r) => {
+    if (!current()) return;
+    parts.set(r.account, r);
+    onPart(order.map((id) => parts.get(id)).filter(Boolean));
+  });
+  if (!current()) return null;
+  const toasts = notifications?.enabled
+    ? toastsFor(newItems({ prevPrs: prev ?? null, nextPrs: data, prevBoards: {}, nextBoards: {}, newPullRequests: notifications.newPullRequests }))
+    : [];
+  return { data, toasts };
+}

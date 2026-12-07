@@ -151,3 +151,58 @@ test("D17: an uncapped previous list keeps the plain rule, older rows and rows w
   const next = [{ ...prev[0], recent: [...range(1, 5).map(dated), dated(500), rpr(200)] }];
   assert.deepEqual(run(prev, next).recent.map((x) => x.pr.key), ["k500", "k200"]);
 });
+
+// fetchPrList (T2 RF6, RF2): the list fetch's baseline and race, through a fake loadPullRequests.
+import { fetchPrList } from "../mods/wayfindr/background.js";
+
+const on = { enabled: true, newPullRequests: true };
+const deferred = () => { let resolve; const p = new Promise((r) => { resolve = r; }); return { p, resolve }; };
+
+test("fetchPrList diffs against the list captured before the fetch, though the per-Account callback rewrote it", async () => {
+  const p0 = [w(acct([pr(1)]))], p1 = [w(acct([pr(1), pr(2)]))];
+  const state = { list: p0 };
+  const done = await fetchPrList({
+    prev: state.list, order: ["a"], notifications: on, current: () => true,
+    onPart: (list) => { state.list = list; },
+    load: async (onAccount) => { onAccount(p1[0]); return p1; },
+  });
+  assert.equal(state.list[0], p1[0]); // the callback rewrote the list before load resolved
+  assert.deepEqual(done.data, p1);
+  assert.deepEqual(done.toasts.map((x) => x.prs), [["k2"]]);
+});
+
+test("fetchPrList: notifications off gives no toasts, and parts keep the other Accounts in order", async () => {
+  const a = acct([pr(1)]), b = acct([pr(9)], [], "b"), parts = [];
+  const done = await fetchPrList({
+    prev: [a, b], order: ["a", "b"], notifications: { enabled: false }, current: () => true,
+    onPart: (list) => parts.push(list.map((x) => x.needsReview[0].key)),
+    load: async (onAccount) => { const nb = acct([pr(8)], [], "b"); onAccount(nb); return [a, nb]; },
+  });
+  assert.deepEqual(parts, [["k1", "k8"]]);
+  assert.deepEqual(done.toasts, []);
+});
+
+test("fetchPrList: of two overlapping fetches only the newest toasts and assigns, whichever lands first", async () => {
+  for (const olderLandsFirst of [false, true]) {
+    const p0 = [w(acct([pr(1)]))], p1 = [w(acct([pr(1), pr(2)]))];
+    let seq = 0;
+    const start = (load) => { const mine = ++seq; return fetchPrList({ prev: p0, order: ["a"], notifications: on, current: () => seq === mine, onPart: () => {}, load }); };
+    const da = deferred(), db = deferred();
+    const a = start(async (onAccount) => { await da.p; onAccount(p1[0]); return p1; });
+    const b = start(async (onAccount) => { await db.p; onAccount(p1[0]); return p1; });
+    if (olderLandsFirst) { da.resolve(); db.resolve(); } else { db.resolve(); await b; da.resolve(); }
+    const [ra, rb] = await Promise.all([a, b]);
+    assert.equal(ra, null);
+    assert.deepEqual(rb.toasts.map((x) => x.prs), [["k2"]]);
+  }
+});
+
+test("fetchPrList: a fetch replaced before it lands (a Profile switch) returns null and sends no parts", async () => {
+  let live = true; const parts = [];
+  const done = await fetchPrList({
+    prev: null, order: ["a"], notifications: on, current: () => live, onPart: (l) => parts.push(l),
+    load: async (onAccount) => { live = false; onAccount(acct()); return [acct()]; },
+  });
+  assert.equal(done, null);
+  assert.deepEqual(parts, []);
+});
