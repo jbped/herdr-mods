@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mapItems, mapColumns, github } from "../mods/wayfindr/providers/github.js";
+import { mapItems, mapColumns, github, recentChunks, recentSince, prsQuery, PRS_QUERY, SEARCH_MAX } from "../mods/wayfindr/providers/github.js";
 import { byColumn, initials, NO_COLUMN, can } from "../mods/wayfindr/providers/contract.js";
 import { loadBoard } from "../mods/wayfindr/flow.js";
 
@@ -98,4 +98,99 @@ test("issue bodies and comments lose non-http links (security F3)", async () => 
     repository: { name: "r" }, comments: { totalCount: 1, nodes: [{ author: { login: "a" }, body: "<file:///C:/x.exe>" }] } } }, { itemId: "I" });
   assert.equal(t.description, "\\[docs](ms-msdt:/id x) [ok](https://ok)"); // not a link: its "[" is escaped
   assert.equal(t.comments[0].body, "file:///C:/x.exe");
+});
+
+// Recent (#101): watched repos' new Pull Requests in the list's one request.
+
+const NOW = Date.parse("2026-12-07T03:00:00Z");
+const node = (n, repo, extra = {}) => ({ id: `pr-${n}`, number: n, title: `T${n}`, url: `https://github.com/${repo}/pull/${n}`, isDraft: false,
+  createdAt: `2026-12-0${n}T00:00:00Z`, updatedAt: `2026-12-0${n}T00:00:00Z`, author: { login: "bob", name: "Bob" }, repository: { nameWithOwner: repo }, ...extra });
+
+// A fake gh and GraphQL endpoint: answer(variables, query) gives the JSON body.
+function ghIo(answer) {
+  const sent = [];
+  return {
+    sent, now: () => NOW,
+    run: async () => ({ code: 0, stdout: "tok\n", stderr: "" }),
+    fetch: async (_u, opts) => { const b = JSON.parse(opts.body); sent.push(b); return { status: 200, ok: true, text: async () => JSON.stringify(answer(b.variables, b.query)) }; },
+  };
+}
+const base = { viewer: { login: "ann" }, mine: { issueCount: 1, nodes: [node(1, "o/web", { author: { login: "ann" } })] }, review: { issueCount: 0, nodes: [] } };
+
+test("the Recent search text for a fixed now and login", () => {
+  assert.equal(recentSince(NOW), "2026-11-30");
+  assert.deepEqual(recentChunks("ann", ["o/web", "o/api"], "2026-11-30"),
+    [{ text: "is:pr is:open archived:false -author:ann created:>=2026-11-30 sort:created-desc repo:o/web repo:o/api", repos: ["o/web", "o/api"] }]);
+});
+
+test("recentChunks keeps every text within 256 characters and the names in order", () => {
+  const names = Array.from({ length: 30 }, (_, i) => `org-${i % 7}/repository-number-${i}${"x".repeat(i % 11)}`);
+  const chunks = recentChunks("a-long-login-name", names, "2026-11-30");
+  assert.ok(chunks.length > 1);
+  assert.ok(chunks.every((c) => c.text.length <= SEARCH_MAX));
+  assert.deepEqual(chunks.flatMap((c) => c.repos), names);
+  for (const c of chunks) assert.deepEqual([...c.text.matchAll(/ repo:(\S+)/g)].map((m) => m[1]), c.repos);
+  // the fewest: no chunk could have taken the next chunk's first name
+  chunks.slice(0, -1).forEach((c, i) => assert.ok(c.text.length + ` repo:${chunks[i + 1].repos[0]}`.length > SEARCH_MAX));
+});
+
+test("an Account that watches nothing adds no fields and answers an empty Recent", async () => {
+  const io = ghIo(() => ({ data: base }));
+  const r = await github.pullRequests({ login: "ann" }, io);
+  assert.equal(io.sent[0].query, PRS_QUERY);
+  assert.doesNotMatch(io.sent[0].query, /recent/);
+  assert.deepEqual(Object.keys(io.sent[0].variables), ["mine", "review"]);
+  assert.deepEqual(r.recent, []);
+  assert.deepEqual(r.watched, []);
+  assert.equal(r.more.recent, 0);
+  assert.equal("recentError" in r, false);
+});
+
+test("watched repos ride in the same request as aliased fields; own rows drop, newest first", async () => {
+  const watch = ["o/web", "o/api"];
+  const io = ghIo((v) => {
+    assert.equal(v.recent0, recentChunks("ann", watch, "2026-11-30")[0].text);
+    return { data: { ...base, recent0: { issueCount: 3, nodes: [node(2, "o/web"), node(4, "o/api"), node(3, "o/web", { author: { login: "ann" } })] } } };
+  });
+  const r = await github.pullRequests({ login: "ann", watch }, io);
+  assert.equal(io.sent.length, 1);
+  assert.equal(io.sent[0].query, prsQuery(1));
+  assert.match(io.sent[0].query, /recent0: search\(type: ISSUE, query: \$recent0, first: 100\)/);
+  assert.match(io.sent[0].query, /createdAt/);
+  assert.deepEqual(r.recent.map((p) => [p.id, p.createdAt]), [["api#4", "2026-12-04T00:00:00Z"], ["web#2", "2026-12-02T00:00:00Z"]]);
+  assert.deepEqual(r.watched, watch);
+  assert.deepEqual(r.mine.map((p) => p.id), ["web#1"]);
+});
+
+test("Recent keeps the newest 100 across chunks and counts the rest", async () => {
+  const watch = Array.from({ length: 12 }, (_, i) => `some-organisation-name/repository-${i}`);
+  const chunks = recentChunks("ann", watch, "2026-11-30");
+  assert.ok(chunks.length >= 2);
+  const many = (c) => Array.from({ length: 60 }, (_, j) => node(1, chunks[c].repos[0], { id: `c${c}-${j}`, number: j + 1, createdAt: `2026-12-0${1 + (j % 6)}T${String(c).padStart(2, "0")}:00:00Z` }));
+  const io = ghIo(() => ({ data: { ...base, ...Object.fromEntries(chunks.map((_, i) => [`recent${i}`, { issueCount: 70, nodes: many(i) }])) } }));
+  const r = await github.pullRequests({ login: "ann", watch }, io);
+  assert.equal(r.recent.length, 100);
+  assert.equal(r.more.recent, 70 * chunks.length - 100);
+  const times = r.recent.map((p) => p.createdAt);
+  assert.deepEqual(times, [...times].sort().reverse());
+});
+
+test("a failed Recent field becomes recentError; Mine, Needs my review and the other chunks stay", async () => {
+  const watch = Array.from({ length: 12 }, (_, i) => `some-organisation-name/repository-${i}`);
+  const chunks = recentChunks("ann", watch, "2026-11-30");
+  const io = ghIo(() => ({
+    data: { ...base, recent0: null, recent1: { issueCount: 1, nodes: [node(5, chunks[1].repos[0])] } },
+    errors: [{ type: "INVALID", path: ["recent0"], message: "The listed repos cannot be searched" }],
+  }));
+  const r = await github.pullRequests({ login: "ann", watch }, io);
+  assert.equal(r.recentError, `Couldn't search ${chunks[0].repos.join(", ")}: The listed repos cannot be searched`);
+  assert.deepEqual(r.mine.map((p) => p.id), ["web#1"]);
+  assert.deepEqual(r.recent.map((p) => p.id), [`${chunks[1].repos[0].split("/")[1]}#5`]);
+});
+
+test("an error outside the Recent fields still throws", async () => {
+  const io = ghIo(() => ({ data: { ...base, mine: null }, errors: [{ path: ["mine"], message: "boom" }, { path: ["recent0"], message: "x" }] }));
+  await assert.rejects(github.pullRequests({ login: "ann", watch: ["o/web"] }, io), /^Error: boom$/);
+  const noPath = ghIo(() => ({ data: null, errors: [{ message: "Something went wrong" }] }));
+  await assert.rejects(github.pullRequests({ login: "ann", watch: ["o/web"] }, noPath), /Something went wrong/);
 });

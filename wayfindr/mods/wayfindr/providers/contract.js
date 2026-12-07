@@ -13,7 +13,7 @@
 //     review(account, pr, io) -> { branch, target, description, criteria: [{ id, title, text }] } // "review"
 //     imageName(account, url) -> string | null      // "images": a safe file name, null if not its image
 //     downloadImage(account, url, path, io)         // "images": saves it to path, keeps a file already there
-//     pullRequests(account, io) -> { mine, needsReview } // "pullRequests"
+//     pullRequests(account, io) -> PullRequests   // "pullRequests"
 //     pullRequest(account, pr, io) -> PrDetail      // "prDetail": pr a PrSummary from pullRequests()
 //     postReview(account, pr, detail, review, io) -> { url } // "postReview" (#27): one review as the signed-in account
 //                  review: { event: "comment" | "approve" | "changes", body,
@@ -29,7 +29,8 @@
 //                  command: the exact shell command that fixes it, or null when there's none to run
 //   }
 //
-// `io` is what the flow hands a Provider: { run(cmd, args, opts), fetch(url, opts) }.
+// `io` is what the flow hands a Provider: { run(cmd, args, opts), fetch(url, opts), now() }. now() is the time in ms
+// (Date.now in the mod, a fixed clock in tests): Recent's window is computed from it.
 //
 // Board        { title, url, me, columns: Column[], tickets: TicketSummary[] }
 //   me         the Account's own user id on the Provider ("Mine" compares assignee ids with it)
@@ -57,10 +58,15 @@
 //   moreComments  how many older comments weren't fetched
 //   pullRequests  [{ id, title, url (null when unknown), state: "open" | "closed" | "merged" | null, draft }]
 //
-// PullRequests  pullRequests()'s answer (D6): { me, mine: PrSummary[], needsReview: PrSummary[], more: { mine, needsReview } }
+// PullRequests  pullRequests()'s answer (D6): { me, mine: PrSummary[], needsReview: PrSummary[], recent: PrSummary[],
+//                more: { mine, needsReview, recent }, watched: string[], recentError? }
 //   mine       open and draft PRs the Account authored; needsReview: open PRs that ask it for a review
+//   recent     other people's open PRs created in the last RECENT_DAYS in account.watch (#101), each with createdAt;
+//              [] when the Account watches nothing
 //   more       how many more matched than were fetched
-// PrSummary    { key, id ("repo#12"), title, url, repo ("owner/name"), draft, author: { id, name }, updatedAt, createdAt?, head, branch, checks }
+//   watched    the watch list the answer was fetched with
+//   recentError  a message when the Recent part failed and the rest succeeded, else absent
+// PrSummary    { key, id ("repo#12"), title, url, repo ("owner/name"), draft, author: { id, name }, updatedAt, createdAt, head, branch, checks }
 //   updatedAt  ISO, or null when the Provider has none (Azure): then createdAt (ISO) dates it
 //   head       the PR's head commit (GitHub headRefOid, Azure lastMergeSourceCommit.commitId), or null (#31):
 //              a head that differs from the cached detail's refetches the detail (prcache.js detailStale)
@@ -95,6 +101,9 @@
 //   group      the workflow, app or policy type name, or null;  state "pass" | "fail" | "pending" | "skipped"
 //   url        an http(s) link to open, or null;  description  string or null
 //   truncated  true when any file's patch was cut for size
+
+// Recent (#101): how many days back a watched repo's Pull Requests count as recent.
+export const RECENT_DAYS = 7;
 
 export const CAPABILITIES = ["boards", "board", "ticket", "images", "review", "pullRequests", "prDetail", "repos", "statuses", "signInState", "move", "update", "postReview", "reply"];
 
