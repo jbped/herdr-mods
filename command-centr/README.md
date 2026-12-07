@@ -17,7 +17,7 @@ See the open questions, risks and decisions your agents logged for a ticket, and
 - **Search and filters.** `/` lists only the Items whose Code, sentence or Evidence link holds every word you type, and Enter goes to the first. `f` shows all, open, settled or superseded Items, and `u` only unseen ones. `shift-q`, `shift-r`, `shift-o`, `shift-d` and `shift-f` hide or show a type. Escape clears the search, then puts the filters back to the scope's default.
 - **Nothing hidden.** A row it cannot read is shown dimmed with the reason, such as "can't read: status 'pending'".
 - **Three places.** Open it as a dialog over the window, as a tab, or beside the pane you are working in. In a narrow pane the list and the Evidence take turns.
-- **Agent skill.** A `decision` skill tells your agents how to log an Item to a ticket's Register and how to fill a new Register from the ticket's plans, specs and findings.
+- **Agent skill.** A `decision` skill tells your agents how to log an Item to a ticket's Register and how to fill a new Register from the ticket's plans, specs and findings. With a `roots.json`, it also logs to a home repo's docs folder: the one whose repo the agent works in.
 
 ## Needs
 
@@ -25,9 +25,9 @@ See the open questions, risks and decisions your agents logged for a ticket, and
 - An Obsidian vault inside your home folder (in Herdr's WSL mode, your Windows home), with Registers in the `decision` skill's format at `<repo>/<ticket-id>-<slug>/decisions.md`. The ticket id is 1 to 6 digits, such as a work item or GitHub issue number.
 - It reads every `decisions.md` in a ticket folder of the vault, and the notes their Evidence links to when you select an Item. It writes only when you settle, reopen, add or supersede an Item: that row of that `decisions.md`, and for a new Item one row added after the table. It keeps what you have seen in the mod's own storage, inside Herdr. When you talk to an agent, it types one line into that agent's terminal with `hc send`. It uses no network.
 - `o` opens notes in the Vaultr mod, when it is installed. On a web link it runs the system's opener (`rundll32.exe`, `open` or `xdg-open`).
-- It uses Vaultr's vault when Vaultr is set up, else it asks for the folder once.
+- It uses Vaultr's vault when Vaultr is set up, else it asks for the folder once. The vault alone is all it needs. To keep some tickets' Registers in home repos instead, list your Roots in `~/.config/herdr-app/roots.json`: the vault as the fallback, and each home repo's docs folder with the repos it covers. Command Centr then reads the fallback's vault.
 - It binds `ctrl-shift-s`. Check that your `keys.json` does not already use it.
-- The `decision` skill needs Node and a clone of this repo, and writes only `decisions.md` files in the vault.
+- The `decision` skill needs Node and a clone of this repo, and writes only `decisions.md` files in the vault or the Roots `roots.json` lists. Under WSL it asks `cmd.exe` for your Windows home to find `roots.json`.
 
 ## Install
 
@@ -68,4 +68,4 @@ Press `ctrl-shift-s`. Without a vault, press `v` and pick your vault folder. Cli
 | `?` | every key |
 | `escape` | close the menu or ask, leave the Evidence, clear the search, reset the filters, then close |
 
-Every key, the tab and pane commands, how a ticket is found, how Evidence links resolve, the agent skill's command and the limits: [`mods/command-centr/README.md`](mods/command-centr/README.md).
+Every key, the tab and pane commands, how a ticket is found, how Evidence links resolve, `roots.json`, the agent skill's command and the limits: [`mods/command-centr/README.md`](mods/command-centr/README.md).

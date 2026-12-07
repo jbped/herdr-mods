@@ -10,7 +10,9 @@ Lists the Items of each ticket's Register, the `decisions.md` that agents write 
 
 ## The vault
 
-Command Centr reads the folder in Herdr's shared state `command-centr.vault`, else Vaultr's `vaultr.vault`. With neither, it says "No vault set. Press v to choose your Obsidian vault folder." `v`, the vault name at the bottom right, or the `command-centr.vault` command opens the system's folder picker and saves the choice as `command-centr.vault`, so every copy reads the same vault.
+When `~/.config/herdr-app/roots.json` exists (see Roots), Command Centr reads the `vault` folder of its Fallback root, and the settings below are not read. A `roots.json` that does not parse keeps the vault read before it and shows "roots.json is not valid (line 2, column 13): …". With no fallback, or two, the first Root laid out by repo stands in, with a banner. `r` reads `roots.json` again, and `v` names the file instead of opening the picker. Command Centr does not write `roots.json`.
+
+With no `roots.json`, Command Centr reads the folder in Herdr's shared state `command-centr.vault`, else Vaultr's `vaultr.vault`. With neither, it says "No vault set. Press v to choose your Obsidian vault folder." `v`, the vault name at the bottom right, or the `command-centr.vault` command opens the system's folder picker and saves the choice as `command-centr.vault`, so every copy reads the same vault.
 
 The folder must be inside your home folder. Herdr only lets a mod read files there. In WSL mode (Herdr 0.1.19, This computer in a WSL distro) that is your Windows home: Herdr lists only Windows folders there, so the vault must be on a Windows drive (`C:/…` or `/mnt/c/…`). A vault only Linux has, such as one under `/home/…`, shows "Cannot read <vault>: … is outside every granted read root".
 
@@ -238,38 +240,77 @@ The footer shows `j/k move · / search · s settle · x supersede · n new · t 
 | `u` hides everything | Nothing unseen. Press u to show all. |
 | The search matches nothing | Nothing matches "<q>". Press Escape to clear. |
 
-## Agent skill
+## Roots
 
-The share's `skill/` folder holds the `decision` skill: `SKILL.md`, which tells an agent when and how to log an Item, and `decision.mjs`, the command it runs. The command needs Node, not Herdr, and imports `register.js`, `evidence.js` and `actions.js` from this folder, so it runs from a clone of the repo.
+`~/.config/herdr-app/roots.json` lists every Root, a docs folder that holds Registers. One is the Fallback root, the vault with Registers at `<repo>/<id>-<slug>/decisions.md`. Every other is a Home root: a home repo's docs folder with one flat `<id>-<slug>/` folder per ticket, whatever repos it spans, and the product repos it covers. The `decision` skill reads every field. Command Centr reads only the Fallback root for now.
 
-```sh
-node decision.mjs --vault <path> [--ticket <id>] [--repo <name>] [--json] <command> ...
+```json
+{
+  "version": 1,
+  "roots": [
+    { "name": "vault", "docs": "C:/Users/<user>/<vault>/docs", "vault": "C:/Users/<user>/<vault>", "layout": "repo", "fallback": true },
+    { "name": "<scope>", "docs": "C:/dev/<home>/docs", "layout": "flat", "repos": ["C:/dev/<repo>", "/home/<user>/dev/<repo-b>"] }
+  ]
+}
 ```
 
-The ticket id is 1 to 6 digits without a leading zero. It defaults to the id of the first `/` segment of the git branch that names a ticket (`73-x`, `feature/73-x`, `40999-Update-2`), the branch rule Command Centr uses, else of the `.worktrees/<id>-<slug>` folder in the working path. Its folder is the one `<repo>/<id>-<slug>` ticket folder of the vault (the walk's rule). An id of 1 to 3 digits counts only in the repo folder named like the git repo the command runs in (the main repo's name, also from a worktree), as This ticket does. Elsewhere it exits 2 with the candidates. When the id is in more than one repo folder, or a short id is not in the git repo's, `--repo <name>` picks one. `scan` takes `--repo` too, to list one repo folder.
+| Field | Meaning | Default |
+|---|---|---|
+| `version` | The schema version. A higher one is read for the fields this version knows. | `1` |
+| `name` | Shown in headings and passed as `--root`. Lowercase letters, digits and `-`, 1 to 32, unique. | required |
+| `docs` | The docs folder, absolute. | required |
+| `vault` | The Obsidian vault that holds `docs`, for wikilinks. `docs` or a folder above it. | `docs` |
+| `home` | The home repo's folder. | the folder above `docs` for `flat`, none for `repo` |
+| `layout` | `repo`: `<repo>/<id>-<slug>/`. `flat`: `<id>-<slug>/`. | `flat` |
+| `fallback` | The Fallback root. Exactly one. | `false` |
+| `repos` | Covered repos: the main checkouts of the product repos. | `[]` |
+
+A path may be written `C:/x`, `C:\x`, `/mnt/c/x`, `\\wsl.localhost\<distro>\x` or as a POSIX path. Each reader turns it into the form its own files take, and compares them by one key (`pathKey` in `roots.js`). A file that does not parse is refused whole. A Root with a bad field, a duplicate name, or a `docs` inside another Root's `docs` is skipped with its error, and the rest work. A repo two Roots list is a warning. Unknown keys are kept for a later writer.
+
+## Agent skill
+
+The share's `skill/` folder holds the `decision` skill: `SKILL.md`, which tells an agent when and how to log an Item, and `decision.mjs`, the command it runs. The command needs Node, not Herdr, and imports `register.js`, `roots.js`, `evidence.js` and `actions.js` from this folder, so it runs from a clone of the repo.
+
+```sh
+node decision.mjs [--vault <path> | --roots <file>] [--root <name>] [--ticket <id>] [--repo <name>] [--json] <command> ...
+```
+
+**Finding roots.json.** `--roots <file>`, else `$HERDR_APP_HOME/roots.json`, else `~/.config/herdr-app/roots.json` (`%USERPROFILE%\.config\herdr-app\roots.json` on Windows). Under WSL (`WSL_DISTRO_NAME` set, or a kernel named for Microsoft, since a program started from a Herdr terminal may not have the variable) it takes `~/.config/herdr-app/roots.json` when there is one, else the Windows home's, found with `cmd.exe` and `wslpath`. With none it exits 1 naming the last path it looked at. `--vault <path>` skips the search and uses one Root, the vault, exactly as before `roots.json`. `--vault` with `--roots` exits 1.
+
+**Picking the Root.** From the working folder, its git top level and its main checkout (from a worktree too):
+
+1. The Home root whose `home` holds the working folder, or is the main checkout.
+2. The Home root with a covered repo that holds the working folder, or is the main checkout. A worktree inside the repo matches by the first test, one elsewhere by the second.
+3. The one Home root that already holds the ticket.
+4. The Fallback root.
+
+At steps 1 and 2 the deepest match wins. Two at one depth, or two Home roots at step 3, exit 2 with the candidates. When step 1 or 2 picks a Home root without the ticket and another Home root holds it, it exits 2 too (the ticket keeps one Register). When only the Fallback root holds it, it writes there, and `find` adds the note `in <fallback>, not <home>: migrate`. `--root <name>` skips the order. Writes go to the configured `docs`, never to a copy of it in a worktree of the home repo.
+
+The ticket id is 1 to 6 digits without a leading zero. It defaults to the id of the first `/` segment of the git branch that names a ticket (`73-x`, `feature/73-x`, `40999-Update-2`), the branch rule Command Centr uses, else of the `.worktrees/<id>-<slug>` folder in the working path, the first such id whose folder counts. Its folder is the one ticket folder for it in the picked Root, by the Root's layout. An id of 1 to 3 digits counts only for the git repo the command runs in (the main repo's name, also from a worktree), as This ticket does: in a Root laid out by repo, the repo folder of that name; in a flat Root, a Register whose front matter `repo:` names it, or the one folder with that id when it has no `repo:`. It never counts at step 3. Elsewhere it exits 2 with the candidates of every Root. `--repo <name>` picks a repo folder, or a flat Register's `repo:`. `scan` takes `--repo` too, to list one repo folder.
 
 Linked (symlinked) repo and ticket folders are not followed: their tickets are not found and `scan` leaves them out. A `decisions.md` that is a link is never written: the command exits 1 and writes nothing.
 
 | Command | Does | Writes |
 |---|---|---|
-| `find` | Prints the Register's path, or `none <ticket folder>`. | nothing |
-| `add <D\|Q\|O\|F\|R> "<sentence>" --evidence "<link>" [--status open\|settled] [--date YYYY-MM-DD]` | Adds one Item with the next Code, after the table. Status defaults to `settled` for D and F, `open` for Q, O and R, and the date to today. With no `decisions.md`, it creates one: front matter `ticket` and `type: decisions`, `# <id> decisions`, then the table header. | one row |
+| `find` | Prints the Register's path, or `none <ticket folder>`, then `(root <name>, step 2: covers <repo>)`. A `note: …` line follows when the ticket can be migrated. | nothing |
+| `add <D\|Q\|O\|F\|R> "<sentence>" --evidence "<link>" [--status open\|settled] [--date YYYY-MM-DD]` | Adds one Item with the next Code, after the table. Status defaults to `settled` for D and F, `open` for Q, O and R, and the date to today. With no `decisions.md`, it creates one: front matter `ticket`, `type: decisions` and, in a flat Root inside a git repo, `repo: <repo>`, then `# <id> decisions` and the table header. | one row |
 | `set <code> <open\|settled\|"superseded by <code>">` | Changes that Item's Status, and its date to today. A superseding Code must be a readable Item. | one row |
-| `scan` | Lists the ticket folders with no `decisions.md`: `<repo>/<folder>`, the count of source docs (`.md` files under its `plans/`, `specs/`, `findings/`, `research/`, `decisions/`, `questions/` and `analysis/`) and the newest one's date (front matter `date:`, else `created:`, else the file's modified date), newest first. Takes no ticket. | nothing |
+| `scan` | Lists the ticket folders with no `decisions.md` in every Root, or the `--root` one: the Root's name, the folder below `docs`, the count of source docs (`.md` files under its `plans/`, `specs/`, `findings/`, `research/`, `decisions/`, `questions/` and `analysis/`) and the newest one's date (front matter `date:`, else `created:`, else the file's modified date), newest first. Takes no ticket. | nothing |
 | `backfill <items.json> [--write]` | Checks every proposed row in the items file, marks the ones the Register already has, assigns Codes and prints the dry run. With `--write`, writes the new rows one at a time, each with the checked write below. | rows, with `--write` |
+| `roots` | Prints every Root (name, layout, fallback, docs, home, covered repos, skipped Roots and warnings), the `roots.json` it read, and the Root this place picks with its step, for `--ticket` or the branch's ticket when there is one. | nothing |
 
-`--evidence` must be one link: a wikilink, a Markdown link, a URL, or a path (it has a `/` or ends `.md`). Other text exits 1. A wikilink must resolve, by the rules under Evidence, to a note in the vault whose heading exists. A Markdown link, URL or path is written as given. An alias typed as `|` or `\|` is written `\|`.
+`--evidence` must be one link: a wikilink, a Markdown link, a URL, or a path (it has a `/` or ends `.md`). Other text exits 1. A wikilink must resolve, by the rules under Evidence, to a note in the Root's `vault` whose heading exists. A Markdown link, URL or path is written as given. An alias typed as `|` or `\|` is written `\|`.
 
 Every write re-reads the file, computes the row from that read, reads again and starts over when the file changed (at most 3 times), writes, then reads back: the row must parse with the same Code, Status, date, sentence and Evidence exactly once, and every other line must still be there.
 
 | Exit | Means |
 |---|---|
 | 0 | Done. Prints the row (and `created <path>` for a new Register). |
-| 1 | Usage, an invalid row, or a `decisions.md` that is a link. Nothing was written. |
-| 2 | No ticket folder, the ticket in more than one repo folder, or an id of 1 to 3 digits not in the git repo's repo folder (the candidates are printed: rerun with `--repo <name>`). |
+| 1 | Usage, an invalid row, a `decisions.md` that is a link, no `roots.json`, one that does not parse (with its line and column), or no fallback when one is needed. Nothing was written. |
+| 2 | Ask the person: no ticket folder, the ticket in more than one folder, an id of 1 to 3 digits with no folder for the git repo here, two Roots that tie, or the ticket in another Home root. The candidates are printed: rerun with the `--repo <name>` or `--root <name>` it names. |
 | 3 | The write could not be confirmed: the file kept changing, the read-back did not match, or the write failed. Prints the row and the path. |
 
-`--json` prints the same facts as one object: `ok`, `action`, `path`, `code`, `row`, `created`, or `ok: false` with `exit` and `error`. `scan` gives `folders` (`folder`, `docs`, `newest`). `backfill` gives `ticket`, `folder`, `path`, `write`, `created`, `new` (each row with its `code`, `type`, `status`, `date`, `modified`, `judged`, `text`, `evidence` and `row`), `have` (`code`, `evidence`) and `skipped`.
+`--json` prints the same facts as one object: `ok`, `action`, `path`, `code`, `row`, `created`, or `ok: false` with `exit` and `error`. With `roots.json`, `find`, `add` and `set` add `root`, `step` (1 to 4, or `"root"` for `--root`) and `why`, and `find` adds `register` (the path, or null), `layout` and, when the ticket can be migrated, `note`. `scan` gives `folders` (`root` with `roots.json`, `folder`, `docs`, `newest`). `roots` gives `path`, `roots`, `errors`, `warnings`, `problem`, `ticket` and `pick` (`kind`, `root`, `step`, `why`, `note`, `candidates`). `backfill` gives `ticket`, `folder`, `path`, `write`, `created`, `new` (each row with its `code`, `type`, `status`, `date`, `modified`, `judged`, `text`, `evidence` and `row`), `have` (`code`, `evidence`) and `skipped`.
 
 ### Backfill
 
@@ -303,6 +344,15 @@ skipped  findings/notes.md#Background              prose, nothing to log
 2 new (1 Q, 1 D), 1 already in the Register, 2 skipped. Add --write to write them.
 ```
 
+## The session hook: contract
+
+A session hook that prints the ticket's open Items at start is the person's own. To read every Root, it does this:
+
+- **Input.** The session's working folder (from the hook's stdin, else its own).
+- **Root and ticket.** Run `node <skill>/decision.mjs find --json` in that folder with a 2-second timeout. That applies the Root order, D6 and the ticket rule in one place. On exit 0 with a `register`, read that file. On any other exit, or no Node, print nothing, or fall back to its own one-vault glob.
+- **Output.** `Decisions for ticket 12345 in <root> (source: <path>). Do not re-ask settled items.`, every open row, settled rows from the last 14 days, the count line, and "Log new decisions with the `decision` skill." When `find` returns a `note`, one more line: `Also in <root>: migrate with the decision skill.`
+- **Never.** It writes nothing, and reads only the Register `find` names.
+
 ## Limits
 
 - A row written by hand, not by Command Centr, with an unclosed backtick in its sentence and a backtick in its Evidence reads as one cell: the sentence's backtick pairs with the Evidence's. Reading cannot tell which cell such a backtick belongs to. A row Command Centr writes escapes the unclosed backtick.
@@ -316,3 +366,5 @@ skipped  findings/notes.md#Background              prose, nothing to log
 - The Evidence scrolls by blocks (a paragraph, a list, a code block). A block taller than the pane is passed over by `j`. The mouse wheel scrolls freely.
 - Images in the Evidence show as links.
 - Registers on another machine are not read: the vault is read on this computer only.
+- Command Centr reads only the Fallback root's vault. Home roots' Registers show in Command Centr in a later version, and the skill already writes them.
+- In a flat Root, two folders with one id of 1 to 3 digits and no `repo:` cannot be told apart by `--repo`: add `repo:` to their Registers' front matter.
