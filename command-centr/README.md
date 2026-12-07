@@ -17,7 +17,7 @@ See the open questions, risks and decisions your agents logged for a ticket, and
 - **Search and filters.** `/` lists only the Items whose Code, sentence or Evidence link holds every word you type, and Enter goes to the first. `f` shows all, open, settled or superseded Items, and `u` only unseen ones. `shift-q`, `shift-r`, `shift-o`, `shift-d` and `shift-f` hide or show a type. Escape clears the search, then puts the filters back to the scope's default.
 - **Nothing hidden.** A row it cannot read is shown dimmed with the reason, such as "can't read: status 'pending'".
 - **Three places.** Open it as a dialog over the window, as a tab, or beside the pane you are working in. In a narrow pane the list and the Evidence take turns.
-- **Agent skill.** A `decision` skill tells your agents how to log an Item to a ticket's Register and how to fill a new Register from the ticket's plans, specs and findings. With your Roots added in Command Centr's Roots screen (`,`), it logs to a home repo's docs folder, the one whose repo the agent works in, and Command Centr opens on the focused space's home, with `2` listing every home's Registers beside the vault's. `o` opens a home's notes in Vaultr on that home's folder, and an edit to `roots.json` shows without a reload.
+- **Agent skill.** A `decision` skill tells your agents how to log an Item to a ticket's Register and how to fill a new Register from the ticket's plans, specs and findings. With your Roots added in Command Centr's Roots screen (`,`), it logs to a home repo's docs folder, the one whose repo the agent works in, and Command Centr opens on the focused space's home, with `2` listing every home's Registers beside the vault's. `o` opens a home's notes in Vaultr on that home's folder, and an edit to `roots.json` shows without a reload. `migrate` moves a ticket's folder from the vault to a home, after a dry run and a byte-for-byte check.
 
 ## Needs
 
@@ -27,7 +27,7 @@ See the open questions, risks and decisions your agents logged for a ticket, and
 - `o` opens notes in the Vaultr mod, when it is installed. On a web link it runs the system's opener (`rundll32.exe`, `open` or `xdg-open`).
 - It uses Vaultr's vault when Vaultr is set up, else you add your docs folder in the Roots screen (`,`). The vault alone is all it needs. To keep some tickets' Registers in home repos instead, add each home repo's docs folder and the repos it covers in the Roots screen, which writes `~/.config/herdr-app/roots.json` with the vault as the fallback. Command Centr then lists every Root's Registers.
 - It binds `ctrl-shift-s`. Check that your `keys.json` does not already use it.
-- The `decision` skill needs Node and a clone of this repo, and writes only `decisions.md` files in the vault or the Roots `roots.json` lists. Under WSL it asks `cmd.exe` for your Windows home to find `roots.json`.
+- The `decision` skill needs Node and a clone of this repo, and writes only `decisions.md` files in the vault or the Roots `roots.json` lists, except `migrate`, which copies a ticket folder into a Home root and, on your go, deletes the vault's copy. Under WSL it asks `cmd.exe` for your Windows home to find `roots.json`.
 
 ## Install
 

@@ -33,13 +33,14 @@ Run it with no `--vault`. It finds `roots.json` itself and picks the Root from w
 | `scan` | Lists the ticket folders with no Register in every Root (or the `--root` one), with their source doc count and newest source date. Needs no ticket. |
 | `backfill <items.json> [--write]` | Prints the dry run of your proposed rows. With `--write`, writes the new ones. See Backfill. |
 | `roots` | Prints every Root, the `roots.json` it read, and the Root this place picks with its step. Writes nothing. Use it to tell the person where a write goes and why. |
+| `migrate <ticket> --to <root> [--write \| --delete-source]` | Moves a ticket folder from the vault to a Home root, in three runs. See Migrate. |
 
 | Exit | Means |
 |---|---|
 | 0 | Done. The output is the row as written. |
 | 1 | Usage, no ticket id in the branch or working folder has a ticket folder (pass `--ticket`), the row is invalid, `decisions.md` is a link (symlink), or there is no valid `roots.json` (the message names the path). Nothing was written. Fix it and run again, or tell the person. |
 | 2 | Ask the person: no ticket folder for the ticket, the ticket in more than one folder, an id of 1 to 3 digits with no folder for the git repo here, two Roots that match this place, or the ticket already in another Home root. The candidates are printed: ask the person which, then run the same command again with the `--repo <name>` or `--root <name>` it names. Nothing was written. |
-| 3 | The write could not be confirmed. Tell the person, with the row and the path it printed. Never say it is saved. |
+| 3 | The write could not be confirmed, or a migrated copy does not match its source. Tell the person, with what it printed. Never say it is saved or moved. |
 
 ## When to log
 
@@ -111,6 +112,18 @@ Write it in your scratch folder, never in a Root or a repo:
 ### The dry run
 
 `backfill <items.json>` prints one line per row: `new` with the Code it would get, `have` with the Item that already covers that source, `skipped` per skipped section, then a summary. `~` marks a judged row and `*` a date taken from the note's modified date: point the person to those first. A rerun adds only what is new, so rerun the same file after a fix or after new docs appear. Exit 1 lists every invalid row with its reason and writes nothing: fix them and run again.
+
+## Migrate
+
+Moves one ticket's folder from the vault (the Fallback root) to a Home root, when the person asks, or when `find` prints a `note:` that says migrate and the person agrees. One ticket at a time. Each step waits for the person's go.
+
+1. Run the dry run: `migrate <ticket> --to <root>`. It writes nothing.
+2. Show the person what it printed: the source and target folders, the files, any `skipped` links, the Evidence links (`outside` and `missing` ones will not open from the home), the `inbound` notes that link into the folder and will break once the vault copy is deleted (they are not edited), and the `repo:` line it adds to the Register. Ask whether to copy. On exit 1, show the reason and stop.
+3. On their go, run it with `--write`. It copies, reads every file back and prints `copied and verified`. The vault copy stays.
+4. Tell the person where the copy is, and ask whether to delete the vault copy.
+5. On their go, run it with `--delete-source`. It reads the copy back again and deletes the vault copy only when it matches.
+
+Exit 3 at step 3 or 5 means the copy does not match: show the files it lists and stop. Nothing was deleted. A rerun of the same step is safe: `--write` finishes an interrupted copy or reports `already copied and verified`, and `--delete-source` reports `already moved` once the vault copy is gone. Never edit the notes it lists as `inbound`, and never move or delete a ticket folder by hand.
 
 ## Do not
 
