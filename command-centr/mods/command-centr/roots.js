@@ -297,3 +297,161 @@ export function planWalk(before, after) {
   for (const [key, g] of after) (before.get(key)?.sig === g.sig ? keep : walk).push(key);
   return { walk, drop: [...before.keys()].filter((key) => !after.has(key)), keep };
 }
+
+// --- The Roots screen's edits (#97). Each takes roots.json's parsed object and returns
+// { ok: true, data }, a new object with only the changed field replaced, so unknown keys and the
+// person's order stay, or { ok: false, error } and changes nothing. index is the Root's place in
+// data.roots, which a Root that does not read (parseRoots' errors) has too.
+
+// The file the first save writes when there is none: the old vault setting as the Fallback root
+// (Q51), else no Roots yet. docs: the folder Command Centr reads today.
+export function firstRoots(vault, docs = vault ? `${vault}/docs` : null) {
+  return { version: ROOTS_VERSION, roots: vault ? [{ name: "vault", docs, vault, layout: "repo", fallback: true }] : [] };
+}
+
+const entryAt = (data, index) => {
+  const e = Array.isArray(data?.roots) ? data.roots[index] : undefined;
+  return e && typeof e === "object" && !Array.isArray(e) ? e : null;
+};
+
+// The Roots that read, by entry: Map entry -> true, for the guard below.
+function valid(data) {
+  const r = parseRoots(rootsText(data));
+  const bad = new Set(r.ok ? r.errors.map((e) => e.index) : data.roots.map((_, i) => i));
+  return new Set(data.roots.filter((_, i) => !bad.has(i)));
+}
+
+// The edit as a result: refused when it would make a Root that reads stop reading (the changed one,
+// or another through a clash), with that Root's error. A Root that did not read may be fixed one
+// field at a time.
+function checked(before, after, changed = null, wasValid = true) {
+  const r = parseRoots(rootsText(after));
+  if (!r.ok) return { ok: false, error: r.error.message };
+  const ok = valid(before);
+  for (const e of r.errors) {
+    const entry = after.roots[e.index];
+    if (entry === changed ? wasValid : ok.has(entry)) {
+      return { ok: false, error: entry === changed ? e.message : `${e.name ?? "another Root"}: ${e.message}` };
+    }
+  }
+  return { ok: true, data: after };
+}
+
+// Replaces the entry at index with next.
+function put(data, index, next) {
+  const roots = data.roots.slice();
+  roots[index] = next;
+  return { ...data, roots };
+}
+
+function edit(data, index, fn) {
+  const e = entryAt(data, index);
+  if (!e) return { ok: false, error: `There is no Root at ${index + 1}.` };
+  const next = fn(e);
+  if (typeof next === "string") return { ok: false, error: next };
+  return checked(data, put(data, index, next), next, valid(data).has(e));
+}
+
+const nameError = (name) => (typeof name === "string" && NAME.test(name) ? null
+  : "A name is 1 to 32 lowercase letters, digits or -.");
+
+// A new Root at the end: { name, docs, layout }. It is the fallback when no Root is.
+export function addRoot(data, { name, docs, layout }) {
+  const bad = nameError(name);
+  if (bad) return { ok: false, error: bad };
+  const roots = Array.isArray(data?.roots) ? data.roots : [];
+  if (roots.some((e) => e?.name === name)) return { ok: false, error: `The name ${name} is used by another Root.` };
+  const entry = { name, docs, layout };
+  if (!roots.some((e) => e?.fallback === true)) entry.fallback = true;
+  return checked({ ...data, roots }, { ...data, roots: [...roots, entry] }, entry);
+}
+
+// The Root at index leaves the list. Its folder stays on disk. The Fallback root stays.
+export function removeRoot(data, index) {
+  const e = entryAt(data, index);
+  if (!e) return { ok: false, error: `There is no Root at ${index + 1}.` };
+  if (e.fallback === true) return { ok: false, error: "Make another Root the fallback first." };
+  return checked(data, { ...data, roots: data.roots.filter((_, i) => i !== index) });
+}
+
+export function renameRoot(data, index, name) {
+  return edit(data, index, (e) => {
+    if (e.name === name) return e;
+    const bad = nameError(name);
+    if (bad) return bad;
+    if (data.roots.some((o, i) => i !== index && o?.name === name)) return `The name ${name} is used by another Root.`;
+    return { ...e, name };
+  });
+}
+
+// docs, vault, home (absolute folders) or layout ("flat" | "repo").
+export function setRootField(data, index, field, value) {
+  if (!["docs", "vault", "home", "layout"].includes(field)) return { ok: false, error: `${field} is not a field the Roots screen sets.` };
+  return edit(data, index, (e) => {
+    if (field === "layout" ? !LAYOUTS.includes(value) : !isAbsolute(value)) {
+      return field === "layout" ? `layout ${JSON.stringify(value)} is not repo or flat` : `${field} ${JSON.stringify(value)} is not an absolute path`;
+    }
+    return { ...e, [field]: value };
+  });
+}
+
+// The Root at index becomes the one fallback: every other Root marked fallback is marked false.
+export function setFallback(data, index) {
+  const e = entryAt(data, index);
+  if (!e) return { ok: false, error: `There is no Root at ${index + 1}.` };
+  const roots = data.roots.map((o, i) => (i === index ? (o.fallback === true ? o : { ...o, fallback: true })
+    : o && typeof o === "object" && o.fallback === true ? { ...o, fallback: false } : o));
+  return checked(data, { ...data, roots }, roots[index], valid(data).has(e));
+}
+
+// A Covered repo at the end of the Root's repos.
+export function addRepo(data, index, path) {
+  return edit(data, index, (e) => {
+    if (!isAbsolute(path)) return `${path} is not an absolute path`;
+    const repos = Array.isArray(e.repos) ? e.repos : [];
+    if (repos.some((p) => typeof p === "string" && pathKey(p) === pathKey(path))) return `${e.name} already covers ${path}.`;
+    return { ...e, repos: [...repos, path] };
+  });
+}
+
+// The Root's repo at place at leaves its repos.
+export function removeRepo(data, index, at) {
+  return edit(data, index, (e) => {
+    if (!Array.isArray(e.repos) || at < 0 || at >= e.repos.length) return `${e.name} has no repo at ${at + 1}.`;
+    return { ...e, repos: e.repos.filter((_, i) => i !== at) };
+  });
+}
+
+// A new Root's layout from the files below its docs folder ("/" or "\" paths): "repo" when it holds
+// <a>/<id>-<slug>/decisions.md and no <id>-<slug>/decisions.md, else "flat".
+export function detectLayout(files) {
+  const rels = files.map((f) => String(f).replace(/\\/g, "/"));
+  return rels.some((f) => registerIn(f, "repo")) && !rels.some((f) => registerIn(f, "flat")) ? "repo" : "flat";
+}
+
+// Herdr's writeTextFile refuses a write whose expected text is no longer on disk with this error.
+const STALE = /changed outside Herdr/i;
+
+// Writes data as roots.json, only if the file is still snapshot (null: there is no file, so the write
+// only creates it). read and write are injected: write(path, text, expected) is Herdr's writeTextFile.
+// A data that does not read, or a snapshot that does not parse, is never written: the person's text stays.
+// -> { kind: "saved", text } | { kind: "conflict", text, message } (text: the file read again)
+//  | { kind: "failed", text, message }
+export async function writeRoots({ path, snapshot, data, key, read, write }) {
+  if (snapshot != null && !parseRoots(snapshot).ok) return { kind: "failed", text: snapshot, message: "roots.json is not valid, so it was not written. Fix it first (o opens it)." };
+  const eol = snapshot != null && /\r\n/.test(snapshot) ? "\r\n" : "\n";
+  let text;
+  try { text = rootsText(data, eol); } catch (e) { return { kind: "failed", text: snapshot, message: `Could not write roots.json: ${e?.message ?? e}` }; }
+  if (!parseRoots(text).ok) return { kind: "failed", text: snapshot, message: "That change would make roots.json invalid, so it was not written." };
+  try {
+    await write(path, text, snapshot);
+  } catch (e) {
+    let now;
+    try { now = await read(path); } catch { now = snapshot; }
+    if (STALE.test(String(e?.message ?? e)) || now !== snapshot) {
+      return { kind: "conflict", text: now, message: `roots.json changed on disk. Your change was not saved. Press ${key} again.` };
+    }
+    return { kind: "failed", text: now, message: `Could not write roots.json: ${e?.message ?? e}` };
+  }
+  return { kind: "saved", text };
+}

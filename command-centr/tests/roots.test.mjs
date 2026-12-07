@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   pathKey, within, parseRoots, rootsText, pickRoot, placeRoot, localPath, ROOTS_VERSION, below, registerIn, vaultOf, vaultGroups, planWalk,
+  firstRoots, addRoot, removeRoot, renameRoot, setRootField, setFallback, addRepo, removeRepo, detectLayout, writeRoots,
 } from "../mods/command-centr/roots.js";
 
 const VAULT = { name: "vault", docs: "C:/u/vault/docs", vault: "C:/u/vault", layout: "repo", fallback: true };
@@ -276,4 +277,187 @@ test("walk: one group per distinct vault, and a roots.json change re-walks only 
   // The same docs read through another vault is a changed group.
   const moved = vaultGroups([R("first", "C:/a/docs", { vault: "C:/a" })]);
   assert.deepEqual(planWalk(vaultGroups([R("first", "C:/a/docs")]), moved), { walk: ["c:/a"], drop: ["c:/a/docs"], keep: [] });
+});
+
+// --- The Roots screen's edits (#97). ---
+
+// The fixture's shape, with unknown keys at the top level and in one Root.
+const FILE = () => ({
+  version: 1,
+  note: "kept",
+  roots: [
+    { name: "vault", docs: "C:/u/vault/docs", vault: "C:/u/vault", layout: "repo", fallback: true },
+    { name: "home-a", docs: "C:/dev/home-a/docs", layout: "flat", repos: ["C:/dev/repo-a", "C:/dev/repo-b"], color: "kept" },
+    { name: "home-b", docs: "C:/dev/home-b/docs", layout: "flat", repos: ["C:/dev/repo-c", "C:/dev/repo-b"] },
+  ],
+  tail: { x: 1 },
+});
+
+test("edits: each returns a new object with only the changed field replaced, unknown keys and order kept", () => {
+  const data = FILE();
+  const frozen = JSON.stringify(data);
+  const renamed = renameRoot(data, 1, "alpha");
+  assert.equal(renamed.ok, true);
+  assert.deepEqual(Object.keys(renamed.data), ["version", "note", "roots", "tail"]);
+  assert.deepEqual(Object.keys(renamed.data.roots[1]), ["name", "docs", "layout", "repos", "color"]);
+  assert.equal(renamed.data.roots[1].name, "alpha");
+  assert.equal(renamed.data.roots[0], data.roots[0]);
+  assert.equal(JSON.stringify(data), frozen, "the input is not changed");
+
+  const docs = setRootField(data, 1, "docs", "C:/dev/home-z/docs");
+  assert.equal(docs.data.roots[1].docs, "C:/dev/home-z/docs");
+  assert.deepEqual(Object.keys(docs.data.roots[1]), ["name", "docs", "layout", "repos", "color"]);
+  const home = setRootField(data, 1, "home", "C:/dev/home-a");
+  assert.deepEqual(Object.keys(home.data.roots[1]), ["name", "docs", "layout", "repos", "color", "home"]);
+  assert.equal(setRootField(data, 0, "layout", "flat").data.roots[0].layout, "flat");
+
+  const fb = setFallback(data, 2);
+  assert.deepEqual(fb.data.roots.map((r) => r.fallback), [false, undefined, true]);
+  assert.deepEqual(Object.keys(fb.data.roots[0]), ["name", "docs", "vault", "layout", "fallback"]);
+  assert.equal(parseRoots(rootsText(fb.data)).fallback.name, "home-b");
+
+  const repo = addRepo(data, 2, "C:/dev/repo-d");
+  assert.deepEqual(repo.data.roots[2].repos, ["C:/dev/repo-c", "C:/dev/repo-b", "C:/dev/repo-d"]);
+  assert.deepEqual(addRepo(data, 0, "C:/dev/repo-d").data.roots[0].repos, ["C:/dev/repo-d"]);
+  assert.match(addRepo(data, 2, "c:\\dev\\repo-c").error, /already covers/);
+  assert.deepEqual(removeRepo(data, 1, 0).data.roots[1].repos, ["C:/dev/repo-b"]);
+
+  const gone = removeRoot(data, 1);
+  assert.deepEqual(gone.data.roots.map((r) => r.name), ["vault", "home-b"]);
+  assert.deepEqual(Object.keys(gone.data), ["version", "note", "roots", "tail"]);
+});
+
+test("edits: a change that would make a Root invalid is refused with why", () => {
+  const data = FILE();
+  assert.match(renameRoot(data, 1, "Home A").error, /lowercase letters/);
+  assert.match(renameRoot(data, 1, "home-b").error, /home-b is used/);
+  assert.equal(renameRoot(data, 1, "home-a").ok, true);
+  assert.match(setRootField(data, 1, "docs", "docs").error, /absolute/);
+  assert.match(setRootField(data, 1, "docs", "C:/u/vault/docs/inner").error, /inside the Root vault's docs/);
+  assert.match(setRootField(data, 0, "vault", "C:/elsewhere").error, /does not hold docs/);
+  assert.match(setRootField(data, 1, "layout", "tree").error, /layout/);
+  assert.match(removeRoot(data, 0).error, /Make another Root the fallback first/);
+  assert.match(addRepo(data, 1, "relative").error, /absolute/);
+  assert.match(removeRoot(data, 9).error, /no Root/);
+  // A Root that does not read is fixed one field at a time: its bad name and bad docs.
+  const broken = { ...data, roots: [...data.roots, { name: "Bad", docs: "rel" }] };
+  const named = renameRoot(broken, 3, "good");
+  assert.equal(named.ok, true);
+  const fixed = setRootField(named.data, 3, "docs", "C:/g/docs");
+  assert.deepEqual(parseRoots(rootsText(fixed.data)).errors, []);
+  // A clash that would break another Root names it.
+  assert.equal(setRootField(data, 1, "docs", "C:/dev").error, "home-b: docs is inside the Root home-a's docs");
+});
+
+test("edits: addRoot appends a Root, the fallback when there is none, and refuses a bad or nested one", () => {
+  const data = FILE();
+  const added = addRoot(data, { name: "home-c", docs: "C:/dev/home-c/docs", layout: "flat" });
+  assert.equal(added.ok, true);
+  assert.deepEqual(added.data.roots[3], { name: "home-c", docs: "C:/dev/home-c/docs", layout: "flat" });
+  assert.match(addRoot(data, { name: "vault", docs: "C:/x/docs", layout: "flat" }).error, /vault is used/);
+  assert.match(addRoot(data, { name: "inner", docs: "C:/dev/home-a/docs/inner", layout: "flat" }).error, /inside the Root home-a's docs/);
+  assert.match(addRoot(data, { name: "outer", docs: "C:/dev", layout: "flat" }).error, /inside the Root outer's docs/);
+  // No fallback yet (no file and no old vault setting): the first Root is the fallback (Q52).
+  const first = addRoot(firstRoots(null), { name: "mine", docs: "C:/m/docs", layout: "flat" });
+  assert.deepEqual(first.data, { version: 1, roots: [{ name: "mine", docs: "C:/m/docs", layout: "flat", fallback: true }] });
+  assert.equal(parseRoots(rootsText(first.data)).fallback.name, "mine");
+});
+
+test("edits: the first save starts from the old vault setting as the Fallback root (Q51)", () => {
+  assert.deepEqual(firstRoots("C:/u/vault"), {
+    version: 1,
+    roots: [{ name: "vault", docs: "C:/u/vault/docs", vault: "C:/u/vault", layout: "repo", fallback: true }],
+  });
+  assert.equal(firstRoots("C:/u/vault", "C:/u/vault").roots[0].docs, "C:/u/vault");
+  const plus = addRoot(firstRoots("C:/u/vault"), { name: "home-a", docs: "C:/dev/home-a/docs", layout: "flat" });
+  const read = parseRoots(rootsText(plus.data));
+  assert.deepEqual(read.roots.map((r) => [r.name, r.fallback]), [["vault", true], ["home-a", false]]);
+});
+
+test("edits: detectLayout is by repo only when the folder holds <a>/<id>-<slug>/decisions.md and no <id>-<slug>/decisions.md", () => {
+  assert.equal(detectLayout(["sample-repo/51234-x/decisions.md", "notes/a.md"]), "repo");
+  assert.equal(detectLayout(["51236-flat/decisions.md"]), "flat");
+  assert.equal(detectLayout(["51236-flat/decisions.md", "repo/51234-x/decisions.md"]), "flat");
+  assert.equal(detectLayout([]), "flat");
+  assert.equal(detectLayout(["a\\51234-x\\decisions.md"]), "repo");
+});
+
+test("edits (property): 3,000 random runs of edits round-trip through rootsText with every unknown key and order kept", () => {
+  const r = rng(97);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  for (let run = 0; run < 3000; run++) {
+    let data = FILE();
+    data[word(r)] = word(r);
+    data.roots[1][word(r)] = { [word(r)]: [word(r), run] };
+    const eol = r() < 0.5 ? "\n" : "\r\n";
+    for (let step = 0; step < 6; step++) {
+      const n = data.roots.length;
+      const at = Math.floor(r() * n);
+      const before = data;
+      const got = pick([
+        () => renameRoot(data, at, `r-${Math.floor(r() * 50)}`),
+        () => setRootField(data, at, pick(["docs", "home", "vault"]), `C:/${pick(["a", "b", "c"])}/${run}/docs`),
+        () => setRootField(data, at, "layout", pick(["flat", "repo"])),
+        () => setFallback(data, at),
+        () => addRepo(data, at, `C:/repo/${word(r).replace(/[^a-z]/gi, "") || "x"}`),
+        () => removeRepo(data, at, 0),
+        () => addRoot(data, { name: `n-${step}-${Math.floor(r() * 9)}`, docs: `D:/${run}/${step}/docs`, layout: "flat" }),
+        () => removeRoot(data, at),
+      ])();
+      if (!got.ok) { assert.equal(typeof got.error, "string"); continue; }
+      data = got.data;
+      // Untouched Roots are the same objects, keys in the same order.
+      const text = rootsText(data, eol);
+      const back = parseRoots(text);
+      assert.equal(back.ok, true, text);
+      assert.deepEqual(back.data, data);
+      assert.equal(rootsText(back.data, eol), text);
+      assert.deepEqual(Object.keys(data).filter((k) => k !== "roots"), Object.keys(before).filter((k) => k !== "roots"));
+      for (const root of data.roots) {
+        const old = before.roots.find((o) => o === root);
+        if (old) assert.deepEqual(Object.keys(root), Object.keys(old));
+      }
+      // No edit makes a valid Root invalid.
+      assert.ok(parseRoots(rootsText(data)).errors.length <= parseRoots(rootsText(before)).errors.length);
+    }
+  }
+});
+
+test("writeRoots: writes with expected, refuses a stale file with the key to press again, never writes an invalid one", async () => {
+  const data = FILE();
+  const snapshot = rootsText(data, "\r\n");
+  const calls = [];
+  const write = async (path, text, expected) => { calls.push({ path, text, expected }); };
+  const saved = await writeRoots({ path: "C:/h/roots.json", snapshot, data: renameRoot(data, 1, "alpha").data, key: "f2", read: async () => snapshot, write });
+  assert.equal(saved.kind, "saved");
+  assert.equal(calls[0].expected, snapshot);
+  assert.ok(calls[0].text.includes("\r\n"), "the file's line ending");
+  assert.equal(parseRoots(saved.text).roots[1].name, "alpha");
+
+  // No file yet: expected is null, so the write only creates.
+  const created = await writeRoots({ path: "p", snapshot: null, data: firstRoots("C:/v"), key: "n", read: async () => null, write });
+  assert.equal(created.kind, "saved");
+  assert.equal(calls[1].expected, null);
+  assert.ok(!calls[1].text.includes("\r"));
+
+  const changed = rootsText({ ...data, note: "theirs" });
+  const stale = await writeRoots({
+    path: "p", snapshot, data, key: "p", read: async () => changed,
+    write: async () => { throw new Error("file changed outside Herdr"); },
+  });
+  assert.equal(stale.kind, "conflict");
+  assert.equal(stale.text, changed);
+  assert.equal(stale.message, "roots.json changed on disk. Your change was not saved. Press p again.");
+
+  const failed = await writeRoots({ path: "p", snapshot, data, key: "p", read: async () => snapshot, write: async () => { throw new Error("disk full"); } });
+  assert.equal(failed.kind, "failed");
+  assert.match(failed.message, /disk full/);
+
+  // An invalid result, or a snapshot that does not parse, is never written.
+  const n = calls.length;
+  const bad = await writeRoots({ path: "p", snapshot, data: { roots: "x" }, key: "n", read: async () => snapshot, write });
+  assert.equal(bad.kind, "failed");
+  const broken = await writeRoots({ path: "p", snapshot: "{ nope", data, key: "n", read: async () => snapshot, write });
+  assert.equal(broken.kind, "failed");
+  assert.equal(calls.length, n);
 });
