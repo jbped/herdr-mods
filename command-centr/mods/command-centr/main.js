@@ -6,8 +6,8 @@
 // new or changed since the user last selected it, and the Evidence pane shows what changed. t sends an
 // agent one line about the Item: its Code and path, and what the user typed, never the row's content.
 // / searches the Codes, sentences and Evidence links of the scope. ? lists every key.
-// The vault is roots.json's Fallback root (in the app folder), else shared state "command-centr.vault",
-// else Vaultr's "vaultr.vault". Every copy opens without props.
+// It reads every Root listed in roots.json (in the app folder), else one Root from shared state
+// "command-centr.vault", else Vaultr's "vaultr.vault". Every copy opens without props.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, VirtualListScrollHandle, Scrollbar, v_virtual_list, TextView, InputState, Input } from "gpui-base";
 import {
@@ -26,7 +26,7 @@ import { classify, makeIndex, locate, section, toMarkdown, parseLink, blocks, bl
 import { toggle, toggleable, localDate, addItem, supersede, supersedable, supersedeChoices } from "./actions.js";
 import { line, targetPath, defaultTarget, targetGroups } from "./talk.js";
 import { windowsHere, opener, driveForm } from "./platform.js";
-import { parseRoots } from "./roots.js";
+import { parseRoots, pathKey, within, below, isAbsolute, registerIn, vaultOf, vaultGroups, planWalk } from "./roots.js";
 
 const VAULT = "command-centr.vault";
 const VAULTR_VAULT = "vaultr.vault";
@@ -36,7 +36,9 @@ const VAULTR_CLOSED = "vaultr.closed";
 const vaultrClosed = () => Number(shared(VAULTR_CLOSED)) || 0;
 const REGISTER = "decisions.md";
 const COALESCE = 300;       // ms: an agent's burst of writes is read once
-const POLL = 10000;         // ms: when the vault is too big to watch
+const POLL = 10000;         // ms: when a vault is too big to watch, or no watch is left
+const WATCHES = 63;         // Herdr watches at most 64 folders: one is the app folder's, for roots.json
+const ROOTS = "roots.json";
 const NARROW = 620;         // below this the list and the Evidence take turns
 const CACHED = 20;          // Evidence notes kept read
 
@@ -113,23 +115,41 @@ const wslMode = () => win()?.platform === "windows" && !windowsHere(win()?.platf
 const readable = (p) => (p && wslMode() ? driveForm(p) : p);
 const configured = () => readable(clean(shared(VAULT)) ?? clean(shared(VAULTR_VAULT)));
 
-// roots.json in the app folder names the Fallback root, whose vault this reads (#94). Once the file
-// exists the vault settings are not read. -> { file, vault, banner }: file false with no roots.json,
-// vault null when it gives none (a file that does not parse keeps the vault read before it), banner
-// the problem to show. With no single fallback the first Root laid out by repo stands in, read only.
-async function fallbackRoot() {
-  const path = `${slash(appHome()).replace(/\/+$/, "")}/roots.json`;
+const rootsPath = () => `${slash(appHome()).replace(/\/+$/, "")}/${ROOTS}`;
+// A Root's folder as Herdr's fs reads it: on Windows, WSL mode included, a /mnt/<drive>/ path in its
+// drive form.
+const rootFolder = (p) => (win()?.platform === "windows" ? driveForm(clean(p)) : clean(p));
+const notGit = (p) => !p.includes("/.obsidian/") && !p.includes("/.git/");
+// A watched path: Windows reports "\\?\C:\..." (patterns 9.5).
+const watched = (p) => slash(p).replace(/^\/\/\?\//, "");
+
+// The Roots to read (#93, #95): roots.json in the app folder, else one Root from the vault settings,
+// its docs <vault>/docs when that folder exists. Once roots.json exists the settings are not read.
+// -> { file, roots, fallback, banner }. roots: null when roots.json cannot be read or does not parse
+// (keep the last good Roots). fallback: the Fallback root's name, or with no single one the first Root
+// laid out by repo, for display only. banner: the file's problem.
+async function readRoots() {
+  const path = rootsPath();
   let there = false;
   try { there = await fs.exists(path); } catch { there = false; }
-  if (!there) return { file: false, vault: null, banner: null };
+  if (!there) {
+    const vault = configured();
+    if (!vault) return { file: false, roots: [], fallback: null, banner: null };
+    let docs = vault;
+    try { if (await fs.exists(`${vault}/docs`)) docs = `${vault}/docs`; } catch {}
+    return { file: false, roots: [{ name: "vault", docs, vault, layout: "repo", fallback: true, repos: [] }], fallback: "vault", banner: null };
+  }
   let r;
-  try { r = parseRoots(await readTextFile(path)); }
-  catch (e) { return { file: true, vault: null, banner: { text: `Cannot read ${path}: ${e?.message ?? e}`, color: "blocked" } }; }
-  if (!r.ok) return { file: true, vault: null, banner: { text: `roots.json is not valid (line ${r.error.line}, column ${r.error.column}): ${r.error.message}. Fix ${path}.`, color: "blocked" } };
-  const root = r.fallback ?? r.roots.find((x) => x.layout === "repo");
-  const banner = r.fallback ? null
-    : { text: `roots.json has ${r.problem}, so the skill can't log outside a home. Fix ${path}.`, color: "blocked" };
-  return { file: true, vault: root ? readable(clean(root.vault)) : null, banner };
+  try { r = parseRoots((await readTextFile(path)) ?? ""); }
+  catch (e) { return { file: true, roots: null, banner: { text: `Cannot read ${path}: ${e?.message ?? e}. Using the last good Roots.`, color: "blocked" } }; }
+  if (!r.ok) {
+    return { file: true, roots: null, banner: { text: `roots.json is not valid (line ${r.error.line}, column ${r.error.column}): ${r.error.message}. Using the last good Roots. Fix ${path}.`, color: "blocked" } };
+  }
+  const stand = r.fallback ?? r.roots.find((x) => x.layout === "repo") ?? null;
+  const banner = !r.fallback ? { text: `roots.json has ${r.problem}, so the skill can't log outside a home. Fix ${path}.`, color: "blocked" }
+    : r.newer ? { text: `roots.json is version ${r.version}; this Command Centr reads version 1 fields only.`, color: "working" } : null;
+  const roots = r.roots.map((x) => ({ ...x, docs: rootFolder(x.docs), vault: rootFolder(x.vault) }));
+  return { file: true, roots, fallback: stand?.name ?? null, banner };
 }
 
 // The keymap is the app's, so bind once per module load. Escape inside Command Centr steps back
@@ -201,9 +221,24 @@ export default class CommandCentr extends View {
     this.search.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.search.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.search.on("submit", (_e, cx) => this.searchEnter(cx));
-    this.reset(null);
-    this.roots = null;      // roots.json's answer, once read: { file, vault, banner }
-    this.rootsVault = null; // the last vault roots.json gave
+    // The Roots and what was read from them. A group is the Roots of one vault folder: one walk, one
+    // name index and one watch (#95).
+    this.roots = null;       // readRoots' last answer
+    this.rootList = [];      // the last good Roots, folders as Herdr's fs reads them
+    this.fallbackName = null;
+    this.groups = new Map(); // pathKey(vault) -> group
+    this.registers = new Map(); // path -> Register (with root and group), or { path, ticket, repo, folder, root, group, error }
+    this.cache = new Map();  // pathKey(note) -> { text, version } | { error }, the last CACHED read
+    this.reading = new Set();
+    this.writing = new Set(); // Register paths with a write running: one at a time each
+    this.error = null;       // the one Root cannot be read
+    this.banner = null;      // { text, color: "blocked" | "working" | "done", read?, write? }
+    this.rootsBanner = null; // roots.json's problem
+    this.missingBanner = null; // Roots whose docs folder is missing
+    this.dismissed = null;   // the text of a missing-docs banner the user closed
+    this.restore = null;     // { root, ticket, code } of the selection, while a roots.json change re-walks
+    this.settingVault = undefined; // the vault setting read, while there is no roots.json
+    this.loading = true;
     bindEscape(cx);
     if (checking()) return;
     cx.spawn(async (cx) => {
@@ -217,127 +252,231 @@ export default class CommandCentr extends View {
     });
     this.focusHome();
     if (props()?.overlay) cx.timer.after(600, () => this.focusHome());
-    this.loading = true; // until roots.json says which vault
-    this.reload(cx, false);
+    this.reload(cx, true, true);
+    this.watchRoots(cx);
   }
 
-  // The vault to read: roots.json's Fallback root, else the vault settings.
-  configured() {
-    if (this.roots?.file) return this.roots.vault ?? this.rootsVault ?? null;
-    return configured();
-  }
-
-  // Reads roots.json, then the vault again. keep: keep the scope, filters and cursor.
-  reload(cx, keep = true) {
+  // Reads roots.json (else the settings), then walks the Roots. full: walk every Root again (r, a new
+  // vault setting); else only those added or changed. fresh: a new vault, so the scope starts over.
+  reload(cx, full = true, fresh = false) {
     cx.spawn(async (cx) => {
-      const roots = await fallbackRoot();
-      if (roots.vault) this.rootsVault = roots.vault; // the last good one, for a file that stops parsing
-      this.roots = roots;
-      const vault = this.configured();
-      if (keep || vault !== this.vault) this.start(vault, cx, { keep });
-      else if (!vault) this.loading = false;
-      if (roots.banner) this.banner = roots.banner;
+      const got = await readRoots();
+      this.roots = got;
+      this.settingVault = got.file ? undefined : configured();
+      this.rootsBanner = got.banner;
+      if (got.roots) { this.rootList = got.roots; this.fallbackName = got.fallback; }
+      this.apply(cx, full, fresh);
       cx.notify();
     });
   }
 
-  reset(vault) {
-    this.vault = vault;
-    this.registers = new Map(); // path -> Register, or { path, ticket, repo, folder, error }
-    this.loading = Boolean(vault);
-    this.error = null;          // the vault cannot be read
-    this.banner = null;         // { text, color: "blocked" | "working", read?, write? }
-    this.writing = new Set();   // Register paths with a write running: one at a time each
-    this.pending = new Set();
-    this.index = makeIndex([]); // every file below the vault, for Evidence links
-    this.cache = new Map();     // note path -> { text, version } | { error }, the last CACHED read
-    this.reading = new Set();
-    this.flushing = null;
-    this.polling = false;
-    try { this.watch?.cancel(); } catch {}
-    this.watch = null;
-    try { this.poll?.cancel(); } catch {}
-    this.poll = null;
+  // Brings the groups in line with this.rootList.
+  apply(cx, full, fresh) {
+    const next = vaultGroups(this.rootList);
+    const plan = planWalk(this.groups, next);
+    const walk = full ? [...plan.walk, ...plan.keep] : plan.walk;
+    // r and a new vault start over as before: the notes are read again and the last banner goes.
+    if (full) { this.gen++; this.cache.clear(); this.banner = null; this.dismissed = null; }
+    if (fresh) { this.state = null; this.sel = null; this.ticket = undefined; }
+    // A re-walked Register is a new row: the selection comes back by { root, ticket, code }.
+    const row = this.v?.items.find((r) => r.key === this.sel);
+    if (row && !fresh) this.restore = { root: row.reg.root, ticket: row.reg.ticket, code: row.item.code };
+    for (const key of plan.drop) { this.stopGroup(this.groups.get(key)); this.groups.delete(key); this.dropRegisters(key); }
+    for (const key of full ? [] : plan.keep) {
+      const g = this.groups.get(key);
+      g.roots = next.get(key).roots;
+      for (const reg of this.registers.values()) {
+        if (reg.group === key) reg.root = g.roots.find((r) => within(reg.path, r.docs))?.name ?? reg.root;
+      }
+    }
+    for (const key of walk) {
+      const old = this.groups.get(key);
+      if (old) this.stopGroup(old);
+      const g = { ...next.get(key) };
+      this.groups.set(key, g);
+      this.startGroup(g, cx);
+    }
+    this.checkRoots();
   }
 
-  // keep: a reload keeps the scope, filters and cursor.
-  start(vault, cx, { keep = false } = {}) {
-    const gen = ++this.gen;
-    this.reset(vault);
-    if (!keep) { this.state = null; this.sel = null; this.ticket = undefined; }
-    if (!vault) return;
-    const live = () => gen === this.gen;
+  stopGroup(g) {
+    if (!g) return;
+    g.dead = true;
+    try { g.watch?.cancel(); } catch {}
+    try { g.poll?.cancel(); } catch {}
+  }
+
+  dropRegisters(key) {
+    for (const [p, reg] of this.registers) if (reg.group === key) this.registers.delete(p);
+  }
+
+  // Walks a group's vault, then watches it. Its Registers stay as they were until the walk ends.
+  startGroup(g, cx) {
+    Object.assign(g, { loading: true, error: null, missing: new Set(), index: makeIndex([]), pending: new Set(), flushing: null,
+      watch: null, watching: false, poll: null, polling: false, dead: false });
+    const live = () => !g.dead;
     cx.spawn(async (cx) => {
       try {
-        await this.walk(live);
+        await this.walk(g, live);
       } catch (e) {
-        if (live()) { this.loading = false; this.error = `Cannot read ${vault}: ${e?.message ?? e}`; cx.notify(); }
+        if (!live()) return;
+        g.loading = false;
+        g.error = `Cannot read ${g.vault}: ${e?.message ?? e}`;
+        this.dropRegisters(g.key);
+        this.checkRoots();
+        cx.notify();
         return;
       }
       if (!live()) return;
-      this.loading = false;
+      g.loading = false;
+      this.checkRoots();
       cx.notify();
+      if ([...this.groups.values()].filter((x) => x.watching).length >= WATCHES) { this.startPolling(g, cx); return; }
+      g.watching = true;
       for (;;) {
         let changed;
-        // Windows reports long paths ("\\?\C:\..."): drop the prefix so they match the vault's.
-        try { this.watch = watchFolder(vault); changed = (await this.watch).map((p) => slash(p).replace(/^\/\/\?\//, "")); }
-        catch { if (live()) this.startPolling(cx); return; }
-        if (!live()) return;
-        changed = changed.filter((p) => !p.includes("/.obsidian/") && !p.includes("/.git/"));
+        try { g.watch = watchFolder(g.vault); changed = (await g.watch).map(watched); }
+        catch { g.watching = false; if (live()) this.startPolling(g, cx); return; }
+        if (!live()) { g.watching = false; return; }
+        changed = changed.filter(notGit);
         if (!changed.length) continue;
-        for (const p of changed) this.pending.add(p);
-        if (!this.flushing) this.flushing = cx.timer.after(COALESCE, (cx) => { this.flushing = null; this.flush(live, cx); });
+        for (const p of changed) g.pending.add(p);
+        if (!g.flushing) g.flushing = cx.timer.after(COALESCE, (cx) => { g.flushing = null; this.flush(g, live, cx); });
       }
     });
   }
 
-  // Every decisions.md in a ticket folder, read.
-  async walk(live) {
-    const vault = this.vault;
-    const found = [];
+  // roots.json: the app folder's watch, filtered to the file (Herdr cannot watch one file). A change
+  // re-reads it and walks only the Roots it added or changed.
+  watchRoots(cx) {
+    cx.spawn(async (cx) => {
+      for (;;) {
+        let changed;
+        try { this.rootsWatch = watchFolder(appHome()); changed = await this.rootsWatch; }
+        catch { this.rootsPolling = true; this.resumeRootsPoll(cx); return; }
+        const file = pathKey(rootsPath()), home = pathKey(appHome());
+        if (!changed.some((p) => { const k = pathKey(p); return k === file || k === home; })) continue;
+        if (!this.rootsFlush) this.rootsFlush = cx.timer.after(COALESCE, (cx) => { this.rootsFlush = null; this.reload(cx, false); });
+      }
+    });
+  }
+
+  // No watch for the app folder: roots.json is read every 10 s while the window shows.
+  resumeRootsPoll(cx) {
+    this.rootsPoll = cx.timer.every(POLL, (cx) => {
+      if (!win()?.visible) { try { this.rootsPoll?.cancel(); } catch {} this.rootsPoll = null; return; }
+      this.reload(cx, false);
+    });
+  }
+
+  // Which Roots cannot be read, after a walk or a roots.json change: the one Root's error, else the
+  // missing-docs banner.
+  checkRoots() {
+    const missing = this.missingRoots();
+    const one = this.rootList.length === 1 ? this.rootList[0] : null;
+    const g = one && this.groups.get(pathKey(one.vault));
+    this.error = one && missing.length ? g?.error ?? `Cannot read ${one.docs}: the docs folder is not found` : null;
+    const n = this.rootList.length;
+    let text = null;
+    if (n > 1 && missing.length && missing.length < n) {
+      text = missing.length === 1 ? `${missing[0].name}: docs folder not found. Fix it in ${rootsPath()}.`
+        : `${missing.length} Roots' docs folders not found: ${missing.map((r) => r.name).join(", ")}. Fix them in ${rootsPath()}.`;
+    }
+    this.missingBanner = text && text !== this.dismissed ? { text, color: "working" } : null;
+  }
+
+  // The Roots read whose docs folder is missing or whose vault cannot be read. A Root still walking
+  // is not counted.
+  missingRoots() {
+    return this.rootList.filter((r) => {
+      const g = this.groups.get(pathKey(r.vault));
+      return g && !g.loading && (g.error || g.missing.has(pathKey(r.docs)));
+    });
+  }
+
+  rootOf(name) { return this.rootList.find((r) => r.name === name) ?? null; }
+  groupOf(reg) { return this.groups.get(reg?.group) ?? null; }
+  // Commands that need Registers: there are Roots, and the one Root is readable.
+  ready() { return this.rootList.length > 0 && !this.error; }
+
+  // Every decisions.md the group's Roots hold by their layout, read, and the name index of every file
+  // below the vault.
+  async walk(g, live) {
+    const vault = g.vault;
     const files = [];
+    const dirs = new Set([""]);
     const walk = async (dir) => {
       for (const e of await fs.readdir(dir ? `${vault}/${dir}` : vault, { withFileTypes: true })) {
         if (e.name.startsWith(".") || e.name === "node_modules") continue;
         const path = dir ? `${dir}/${e.name}` : e.name;
-        if (e.isDirectory()) { await walk(path); continue; }
+        if (e.isDirectory()) { dirs.add(path.toLowerCase()); await walk(path); continue; }
         files.push(path);
-        if (e.name === REGISTER && registerPlace(path)) found.push(`${vault}/${path}`);
       }
     };
     await walk("");
     if (!live()) return;
-    const next = new Map();
-    await Promise.all(found.map(async (path) => {
-      const reg = keepGood(this.registers.get(path), await this.read(path));
-      if (reg) next.set(path, reg);
+    const docs = g.roots.map((r) => ({ r, at: below(r.docs, vault)?.toLowerCase() ?? null }));
+    g.missing = new Set(docs.filter(({ at }) => at == null || !dirs.has(at)).map(({ r }) => pathKey(r.docs)));
+    const found = [];
+    for (const f of files) {
+      if (base(f) !== REGISTER) continue;
+      const lower = f.toLowerCase();
+      for (const { r, at } of docs) {
+        const rest = at == null ? null : at === "" ? f : lower.startsWith(`${at}/`) ? f.slice(at.length + 1) : null;
+        if (rest != null && registerIn(rest, r.layout)) { found.push([`${vault}/${f}`, r]); break; }
+      }
+    }
+    const next = await Promise.all(found.map(async ([path, r]) => {
+      const place = { root: r.name, group: g.key, layout: r.layout };
+      return [path, this.placed(keepGood(this.registers.get(path), await this.read(path, place)), place)];
     }));
     if (!live()) return;
-    this.registers = next;
-    this.index = makeIndex(files);
-    this.baseline();
+    this.dropRegisters(g.key);
+    for (const [path, reg] of next) if (reg) this.registers.set(path, reg);
+    g.index = makeIndex(files);
+    this.baseline(g);
     this.showReadErrors();
+  }
+
+  // A Register with its Root's name, group and layout.
+  placed(reg, place) {
+    if (reg) Object.assign(reg, place);
+    return reg;
+  }
+
+  // Where a known Register is: { root, group, layout }.
+  placeOf(path) {
+    const reg = this.registers.get(path);
+    return { root: reg?.root ?? null, group: reg?.group ?? null, layout: reg?.layout ?? "repo" };
+  }
+
+  // A Register's new text, parsed in its Root's layout.
+  reparse(path, text) {
+    const place = this.placeOf(path);
+    return { ...parse(text, path, place.layout), text, ...place };
   }
 
   // One Register, or null when the file is gone. Keeps the old object when the text is the same.
   // A failed read gives an error entry: callers pass it through keepGood.
-  async read(path) {
+  async read(path, place = this.placeOf(path)) {
     try {
       const text = await readTextFile(path);
       if (text == null) return null;
       const old = this.registers.get(path);
       if (old && old.text === text && !old.stale) return old;
-      return { ...parse(text, path), text };
+      return { ...parse(text, path, place.layout), text, ...place };
     } catch (e) {
-      const place = registerPlace(path) ?? { ticket: "", repo: "", folder: "" };
+      const at = registerPlace(path, place.layout) ?? { ticket: "", repo: "", folder: "" };
       const msg = String(e?.message ?? e);
-      return { path, ...place, error: /MiB|too large|too big/i.test(msg) ? "decisions.md is over 1 MiB. Command Centr reads up to 1 MiB." : msg };
+      return { path, ...at, ...place, error: /MiB|too large|too big/i.test(msg) ? "decisions.md is over 1 MiB. Command Centr reads up to 1 MiB." : msg };
     }
   }
 
   // The first run stores every Item as seen, so dots mark later changes only. After it, a Register
-  // that appears shows all its Items as new.
-  baseline() {
+  // that appears shows all its Items as new. The first run waits for every Root's walk: g is the group
+  // whose walk just ended, so a Root read later does not show as new.
+  baseline(g = null) {
+    if ([...this.groups.values()].some((x) => x !== g && x.loading)) return;
     this.seen.baseline(this.registers.values());
   }
 
@@ -382,24 +521,24 @@ export default class CommandCentr extends View {
     else if (this.banner?.read) this.banner = null;
   }
 
-  // The paths the watch reported in the last 300 ms.
-  flush(live, cx) {
-    const changed = [...this.pending];
-    this.pending.clear();
-    const vault = this.vault;
+  // The paths a group's watch reported in the last 300 ms.
+  flush(g, live, cx) {
+    const changed = [...g.pending];
+    g.pending.clear();
     // A changed note is read again when its Item is next shown.
-    for (const p of changed) this.cache.delete(this.rel(p));
-    const known = (p) => this.index.lower.has(this.rel(p).toLowerCase());
+    for (const p of changed) this.cache.delete(pathKey(p));
+    const known = (p) => g.index.lower.has((below(p, g.vault) ?? p).toLowerCase());
     const notes = changed.filter((p) => /\.md$/i.test(p) && base(p) !== REGISTER);
     // A new Register or note, a folder created, moved or removed, or "everything": walk again.
-    let rewalk = changed.some((p) => p === vault || (base(p) === REGISTER && !this.registers.has(p)) || !base(p).includes("."))
+    let rewalk = changed.some((p) => pathKey(p) === g.key || (base(p) === REGISTER && !this.registers.has(p)) || !base(p).includes("."))
       || notes.some((p) => !known(p));
     cx.spawn(async (cx) => {
       // A removed note: the watch cannot tell it from a changed one.
       if (!rewalk) for (const p of notes) { try { if (!(await fs.exists(p))) rewalk = true; } catch {} }
       if (!live()) return;
       if (rewalk) {
-        try { await this.walk(live); } catch (e) { if (live()) this.error = `Cannot read ${vault}: ${e?.message ?? e}`; }
+        try { await this.walk(g, live); } catch (e) { if (live()) { g.error = `Cannot read ${g.vault}: ${e?.message ?? e}`; this.dropRegisters(g.key); } }
+        if (live()) this.checkRoots();
       } else {
         await this.reread(changed.filter((p) => this.registers.has(p)), live);
       }
@@ -410,33 +549,35 @@ export default class CommandCentr extends View {
   async reread(paths, live) {
     const results = await Promise.all(paths.map(async (p) => [p, keepGood(this.registers.get(p), await this.read(p))]));
     if (!live()) return;
-    for (const [p, reg] of results) { if (reg) this.registers.set(p, reg); else this.registers.delete(p); }
+    for (const [p, reg] of results) { if (reg) this.registers.set(p, this.placed(reg, this.placeOf(p))); else this.registers.delete(p); }
     this.baseline();
     this.showReadErrors();
   }
 
-  // Linux will not watch more than 4096 folders: re-read the known Registers every 10 s while
-  // the window shows. r walks the vault again for new ones.
-  startPolling(cx) {
-    this.banner = { text: `${this.vault} is too big to watch. Command Centr checks every 10 seconds.`, color: "working" };
-    this.polling = true;
-    this.resumePoll(cx);
+  // Linux will not watch more than 4096 folders, and Herdr no more than 64: re-read the group's known
+  // Registers every 10 s while the window shows. r walks the vault again for new ones.
+  startPolling(g, cx) {
+    this.banner = { text: `${g.vault} is too big to watch. Command Centr checks every 10 seconds.`, color: "working" };
+    g.polling = true;
+    this.resumePoll(g, cx);
     cx.notify();
   }
 
-  resumePoll(cx) {
-    const gen = this.gen;
-    const live = () => gen === this.gen;
-    this.poll = cx.timer.every(POLL, (cx) => {
-      if (!live()) return;
-      if (!win()?.visible) { try { this.poll?.cancel(); } catch {} this.poll = null; return; }
-      cx.spawn(async (cx) => { await this.reread([...this.registers.keys()], live); if (live()) cx.notify(); });
+  resumePoll(g, cx) {
+    g.poll = cx.timer.every(POLL, (cx) => {
+      if (g.dead) return;
+      if (!win()?.visible) { try { g.poll?.cancel(); } catch {} g.poll = null; return; }
+      const live = () => !g.dead;
+      cx.spawn(async (cx) => {
+        await this.reread([...this.registers.values()].filter((r) => r.group === g.key).map((r) => r.path), live);
+        if (live()) cx.notify();
+      });
     });
   }
 
   chooseVault(cx) {
     if (this.roots?.file) {
-      this.banner = { text: `Your vault is the fallback Root in roots.json (${slash(appHome())}/roots.json). Change it there.`, color: "working" };
+      this.banner = { text: `Your Roots are listed in roots.json (${rootsPath()}). Change them there.`, color: "working" };
       cx.notify();
       return;
     }
@@ -467,65 +608,105 @@ export default class CommandCentr extends View {
   // null. With one repo in the focus it is that repo's Register.
   mine(ok = () => true) {
     const regs = [...this.registers.values()].filter((r) => inFocus(r, this.ticket) && ok(r));
-    return regs.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0))[0] ?? null;
+    const cmp = (x, y) => ((x ?? "") < (y ?? "") ? -1 : (x ?? "") > (y ?? "") ? 1 : 0);
+    return regs.sort((a, b) => cmp(a.repo, b.repo) || cmp(a.root, b.root))[0] ?? null;
   }
 
   narrow() { return this.size != null && this.size.width < NARROW; }
 
-  // An absolute path -> its path below the vault.
-  rel(path) { return path.startsWith(`${this.vault}/`) ? path.slice(this.vault.length + 1) : path; }
-
-  // A read note, kept as the most recent; undefined until read.
+  // A read note, kept as the most recent; undefined until read. Keyed by pathKey of its full path.
   cached(path) {
-    const got = this.cache.get(path);
-    if (got) { this.cache.delete(path); this.cache.set(path, got); }
+    const key = pathKey(path);
+    const got = this.cache.get(key);
+    if (got) { this.cache.delete(key); this.cache.set(key, got); }
     return got;
   }
 
-  // Notes are read only when their Item is selected.
+  // Notes are read only when their Item is selected. path: the note's full path.
   readNote(path, cx) {
-    if (this.reading.has(path) || checking()) return;
-    this.reading.add(path);
+    const key = pathKey(path);
+    if (this.reading.has(key) || checking()) return;
+    this.reading.add(key);
     const gen = this.gen;
     cx.spawn(async (cx) => {
       let got;
       try {
-        const text = await readTextFile(`${this.vault}/${path}`);
+        const text = await readTextFile(path);
         got = text == null ? { error: "gone" } : { text, version: ++this.noteVersion, cuts: new Map() };
       } catch (e) { got = { error: String(e?.message ?? e) }; }
-      this.reading.delete(path);
+      this.reading.delete(key);
       if (gen !== this.gen) return;
-      this.cache.set(path, got);
+      this.cache.set(key, got);
       while (this.cache.size > CACHED) this.cache.delete(this.cache.keys().next().value);
       cx.notify();
     });
   }
 
-  // What the Evidence pane shows for an item row.
+  // An absolute Evidence path inside a Root's vault -> { group, path below its vault }, or null.
+  byPath(name) {
+    const root = vaultOf(name, this.rootList);
+    const g = root && this.groups.get(pathKey(root.vault));
+    if (!g) return null;
+    const rel = (below(name, g.vault) ?? "").toLowerCase();
+    const hit = rel && (g.index.lower.get(rel) ?? g.index.lower.get(`${rel}.md`));
+    return hit ? { group: g, path: hit } : null;
+  }
+
+  // What the Evidence pane shows for an item row. reg and regVault: the Register below its vault, and
+  // that vault. A note is in the Register's own Root's index first, then, for an absolute path, in the
+  // Root whose vault holds it (path below that vault, and the vault). An absolute .md path in no Root
+  // is "outside": o opens it outside Herdr.
   evidence(row, cx) {
     if (!row) return { kind: "empty" };
-    const reg = this.rel(row.reg.path);
-    if (!row.item.ok) return { kind: "unreadable", reg };
-    const loc = locate(classify(row.item.evidence), reg, this.index);
-    if (loc.kind !== "note") return { ...loc, reg };
-    const got = this.cached(loc.path);
-    if (!got) { this.readNote(loc.path, cx); return { kind: "loading", path: loc.path, link: loc.link, reg }; }
-    if (got.error) return { kind: "missing", link: loc.link, reg };
+    const g = this.groupOf(row.reg);
+    const regVault = g?.vault ?? null;
+    const reg = (regVault && below(row.reg.path, regVault)) || row.reg.path;
+    const at = { reg, regVault };
+    if (!row.item.ok) return { kind: "unreadable", ...at };
+    const cell = classify(row.item.evidence);
+    let loc = g ? locate(cell, reg, g.index) : cell.kind === "note" ? { kind: "missing", link: cell.link } : cell;
+    let home = g;
+    if (loc.kind === "missing" && isAbsolute(cell.name)) {
+      const hit = this.byPath(cell.name);
+      if (hit) { loc = { kind: "note", path: hit.path, heading: cell.heading, link: cell.link }; home = hit.group; }
+      else if (/\.md$/i.test(cell.name) && !vaultOf(cell.name, this.rootList)) return { kind: "outside", file: cell.name, link: cell.link, ...at };
+    }
+    if (loc.kind !== "note") return { ...loc, ...at };
+    const note = { path: loc.path, vault: home.vault, group: home, link: loc.link, ...at };
+    const full = `${home.vault}/${loc.path}`;
+    const got = this.cached(full);
+    if (!got) { this.readNote(full, cx); return { kind: "loading", ...note }; }
+    if (got.error) return { kind: "missing", link: loc.link, ...at };
     const key = loc.heading ?? "";
     if (!got.cuts.has(key)) {
       const cut = section(got.text, loc.heading, stem(loc.path));
       got.cuts.set(key, { notice: cut.notice, blocks: blocks(toMarkdown(cut.text)) });
     }
-    return { kind: "section", path: loc.path, link: loc.link, reg, version: got.version, ...got.cuts.get(key) };
+    return { kind: "section", ...note, version: got.version, ...got.cuts.get(key) };
   }
 
-  // o: the Evidence note in Vaultr (the Register when there is no note), a URL in the browser.
+  // o: the Evidence note in Vaultr on its Root's vault (the Register when there is no note), a URL in
+  // the browser, a note outside every Root in the system's default app.
   open(cx) {
     const row = this.v.items.find((r) => r.key === this.sel);
     if (!row) return;
     const ev = this.evidence(row, cx);
     if (ev.kind === "url") openExternal(ev.url);
-    else this.openVaultr(ev.path ?? ev.reg, cx);
+    else if (ev.kind === "outside") this.openOutside(ev.file, cx);
+    else if (ev.path) this.openVaultr(ev.path, ev.vault, cx);
+    else if (ev.regVault) this.openVaultr(ev.reg, ev.regVault, cx);
+  }
+
+  // A note in no Root, opened by the system: only an existing .md file, never a program.
+  openOutside(file, cx) {
+    const windows = win()?.platform === "windows";
+    const path = windows ? driveForm(slash(file)) : file;
+    cx.spawn(async (cx) => {
+      let ok = false;
+      try { ok = /\.md$/i.test(path) && (await fs.exists(path)); } catch { ok = false; }
+      if (!ok) { this.banner = { text: `Not found: ${file}`, color: "working" }; cx.notify(); return; }
+      openExternal(windows ? path.replace(/\//g, "\\") : path);
+    });
   }
 
   // s: settle an open Item or reopen a settled one, on the selected row or `key`.
@@ -560,7 +741,7 @@ export default class CommandCentr extends View {
       else {
         // The text written, or read again after a refusal. The selection stays on the Code.
         if (r.text == null) this.registers.delete(path);
-        else if (r.text !== this.registers.get(path)?.text) this.registers.set(path, { ...parse(r.text, path), text: r.text });
+        else if (r.text !== this.registers.get(path)?.text) this.registers.set(path, this.reparse(path, r.text));
         if (r.kind === "saved") {
           // Command Centr's own change is not news.
           this.markCodes(path, [code]);
@@ -731,7 +912,7 @@ export default class CommandCentr extends View {
       if (gen !== this.gen) return;
       if (r.kind === "skip") { a.error = r.message; cx.notify(); return; }
       if (r.text == null) this.registers.delete(path);
-      else if (r.text !== this.registers.get(path)?.text) this.registers.set(path, { ...parse(r.text, path), text: r.text });
+      else if (r.text !== this.registers.get(path)?.text) this.registers.set(path, this.reparse(path, r.text));
       if (this.ask === a) this.ask = null;
       if (r.kind === "saved" || r.kind === "half") {
         this.draft = null;
@@ -863,12 +1044,14 @@ export default class CommandCentr extends View {
     if (!row) return [];
     const can = toggleable(row.item);
     const sup = supersedable(row.item);
-    const url = row.item.ok && classify(row.item.evidence).kind === "url";
+    const cell = row.item.ok ? classify(row.item.evidence) : { kind: "none" };
+    const url = cell.kind === "url";
+    const outside = cell.kind === "note" && isAbsolute(cell.name) && /\.md$/i.test(cell.name) && !vaultOf(cell.name, this.rootList);
     return [
       { id: "settle", label: can.label, key: "s", disabled: !can.ok, why: can.why },
       { id: "supersede", label: "Supersede", key: "x", disabled: !sup.ok, why: sup.why },
       { id: "talk", label: "Talk", key: "t" },
-      { id: "open", label: url ? "Open in the browser" : "Open in Vaultr", key: "o" },
+      { id: "open", label: url ? "Open in the browser" : outside ? "Open outside Herdr" : "Open in Vaultr", key: "o" },
       { id: "seen", label: "Mark seen", key: "m", disabled: !this.unseen(row.reg, row.item), why: "Already seen." },
     ];
   }
@@ -913,8 +1096,8 @@ export default class CommandCentr extends View {
     cx.notify();
   }
 
-  openVaultr(path, cx) {
-    const vault = this.vault;
+  // Vaultr on vault, through this copy's props: the docked Vaultr's vault never changes (Q50).
+  openVaultr(path, vault, cx) {
     cx.spawn(async (cx) => {
       let ok = false;
       try { ok = await fs.exists(`${slash(appHome())}/mods/vaultr/main.js`); } catch { ok = false; }
@@ -926,7 +1109,7 @@ export default class CommandCentr extends View {
 
   // A link clicked inside the section: a vault note opens in Vaultr, an http(s) URL in the browser.
   // Any other scheme is blocked.
-  follow(url, from, cx) {
+  follow(url, ev, cx) {
     const target = parseLink(url);
     if (target == null) {
       const blocked = blockedLink(url);
@@ -934,8 +1117,9 @@ export default class CommandCentr extends View {
       return;
     }
     const name = target.split("#")[0].trim();
-    const path = name ? locate(classify(`[[${name}]]`), from, this.index).path : from;
-    if (path) this.openVaultr(path, cx);
+    const g = ev.group;
+    const path = name ? locate(classify(`[[${name}]]`), ev.path, g.index).path : ev.path;
+    if (path) this.openVaultr(path, g.vault, cx);
     else { this.banner = { text: `Not in the vault: ${name}`, color: "working" }; cx.notify(); }
   }
 
@@ -1099,10 +1283,10 @@ export default class CommandCentr extends View {
       this.askKey(k, lower, cx); cx.stop_propagation(); return;
     }
     if (k === "?" || (shifted && lower === "/")) this.help = !this.help;
-    else if (k === "/" && this.vault && !this.error) this.openSearch(cx);
+    else if (k === "/" && this.ready()) this.openSearch(cx);
     else if (lower === "v" && !shifted) this.chooseVault(cx);
     else if (lower === "q" && !shifted) { if (props()?.overlay) closeOverlay(props().overlay); else return; }
-    else if (!this.vault || this.error) return;
+    else if (!this.ready()) return;
     else if (lower === "o" && !shifted) this.open(cx);
     else if (lower === "s" && !shifted) this.settle(cx);
     else if (lower === "n" && !shifted) this.openNew(cx);
@@ -1152,15 +1336,17 @@ export default class CommandCentr extends View {
   }
 
   header(t) {
-    const s = this.vault && !this.error ? this.state : null;
+    const s = this.ready() ? this.state : null;
     const regs = [...this.registers.values()];
     const count = s ? headerCount(regs, s, this.ticket, (r, i) => this.unseen(r, i)) : { open: 0, unseen: 0 };
     const mine = this.mine();
-    const scopeLabel = s?.scope === "ticket" && mine ? `${mine.ticket} · ${mine.repo}` : "All tickets";
+    // A Home root's Register is named by its Root, the Fallback root's by its repo, as before (E1).
+    const home = mine && this.rootList.length > 1 && mine.root !== this.fallbackName;
+    const scopeLabel = s?.scope === "ticket" && mine ? `${mine.ticket} · ${(home ? mine.root : mine.repo) ?? mine.root}` : "All tickets";
     const f = s ? filtered(s) : { status: "all", unseen: false, hidden: [] };
     const status = this.loading
       ? h_flex().gap(6).items_center().child(svg(ICON("spinner")).size(12).text_color(t.dim).spin(900)).child("Reading the registers…")
-      : div().child(!this.vault || this.error ? ""
+      : div().child(!this.ready() ? ""
         : `${count.open ? `${count.open} open` : "Nothing open"}${count.unseen ? ` · ${count.unseen} Q/R unseen` : ""}`);
     // Narrow: the count wraps under the title when the row is too short for it, so it is never cut.
     const narrow = this.narrow();
@@ -1197,14 +1383,22 @@ export default class CommandCentr extends View {
     return chips(top(h_flex().flex_none().h(HEAD_H).px(12).gap(GAP).items_center().border_b(1).border_color(t.border)));
   }
 
+  // One banner at a time: a read or write problem, then roots.json's, then the missing docs folders.
+  shownBanner() { return this.banner ?? this.rootsBanner ?? this.missingBanner; }
+
   bannerRow(t) {
-    const b = this.banner;
+    const b = this.shownBanner();
     return h_flex().flex_none().px(12).py(6).gap(8).items_center().bg(t.raised).text_size(12)
       .child(div().flex_none().size(6).rounded(3).bg(b.color === "blocked" ? t.blocked : b.color === "done" ? t.done : t.working))
       .child(div().flex_1().min_w(0).text_color(t.muted).child(b.text))
       .child(div().id("cc-banner-close").flex_none().p(2).rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip("Dismiss")
-        .on_click((_e, cx) => { this.banner = null; cx.notify(); })
+        .on_click((_e, cx) => {
+          if (this.banner) this.banner = null;
+          else if (this.rootsBanner) this.rootsBanner = null;
+          else { this.dismissed = this.missingBanner?.text ?? null; this.missingBanner = null; }
+          cx.notify();
+        })
         .child(svg(ICON("x")).size(12).text_color(t.dim)));
   }
 
@@ -1218,7 +1412,9 @@ export default class CommandCentr extends View {
       return v_flex().id(`cc-${row.key}`).flex_none().w_full().h(TICKET_H + PROBLEM_H)
         .child(h_flex().flex_none().h(TICKET_H).px(PAD_X).gap(6).items_center().text_size(11).text_color(t.dim).tooltip(reg.path)
           .child(div().flex_none().font_semibold().text_color(t.muted).child(reg.ticket))
-          .child(div().flex_1().min_w(0).truncate().child(rest)))
+          .child(div().min_w(0).truncate().child(rest))
+          .when(Boolean(row.chip), (el) => el.child(this.rootChip(row.chip, t)))
+          .child(div().flex_1()))
         .child(div().id(`cc-p-${row.key}`).h(PROBLEM_H).px(PAD_X).truncate().text_size(12).text_color(t.blocked).tooltip(row.problem).child(row.problem));
     }
     // A click folds it: the list's on_item_click (rows of a lazy list hold no handlers).
@@ -1227,8 +1423,16 @@ export default class CommandCentr extends View {
       .tooltip(`${reg.path}${front}`)
       .child(svg(ICON(folded ? "chevron-right" : "chevron-down")).size(11).flex_none().text_color(t.dim))
       .child(div().flex_none().font_semibold().text_color(t.muted).child(reg.ticket))
-      .child(div().flex_1().min_w(0).truncate().child(rest))
+      .child(div().min_w(0).truncate().child(rest))
+      .when(Boolean(row.chip), (el) => el.child(this.rootChip(row.chip, t)))
+      .child(div().flex_1())
       .child(div().flex_none().child(`${row.open} open`));
+  }
+
+  // The Root's name on a ticket heading in two or more Roots (E3, patterns 6.3).
+  rootChip(name, t) {
+    return div().flex_none().h(18).px(6).rounded(4).bg(t.raised).text_size(10.5).text_color(t.dim)
+      .child(h_flex().h_full().items_center().child(name));
   }
 
   typeRow(row, t) {
@@ -1268,16 +1472,17 @@ export default class CommandCentr extends View {
     const v = this.v;
     const line = (text, color = t.dim) => div().px(12).py(8).text_size(12).text_color(color).child(text);
     let body;
-    if (!this.vault) body = [line("No vault set. Press v to choose your Obsidian vault folder.")];
-    else if (this.loading && !this.registers.size) body = [];
-    else if (v.empty) body = [line(v.empty)];
+    if (!this.rootList.length) {
+      body = [line(this.roots?.file ? `No Roots to read. Fix ${rootsPath()}.` : "No vault set. Press v to choose your Obsidian vault folder.")];
+    } else if (this.loading && !this.registers.size) body = [];
+    else if (v.empty) body = [line(v.empty, v.blank ? t.muted : t.dim)];
     else body = null;
     const field = h_flex().id("cc-search").flex_none().h(SEARCH_H).mx(8).mt(8).mb(2).px(8).gap(6).items_center().rounded(6).border(1)
       .border_color(this.typing ? t.accent : t.border).bg(t.background)
       .child(Input.new(this.search).flex_1().text_size(12.5).text_color(t.foreground))
       .child(div().flex_none().text_size(11).text_color(t.dim).child("/"));
     return v_flex().size_full()
-      .when(Boolean(this.vault && !this.error), (el) => el.child(field))
+      .when(this.ready() && !v.blank, (el) => el.child(field))
       .child(body ? v_flex().id("cc-list").flex_1().min_h(0).px(4).py(4).on_mouse_down("left", () => this.focusHome()).children(body)
         : this.rowList(t));
   }
@@ -1331,7 +1536,7 @@ export default class CommandCentr extends View {
         .when(Boolean(chip), (el) => el.child(div().flex_none().h(18).px(6).rounded(4).bg(t.raised).text_size(10.5).text_color(chip[1])
           .child(h_flex().h_full().items_center().child(chip[0]))))
         .when(i.ok, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(i.date)))
-        .child(div().id("cc-ev-path").flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).tooltip(row.reg.path).child(ev.reg)))
+        .child(div().id("cc-ev-path").flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).tooltip(row.reg.path).child(this.regLine(row.reg, ev))))
       .child(div().text_size(13).child(i.ok ? i.text : `can't read: ${i.problem}`))
       .when(Boolean(change), (el) => el.child(change))
       .child(h_flex().gap(6)
@@ -1345,11 +1550,11 @@ export default class CommandCentr extends View {
         .child(h_flex().id("cc-open").flex_none().h(26).px(10).gap(6).items_center().rounded(6).border(1).border_color(t.border).bg(t.surface)
           .text_size(12).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.open(cx))
-          .child(ev.kind === "url" ? "Open in the browser" : "Open in Vaultr")
+          .child(ev.kind === "url" ? "Open in the browser" : ev.kind === "outside" ? "Open outside Herdr" : "Open in Vaultr")
           .child(div().text_color(t.dim).child("o"))))
       .when(Boolean(link), (el) => el.child(div().id("cc-ev-link").text_size(12).text_color(t.accent).cursor_pointer()
         .hover((s) => s.text_color(t.foreground))
-        .tooltip(ev.kind === "url" ? ev.url : ev.path ?? "Not in the vault")
+        .tooltip(ev.kind === "url" ? ev.url : ev.kind === "outside" ? ev.file : ev.path ?? "Not in the vault")
         .on_click((_e, cx) => this.open(cx))
         .child(link)));
     const out = [head];
@@ -1357,6 +1562,7 @@ export default class CommandCentr extends View {
       out.push(TextView.markdown(`cc-raw-${row.key}`, "```\n" + i.raw + "\n```").selectable(true));
     } else if (ev.kind === "none") out.push(note("This Item has no Evidence link."));
     else if (ev.kind === "url") out.push(note(`Opens in the browser: ${ev.url}`));
+    else if (ev.kind === "outside") out.push(v_flex().gap(2).child(note(`Outside your Roots: ${ev.file}`, t.muted)).child(note("o opens it outside Herdr")));
     else if (ev.kind === "missing") out.push(v_flex().gap(2).child(note(`Evidence not found: ${ev.link}`, t.muted)).child(note("o opens the Register in Vaultr")));
     else if (ev.kind === "loading") {
       out.push(h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
@@ -1364,9 +1570,17 @@ export default class CommandCentr extends View {
     } else if (ev.kind === "section") {
       if (ev.notice) out.push(note(ev.notice, t.working));
       ev.blocks.forEach((b, n) => out.push(TextView.markdown(`cc-md-${ev.version}-${n}`, b).selectable(true)
-        .on_link_click((url, cx) => this.follow(url, ev.path, cx))));
+        .on_link_click((url, cx) => this.follow(url, ev, cx))));
     }
     return out;
+  }
+
+  // The Evidence head's Register line: its path below the vault, or with two or more Roots
+  // "<root> · <path below its docs>" (E5).
+  regLine(reg, ev) {
+    if (this.rootList.length < 2) return ev.reg;
+    const root = this.rootOf(reg.root);
+    return `${reg.root} · ${(root && below(reg.path, root.docs)) || ev.reg}`;
   }
 
   // What changed since the user last looked (E5 item 3): each changed field's old value in t.dim and its
@@ -1581,8 +1795,15 @@ export default class CommandCentr extends View {
     const key = ([k, what]) => h_flex().gap(8).items_start()
       .child(div().flex_none().w(HELP_KEY_W).font_semibold().text_color(t.accent).child(k))
       .child(div().flex_1().min_w(0).text_color(t.muted).child(what));
-    const vault = this.vault ? base(this.vault) : "no vault";
-    const live = this.vault && !this.error;
+    // One Root: its vault, as before. Several: how many, and how many cannot be read (E8).
+    const n = this.rootList.length;
+    const one = n === 1 ? this.rootList[0] : null;
+    const missing = this.missingRoots().length;
+    const regs = `${this.registers.size} ${this.registers.size === 1 ? "register" : "registers"}`;
+    const label = n > 1 ? `${n} roots · ${regs}${missing ? ` · ${missing} missing` : ""}` : `${one ? base(one.vault) : "no vault"} · ${regs}`;
+    const tip = n > 1 ? `${this.rootList.map((r) => `${r.name}: ${r.docs}`).join("\n")}\nListed in ${rootsPath()} (v)`
+      : one ? `${one.vault}\nChoose another vault (v)` : "Choose the vault (v)";
+    const live = this.ready();
     const narrow = this.narrow();
     // ? replaces the footer line with every key, by group, on t.raised (patterns 8.8).
     const help = h_flex().id("cc-help").flex_none().items_start().px(12).pt(8).pb(10).gap(20)
@@ -1600,16 +1821,21 @@ export default class CommandCentr extends View {
           : h_flex().flex_1().min_w(0).gap(9).items_center().when(narrow, (el) => el.flex_wrap()).when(!narrow, (el) => el.overflow_hidden())
             .children(this.help ? [hint(["?", "hide keys", "help"])] : live ? (this.pane ? PANE_CORE : CORE).map(hint) : [hint(["v", "vault", "vault"]), hint(["?", "keys", "help"])]))
         .child(div().id("cc-vault").flex_none().cursor_pointer().hover((s) => s.text_color(t.foreground))
-          .tooltip(this.vault ? `${this.vault}\nChoose another vault (v)` : "Choose the vault (v)")
+          .tooltip(tip)
           .on_click((_e, cx) => this.chooseVault(cx))
-          .child(`${vault} · ${this.registers.size} ${this.registers.size === 1 ? "register" : "registers"}`)));
+          .child(label)));
   }
 
   render(cx) {
     const t = theme();
     // Another copy chose a vault (the settings, when there is no roots.json).
-    if (!checking() && this.roots && this.configured() !== this.vault) this.start(this.configured(), cx);
-    if (this.polling && !this.poll && win()?.visible) this.resumePoll(cx);
+    if (!checking() && this.roots && !this.roots.file && configured() !== this.settingVault) {
+      this.settingVault = configured();
+      this.reload(cx, true, true);
+    }
+    this.loading = !this.roots || [...this.groups.values()].some((g) => g.loading);
+    for (const g of this.groups.values()) if (g.polling && !g.poll && !g.dead && win()?.visible) this.resumePoll(g, cx);
+    if (this.rootsPolling && !this.rootsPoll && win()?.visible) this.resumeRootsPoll(cx);
     // The Vaultr this copy opened has closed: take the keyboard back (TF1).
     if (this.vaultrOpen != null && vaultrClosed() !== this.vaultrOpen) {
       this.vaultrOpen = null;
@@ -1631,14 +1857,20 @@ export default class CommandCentr extends View {
         if (this.search.value()) cx.spawn(async (cx) => { this.syncSearch(); cx.notify(); });
       }
     }
-    this.v = this.state ? view(regs, this.state, this.ticket, this.folded, (r, i) => this.unseen(r, i)) : { rows: [], items: [], total: 0, empty: null };
+    const roots = { roots: this.rootList.length, missing: this.missingRoots().length };
+    this.v = this.state ? view(regs, this.state, this.ticket, this.folded, (r, i) => this.unseen(r, i), roots) : { rows: [], items: [], total: 0, empty: null, blank: false };
     if (!this.v.items.some((r) => r.key === this.sel)) {
-      // A settled Item the filter now hides: its neighbour. Otherwise the cursor start.
-      this.sel = this.v.items.some((r) => r.key === this.after) ? this.after : cursorStart(this.v, this.ticket);
+      // A Register a roots.json change walked again: the same Item by { root, ticket, code }. A settled
+      // Item the filter now hides: its neighbour. Otherwise the cursor start.
+      const r = this.restore;
+      const back = r && this.v.items.find((x) => x.reg.root === r.root && x.reg.ticket === r.ticket && x.item.code === r.code);
+      if (back) this.restore = null;
+      this.sel = back ? back.key : this.v.items.some((x) => x.key === this.after) ? this.after : cursorStart(this.v, this.ticket);
       const at = this.v.rows.findIndex((r) => r.key === this.sel);
       if (at >= 0) this.listScroll.scroll_to_item(at);
     }
     this.after = null;
+    if (!this.loading) this.restore = null;
     if (this.reveal) {
       const at = this.v.rows.findIndex((r) => r.key === this.reveal);
       if (at >= 0) this.listScroll.scroll_to_item(at);
@@ -1668,7 +1900,7 @@ export default class CommandCentr extends View {
     return v_flex().id("command-centr").key_context("CommandCentr").track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_action("command-centr::Escape", (_e, cx) => this.escape(cx))
-      .on_action("command-centr::Tab", (_e, cx) => { if (this.typing && !this.ask) { this.handle.focus(); cx.notify(); return; } if (this.ask) { if (this.ask.kind === "talk") this.toggleTalkList(cx); return; } if (this.pane) this.toList(cx); else if (this.vault && !this.error) this.toPane(cx); })
+      .on_action("command-centr::Tab", (_e, cx) => { if (this.typing && !this.ask) { this.handle.focus(); cx.notify(); return; } if (this.ask) { if (this.ask.kind === "talk") this.toggleTalkList(cx); return; } if (this.pane) this.toList(cx); else if (this.ready()) this.toPane(cx); })
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .on_mouse_down("right", (e, cx) => {
         const key = this.menuFor;
@@ -1680,7 +1912,7 @@ export default class CommandCentr extends View {
       })
       .size_full().bg(surface).text_color(t.foreground).text_size(13)
       .child(this.header(t))
-      .when(Boolean(this.banner), (el) => el.child(this.bannerRow(t)))
+      .when(Boolean(this.shownBanner()), (el) => el.child(this.bannerRow(t)))
       .child(body)
       .child(this.ask ? this.askStrip(t) : this.footer(t))
       .when(Boolean(this.menu), (el) => el.child(this.menuPopup(t)));
