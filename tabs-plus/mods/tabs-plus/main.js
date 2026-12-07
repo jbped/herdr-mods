@@ -1,6 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand, appHome, readTextFile } from "herdr";
+import { wayfindrReview, reviewTooltip, reviewBadge } from "./review.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -24,13 +25,6 @@ function wayfindrKeeperToWake(tree, copies, now) {
   if (!block || typeof block.id !== "string" || !block.hidden) return null;
   const fresh = Object.values(copies && typeof copies === "object" ? copies : {}).some(at => typeof at === "number" && now - at < 30000);
   return fresh ? null : block.id;
-}
-
-// Wayfindr's Review count (wayfindr.review: { profile, count, at, until }), or null when the key is absent, malformed
-// or past until: shared values persist across restarts, and until keeps an old count from showing without a keeper.
-function wayfindrReview(v, now) {
-  if (!v || typeof v !== "object" || !Number.isInteger(v.count) || v.count < 1 || typeof v.until !== "number" || now > v.until) return null;
-  return { count: v.count, profile: String(v.profile ?? "") };
 }
 
 const WIDE = { "wingman-review": 960, "wingman-edit": 960, "wingman-changes": 960, vaultr: 520 }; // a first width for panels that want more than the panel's default
@@ -169,9 +163,9 @@ export default class Tabs extends View {
         .text_size(12).bg(wfOn ? t.selected : t.chrome).text_color(wfOn ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => run("mod.open", { name: "wayfindr" }))
         .child(svg("mods/wayfindr/wayfindr.svg").size(14)).child("Wayfindr")
-        .when(Boolean(review), el => el.tooltip(`${review.count} Pull Requests wait for your review in ${review.profile} (ctrl-shift-j)`)
+        .when(Boolean(review), el => el.tooltip(reviewTooltip(review))
           .child(h_flex().id("wayfindr-review").h(16).px(5).flex_none().items_center().rounded(4).bg(t.accent)
-            .text_size(10.5).font_semibold().text_color(t.accent_foreground).child(review.count > 99 ? "99+" : String(review.count))))))
+            .text_size(10.5).font_semibold().text_color(t.accent_foreground).child(reviewBadge(review.count))))))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs-plus/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs-plus/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs-plus/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
