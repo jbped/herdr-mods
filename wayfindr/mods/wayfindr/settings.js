@@ -1,3 +1,5 @@
+import { validWatchName, watchError, watchErrors, MAX_WATCH } from "./config.js";
+
 // Settings edits to wayfindr.json (#17). Pure: no Herdr imports. Each function takes the raw config
 // and returns a changed copy, so the original stays as read. Only the named Profile changes.
 const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b); // case-insensitive in any engine
@@ -93,6 +95,23 @@ export function toggleRepo(raw, profileName, accountId, repo) {
     if (f.mode === "all") throw new Error("Choose Selected or Ignored first");
     const list = f[f.mode];
     f[f.mode] = list.includes(repo) ? list.filter((r) => r !== repo) : [...list, repo].sort(byName);
+  });
+}
+
+// Watches or unwatches one repo (#101), the list kept sorted. Names match without regard to case. The field
+// goes when the list empties. An invalid name, a 31st, or a list needing too many searches is refused.
+export function toggleWatch(raw, profileName, accountId, repo) {
+  return edit(raw, profileName, (p) => {
+    const a = (p.accounts ?? []).find((x) => x.id === accountId);
+    if (!a) throw new Error(`No account "${accountId}"`);
+    const where = `profiles.${profileName}.accounts[${p.accounts.indexOf(a)}]`;
+    const list = Array.isArray(a.watch) ? a.watch : [];
+    const has = list.some((r) => String(r).toLowerCase() === String(repo).toLowerCase());
+    if (!has && (!validWatchName(a.provider, repo) || list.length >= MAX_WATCH)) throw new Error(watchError(where));
+    const next = has ? list.filter((r) => String(r).toLowerCase() !== String(repo).toLowerCase()) : [...list, repo].sort(byName);
+    if (next.length) a.watch = next; else delete a.watch;
+    const errors = watchErrors(a, where);
+    if (errors.length) throw new Error(errors[0]);
   });
 }
 

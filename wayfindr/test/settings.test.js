@@ -202,3 +202,38 @@ test("removeRepo removes the Repo and its id from every Board", () => {
   assert.equal(r0.profiles.p.repos.length, 2);
   assert.throws(() => e.removeRepo(r0, "p", "nope"), /No repo "nope"/);
 });
+
+// Watched repos (#101)
+test("toggleWatch adds names sorted, removes them, and drops the field when it empties", () => {
+  let r = e.toggleWatch(raw(), "work", "gh", "o/web");
+  r = e.toggleWatch(r, "work", "gh", "O/api");
+  r = e.toggleWatch(r, "work", "gh", "o/Zed");
+  assert.deepEqual(r.profiles.work.accounts[0].watch, ["O/api", "o/web", "o/Zed"]);
+  valid(r);
+  r = e.toggleWatch(r, "work", "gh", "o/web");
+  assert.deepEqual(r.profiles.work.accounts[0].watch, ["O/api", "o/Zed"]);
+  r = e.toggleWatch(e.toggleWatch(r, "work", "gh", "o/api"), "work", "gh", "o/zed"); // case ignored
+  assert.equal("watch" in r.profiles.work.accounts[0], false);
+  assert.deepEqual(r.profiles.home, raw().profiles.home);
+});
+
+test("toggleWatch on Azure takes project/repo names", () => {
+  const r = e.toggleWatch(raw(), "work", "ado", "My Proj/web");
+  assert.deepEqual(r.profiles.work.accounts[1].watch, ["My Proj/web"]);
+  valid(r);
+});
+
+test("toggleWatch refuses an invalid name, a 31st, and a list needing too many searches", () => {
+  const err = /profiles\.work\.accounts\[0\]\.watch: a list of up to 30 "owner\/name" \(GitHub\) or "project\/repo" \(Azure\) names/;
+  assert.throws(() => e.toggleWatch(raw(), "work", "gh", "o/web repo:x"), err);
+  assert.throws(() => e.toggleWatch(raw(), "work", "gh", "web"), err);
+  assert.throws(() => e.toggleWatch(raw(), "work", "ado", "/web"), /accounts\[1\]\.watch/);
+  const full = raw();
+  full.profiles.work.accounts[0].watch = Array.from({ length: 30 }, (_, i) => `o/r${String(i).padStart(2, "0")}`);
+  assert.throws(() => e.toggleWatch(full, "work", "gh", "o/zz"), err);
+  assert.equal(e.toggleWatch(full, "work", "gh", "o/r00").profiles.work.accounts[0].watch.length, 29);
+  const long = raw();
+  long.profiles.work.accounts[0].watch = Array.from({ length: 16 }, (_, i) => `some-organisation-name/a-fairly-long-repository-name-${String(i).padStart(2, "0")}`);
+  assert.throws(() => e.toggleWatch(long, "work", "gh", "some-organisation-name/a-fairly-long-repository-name-99"), /need more than 8 searches/);
+  assert.throws(() => e.toggleWatch(raw(), "work", "nope", "o/web"), /No account/);
+});
