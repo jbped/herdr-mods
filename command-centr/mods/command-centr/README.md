@@ -10,15 +10,22 @@ Lists the Items of each ticket's Register, the `decisions.md` that agents write 
 
 ## The vault
 
-When `~/.config/herdr-app/roots.json` exists (see Roots), Command Centr reads the `vault` folder of its Fallback root, and the settings below are not read. A `roots.json` that does not parse keeps the vault read before it and shows "roots.json is not valid (line 2, column 13): …". With no fallback, or two, the first Root laid out by repo stands in, with a banner. `r` reads `roots.json` again, and `v` names the file instead of opening the picker. Command Centr does not write `roots.json`.
+When `~/.config/herdr-app/roots.json` exists (see Roots), Command Centr reads every Root it lists, and the settings below are not read. It reads the file at open, on `r`, and when the file changes (see Following the files). `v` names the file instead of opening the picker. Command Centr does not write `roots.json`. Its banners:
 
-With no `roots.json`, Command Centr reads the folder in Herdr's shared state `command-centr.vault`, else Vaultr's `vaultr.vault`. With neither, it says "No vault set. Press v to choose your Obsidian vault folder." `v`, the vault name at the bottom right, or the `command-centr.vault` command opens the system's folder picker and saves the choice as `command-centr.vault`, so every copy reads the same vault.
+| When | Banner |
+|---|---|
+| The file does not parse | roots.json is not valid (line 2, column 13): <message>. Using the last good Roots. Fix <path>. The Roots read before stay. |
+| No Fallback root, or two | roots.json has no fallback Root, so the skill can't log outside a home. Fix <path>. |
+| A `version` above 1 | roots.json is version 2; this Command Centr reads version 1 fields only. |
+| A Root's docs folder is missing | <root>: docs folder not found. Fix it in <path>. (with several: "2 Roots' docs folders not found: a, b. …") |
+
+With no `roots.json`, Command Centr reads one Root: the folder in Herdr's shared state `command-centr.vault`, else Vaultr's `vaultr.vault`, as the vault, with its `docs` folder as the Root's docs when there is one, else the vault itself. With neither, it says "No vault set. Press v to choose your Obsidian vault folder." `v`, the vault name at the bottom right, or the `command-centr.vault` command opens the system's folder picker and saves the choice as `command-centr.vault`, so every copy reads the same vault.
 
 The folder must be inside your home folder. Herdr only lets a mod read files there. In WSL mode (Herdr 0.1.19, This computer in a WSL distro) that is your Windows home: Herdr lists only Windows folders there, so the vault must be on a Windows drive (`C:/…` or `/mnt/c/…`). A vault only Linux has, such as one under `/home/…`, shows "Cannot read <vault>: … is outside every granted read root".
 
 ## Registers
 
-At open it walks the vault, skipping dot folders and `node_modules`, and reads every file named `decisions.md` in a ticket folder: a ticket id of 1 to 6 digits without a leading zero, a hyphen, then a lowercase letter or digit (`73-decision-skill`, `51234-dup-check`). A folder named for a date (`2026-11`, `2026-11-16-plan`, a month of 01 to 12) is not a ticket folder, so `5123-24-hour-clock` is ticket 5123. The rule is `TICKET_FOLDER` in `register.js`, which the `decision` skill shares. The ticket id is the folder's leading digits and the repo is the folder above it. A front matter `ticket:` that disagrees shows in the ticket heading's tooltip.
+At open it walks each Root's vault, skipping dot folders and `node_modules`, and reads every `decisions.md` the Root's layout places below its `docs`: `<docs>/<repo>/<ticket folder>/decisions.md` laid out by repo (the vault), `<docs>/<ticket folder>/decisions.md` flat (a home repo). A ticket folder is a ticket id of 1 to 6 digits without a leading zero, a hyphen, then a lowercase letter or digit (`73-decision-skill`, `51234-dup-check`). A folder named for a date (`2026-11`, `2026-11-16-plan`, a month of 01 to 12) is not a ticket folder, so `5123-24-hour-clock` is ticket 5123. The rule is `TICKET_FOLDER` in `register.js`, which the `decision` skill shares. The ticket id is the folder's leading digits. The repo is the folder above it, or in a flat Root the Register's front matter `repo:`. A front matter `ticket:` that disagrees shows in the ticket heading's tooltip.
 
 A row is an Item when its first cell is a Code (`^[A-Z]\d+$`). Cells split on `|` that is not escaped (`\|`) and not inside a closed `[[…]]` or a closed backtick span, so `[[note#Heading\|alias]]` is one cell. A `[[` or backtick with no closer protects nothing, so the pipe after `see [[note` still splits. Every other line is ignored. An Item it cannot read is listed dimmed with the first reason:
 
@@ -37,9 +44,10 @@ Unreadable Items show under every Status filter, so nothing in the file is hidde
 - **This ticket.** The focused space's ticket. The candidates are every ticket id in its branch's `/` segments (`feature/73-x`, any case after the hyphen: `40999-Update-2`), then in its folder's and its panes' live folders' segments (the walk's rule), in order. The first candidate that matches a Register wins. A Register matches by id and repo: the space's repo is any segment of its folder or its panes' folders equal to the Register's repo folder name. An id of 1 to 3 digits matches only a Register in the space's repo, so issue 14 of one repo never shows in another repo's space. An id of 4 to 6 digits matches its one Register in any repo, and when several repos hold it the space's repo picks one. With none of them in the space, This ticket lists them all. It starts with the Status filter at All.
 - **All tickets.** Every Register, starting at Open, so it lists every ticket with an open Item. It is the default when the space names no ticket, and then `a` does nothing and the scope chip says "This space names no ticket."
 - Each scope keeps its own Status filter. The type toggles apply to both. When the focused space changes ticket, Command Centr starts again on that ticket.
-- Order: tickets by id, newest first; then Questions, Risks, Options, Decisions, Findings (unknown letters last, under Other); then the Code's number.
+- Order: tickets by id, newest first, then by Root name (one id in two Roots is two headings); then Questions, Risks, Options, Decisions, Findings (unknown letters last, under Other); then the Code's number.
 - The header counts the open Items in scope, whatever the filters, then " · N Q/R unseen" for the open questions and risks in scope that are unseen. That part is left out when N is 0.
 - `u` lists only unseen Items. Like the Status filter, each scope keeps its own.
+- **Every Root.** With two or more Roots the list holds every Root's Registers. Each ticket heading shows its Root's name as a chip after the slug, the Evidence pane's Register line reads "<root> · <path below its docs>", and the footer reads "3 roots · 40 registers", with " · 1 missing" when a Root's docs folder or vault cannot be read. This ticket's scope chip names a Home root's Register by its Root, "51236 · home-a", and the Fallback root's by its repo, as before. With one Root none of this shows. A ticket that names a Register in two Roots lists both in This ticket: the Focused view, which picks the space's Root, comes later.
 
 ## Search
 
@@ -64,7 +72,7 @@ The Evidence cell is read as the first of:
 | `[text](https://…)` or a bare `http(s)://` URL | a web link |
 | anything else, such as `specs/spec.md#Heading` | a path to a note |
 
-A note resolves as Vaultr resolves a link: a path from the vault root, then from the Register's folder, then the base name anywhere in the vault. When several notes share the base name, the one under the Register's ticket folder wins, then the first in path order.
+A note resolves as Vaultr resolves a link, in the Register's own Root's vault: a path from the vault root, then from the Register's folder, then the base name anywhere in the vault. When several notes share the base name, the one under the Register's ticket folder wins, then the first in path order. An absolute path not found there resolves in the Root whose vault holds it, the deepest first. An absolute `.md` path in no Root's vault is outside: the pane says "Outside your Roots: <path>" and "o opens it outside Herdr", and `o` opens it with the system's default app when the file exists. Nothing but an existing `.md` file is opened that way.
 
 What it shows:
 
@@ -81,7 +89,7 @@ What it shows:
 
 The section is Markdown, with Obsidian's wikilinks, callouts, `==highlights==` and `%%comments%%` turned into plain Markdown. Images show as links, not pictures. A link in the section opens its note in Vaultr, or an `http:` or `https:` page in the browser. Any other link, such as `file:`, is not opened, and the banner says "Not opened: file links are blocked."
 
-`o`, the button and a click on the Evidence link open the note in Vaultr as a dialog (1100px by 85%), at the note's top. When Vaultr closes, by its ✕ or Escape, Command Centr has the keyboard again. When the note is not found, or the Item has no Evidence, they open the Register. A web link opens in the default browser. Without Vaultr in `mods/`, the banner says "Vaultr is not installed."
+`o`, the button and a click on the Evidence link open the note in Vaultr as a dialog (1100px by 85%), at the note's top, on the vault of the note's Root. The dialog gets the vault and the note as its own props, so a docked Vaultr and Vaultr's `vaultr.vault` never change. When Vaultr closes, by its ✕ or Escape, Command Centr has the keyboard again. When the note is not found, or the Item has no Evidence, they open the Register. A web link opens in the default browser. Without Vaultr in `mods/`, the banner says "Vaultr is not installed."
 
 A note is read only when its Item is selected. The last 20 are kept, and one is read again when the watch reports it changed.
 
@@ -157,15 +165,17 @@ Command Centr keeps the copy of each Item you last looked at: `localStorage` key
 - An Item with no stored copy is new. One whose Status, date or sentence differs from its copy is changed. Both carry a 6px `accent` dot before the Code.
 - The selected Item shows a "Changed since you looked" box under its sentence, with each changed field's old value ("was") and its value now. A new Item shows "New since you looked." instead.
 - An Item is stored as seen when the cursor leaves it, on `m` (the selected Item, or the row menu's Mark seen) and `M` (every Item shown), and when Command Centr writes it with `s`, `n` or `x`, so its own changes carry no dot.
-- The very first run (no baseline recorded) stores every Item of every Register as seen, shows no dots, and records the baseline in the key `seen:baseline`. After that, a Register that appears (a new ticket's `decisions.md`) shows all its Items as new. A store kept from before the baseline key existed counts as no baseline: that run is silent too.
+- The very first run (no baseline recorded) waits for every Root's walk, then stores every Item of every Register as seen, shows no dots, and records the baseline in the key `seen:baseline`. After that, a Register that appears (a new ticket's `decisions.md`) shows all its Items as new. A store kept from before the baseline key existed counts as no baseline: that run is silent too.
 - Unreadable rows never carry a dot.
 - When `localStorage` fails to read or write, Command Centr shows the view without the lost marks. It never stops on it.
 
 ## Following the files
 
-One `watchFolder` on the vault. Changes are collected for 300 ms, so an agent's burst of writes is read once. A changed Register is read again, and a changed note is dropped from the Evidence kept read. A new `decisions.md`, a new or removed note, a changed folder or a whole-vault change walks the vault again. A deleted Register leaves the list. Changes inside `.obsidian/` and `.git/` are ignored.
+One `watchFolder` per vault folder: Roots that share a vault share its walk, its name index and its watch. Changes are collected for 300 ms, so an agent's burst of writes is read once. A changed Register is read again, and a changed note is dropped from the Evidence kept read. A new `decisions.md`, a new or removed note, a changed folder or a whole-vault change walks that vault again. A deleted Register leaves the list. Changes inside `.obsidian/` and `.git/` are ignored.
 
-When the watch is refused (Linux with more than 4096 folders, or Herdr's 64-folder limit), a banner says "<vault> is too big to watch. Command Centr checks every 10 seconds." It then reads the known Registers again every 10 seconds while the window is visible. `r` walks the vault again to find new ones.
+`roots.json`: Herdr cannot watch one file, so Command Centr watches the app folder and drops every change but the file's. A change, collected for 300 ms, reads the file again, walks only the Roots it added or whose `docs`, `vault` or `layout` changed, and drops the Roots it removed. A rename walks nothing. The selected Item stays selected, found again by its Root, ticket and Code when its Register was walked again. When the app folder's watch is refused, the file is read every 10 seconds while the window is visible.
+
+When a vault's watch is refused (Linux with more than 4096 folders, or Herdr's 64-folder limit, of which the app folder takes one and the vaults at most 63), a banner says "<vault> is too big to watch. Command Centr checks every 10 seconds." It then reads that vault's known Registers again every 10 seconds while the window is visible. `r` reads `roots.json` and walks every vault again to find new ones.
 
 In WSL mode a vault under `/mnt/<drive>/` is read as `<DRIVE>:/…`, the form Herdr lists, and is watched. A vault only Linux has is not supported: Herdr 0.1.19 does not let it list such a folder, and the banner shows its read error (see The vault).
 
@@ -231,8 +241,11 @@ The footer shows `j/k move · / search · s settle · x supersede · n new · t 
 | When | It says |
 |---|---|
 | No vault | No vault set. Press v to choose your Obsidian vault folder. |
-| The vault cannot be read | Cannot read <vault>: <message>, and "v to choose another" |
-| No Register in the vault | No decisions.md in the vault yet. Agents create one with the decision skill. |
+| `roots.json` gives no Root | No Roots to read. Fix <path>. |
+| The vault cannot be read (one Root) | Cannot read <vault>: <message>, and "v to choose another" |
+| The one Root's docs folder is missing | Cannot read <docs>: the docs folder is not found, and "v to choose another" |
+| Every Root of two or more is missing | None of your Roots can be read. Check their docs folders in roots.json. (in `muted`, with no search field) |
+| No Register in the vault | No decisions.md in the vault yet. Agents create one with the decision skill. (two or more Roots: in any Root) |
 | This ticket's Register has no Items | No Items in <ticket> yet. |
 | The Status filter hides everything | Nothing open. Press f to show all. (or settled, superseded) |
 | The type toggles hide everything | No <types> here. Press escape to show every type. (All tickets: Press Escape to return to open Items.) |
@@ -242,7 +255,7 @@ The footer shows `j/k move · / search · s settle · x supersede · n new · t 
 
 ## Roots
 
-`~/.config/herdr-app/roots.json` lists every Root, a docs folder that holds Registers. One is the Fallback root, the vault with Registers at `<repo>/<id>-<slug>/decisions.md`. Every other is a Home root: a home repo's docs folder with one flat `<id>-<slug>/` folder per ticket, whatever repos it spans, and the product repos it covers. The `decision` skill reads every field. Command Centr reads only the Fallback root for now.
+`~/.config/herdr-app/roots.json` lists every Root, a docs folder that holds Registers. One is the Fallback root, the vault with Registers at `<repo>/<id>-<slug>/decisions.md`. Every other is a Home root: a home repo's docs folder with one flat `<id>-<slug>/` folder per ticket, whatever repos it spans, and the product repos it covers. The `decision` skill reads every field. Command Centr reads every Root's `docs` by its `layout`, and its `vault` for Evidence. It does not use `home` and `repos` yet.
 
 ```json
 {
@@ -366,5 +379,5 @@ A session hook that prints the ticket's open Items at start is the person's own.
 - The Evidence scrolls by blocks (a paragraph, a list, a code block). A block taller than the pane is passed over by `j`. The mouse wheel scrolls freely.
 - Images in the Evidence show as links.
 - Registers on another machine are not read: the vault is read on this computer only.
-- Command Centr reads only the Fallback root's vault. Home roots' Registers show in Command Centr in a later version, and the skill already writes them.
+- A Root's `docs` and `vault` must be on a Windows drive or a `\\wsl.localhost\…` path for Command Centr in WSL mode: a POSIX-only path such as `/home/<user>/docs` counts as missing there, though the skill reads it.
 - In a flat Root, two folders with one id of 1 to 3 digits and no `repo:` cannot be told apart by `--repo`: add `repo:` to their Registers' front matter.
