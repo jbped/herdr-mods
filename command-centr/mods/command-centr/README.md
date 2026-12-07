@@ -10,16 +10,16 @@ Lists the Items of each ticket's Register, the `decisions.md` that agents write 
 
 ## The vault
 
-When `~/.config/herdr-app/roots.json` exists (see Roots), Command Centr reads every Root it lists, and the settings below are not read. It reads the file at open, on `r`, and when the file changes (see Following the files). `v` names the file instead of opening the picker. Command Centr does not write `roots.json`. Its banners:
+When `~/.config/herdr-app/roots.json` exists (see Roots), Command Centr reads every Root it lists, and the settings below are not read. It reads the file at open, on `r`, and when the file changes (see Following the files). The Roots screen (`,`) changes it (see The Roots screen). Its banners:
 
 | When | Banner |
 |---|---|
-| The file does not parse | roots.json is not valid (line 2, column 13): <message>. Using the last good Roots. Fix <path>. The Roots read before stay. |
-| No Fallback root, or two | roots.json has no fallback Root, so the skill can't log outside a home. Fix <path>. |
+| The file does not parse | roots.json is not valid (line 2, column 13): <message>. Using the last good Roots. Press , then o to open it. The Roots read before stay. |
+| No Fallback root, or two | roots.json has no fallback Root. The skill can't log outside a home. Press , to pick one. (with two: "has 2 fallback Roots: a, b") |
 | A `version` above 1 | roots.json is version 2; this Command Centr reads version 1 fields only. |
-| A Root's docs folder is missing | <root>: docs folder not found. Fix it in <path>. (with several: "2 Roots' docs folders not found: a, b. …") |
+| A Root's docs folder is missing | <root>: docs folder not found. Press , to fix it. (with several: "2 Roots' docs folders not found: a, b. Press , to fix them.") |
 
-With no `roots.json`, Command Centr reads one Root: the folder in Herdr's shared state `command-centr.vault`, else Vaultr's `vaultr.vault`, as the vault, with its `docs` folder as the Root's docs when there is one, else the vault itself. With neither, it says "No vault set. Press v to choose your Obsidian vault folder." `v`, the vault name at the bottom right, or the `command-centr.vault` command opens the system's folder picker and saves the choice as `command-centr.vault`, so every copy reads the same vault.
+With no `roots.json`, Command Centr reads one Root: the folder in Herdr's shared state `command-centr.vault`, else Vaultr's `vaultr.vault`, as the vault, with its `docs` folder as the Root's docs when there is one, else the vault itself. With neither, it says "No Roots yet. Press , to choose the docs folder your decisions live in." The first change saved in the Roots screen writes `roots.json`, with the old setting's vault as the Fallback root (docs `<vault>/docs` when that folder exists, else the vault, and `vault` the vault), and from then on the settings are not read. Command Centr never writes `roots.json` on its own.
 
 The folder must be inside your home folder. Herdr only lets a mod read files there. In WSL mode (Herdr 0.1.19, This computer in a WSL distro) that is your Windows home: Herdr lists only Windows folders there, so the vault must be on a Windows drive (`C:/…` or `/mnt/c/…`). A vault only Linux has, such as one under `/home/…`, shows "Cannot read <vault>: … is outside every granted read root".
 
@@ -190,13 +190,13 @@ A Register that cannot be read shows the banner "Cannot read decisions.md in <ti
 | A tab | `tab.new {"name": "Command Centr", "mod": "command-centr"}` |
 | Beside the focused pane | `pane.split {"direction": "right", "mod": "command-centr"}` |
 
-All three are in the palette as "Command Centr: Open", "Command Centr: Open in a tab" and "Command Centr: Open beside this pane". The palette also has "Command Centr: Reload" (`command-centr.reload`) and "Command Centr: Choose vault" (`command-centr.vault`), which act on the copy that is showing. Every copy opens without props.
+All three are in the palette as "Command Centr: Open", "Command Centr: Open in a tab" and "Command Centr: Open beside this pane". The palette also has "Command Centr: Reload" (`command-centr.reload`) and "Command Centr: Roots" (`command-centr.roots`, the Roots screen), which act on the copy that is showing. Every copy opens without props.
 
 ## Keys
 
 The keys work while Command Centr has the keyboard and the search field does not. While the Evidence has it, `j`, `k`, `space` and the page keys scroll the Evidence instead, and the footer says so.
 
-The footer shows `j/k move · / search · s settle · x supersede · n new · t talk · o open · a scope · f filter · ? keys`, or the Evidence's keys while it has the keyboard. Each hint can be clicked and does what its key does: `j/k` moves down a row, `j/k scroll` scrolls down, `space page` pages down. `?` replaces that line with a panel on `raised` listing every key and mouse action in groups, with a clickable "? hide keys".
+The footer shows `j/k move · / search · s settle · x supersede · n new · t talk · o open · a scope · f filter · , roots · ? keys`, or the Evidence's keys while it has the keyboard. Each hint can be clicked and does what its key does: `j/k` moves down a row, `j/k scroll` scrolls down, `space page` pages down. `?` replaces that line with a panel on `raised` listing every key and mouse action in groups, with a clickable "? hide keys".
 
 | Key | Action |
 |---|---|
@@ -231,8 +231,8 @@ The footer shows `j/k move · / search · s settle · x supersede · n new · t 
 | `m` | mark the selected Item seen |
 | `M` | mark every shown Item seen |
 | `shift-q` `shift-r` `shift-o` `shift-d` `shift-f` | hide or show questions, risks, options, decisions, findings |
-| `r` | read the vault again |
-| `v` | choose the vault |
+| `r` | read `roots.json` and every vault again |
+| `,` / `v` | the Roots screen (`v`, kept from "choose the vault", is not in the legend) |
 | `?` | show or hide the list of every key |
 | `q` | close (the dialog only) |
 | `escape` | close the row menu, else step back in the ask (then close it), else the search field's escape, else back to the list from the Evidence, else hide the key list, else clear the search, else return the filters to the scope's default (This ticket: All; All tickets: Open; every type shown, unseen off), else close (the dialog only). Escape on the default view closes at once. |
@@ -242,11 +242,11 @@ The footer shows `j/k move · / search · s settle · x supersede · n new · t 
 
 | When | It says |
 |---|---|
-| No vault | No vault set. Press v to choose your Obsidian vault folder. |
-| `roots.json` gives no Root | No Roots to read. Fix <path>. |
-| The vault cannot be read (one Root) | Cannot read <vault>: <message>, and "v to choose another" |
-| The one Root's docs folder is missing | Cannot read <docs>: the docs folder is not found, and "v to choose another" |
-| Every Root of two or more is missing | None of your Roots can be read. Check their docs folders in roots.json. (in `muted`, with no search field) |
+| No `roots.json` and no vault setting | No Roots yet. Press , to choose the docs folder your decisions live in. |
+| `roots.json` gives no Root | No Roots to read. Press , to check roots.json. |
+| The vault cannot be read (one Root) | Cannot read <vault>: <message>, and "Press , to check your Roots." |
+| The one Root's docs folder is missing | Cannot read <docs>: the docs folder is not found, and "Press , to check your Roots." |
+| Every Root of two or more is missing | None of your Roots can be read. Press , to check them. (in `muted`, with no search field) |
 | No Register in the vault | No decisions.md in the vault yet. Agents create one with the decision skill. (two or more Roots: in any Root) |
 | This ticket's Register has no Items | No Items in <ticket> yet. |
 | Focused, and the focused Root has no Register | No decisions.md in <root> yet. Agents create one with the decision skill. Press 2 to see every Root. |
@@ -283,6 +283,47 @@ The footer shows `j/k move · / search · s settle · x supersede · n new · t 
 | `repos` | Covered repos: the main checkouts of the product repos. | `[]` |
 
 A path may be written `C:/x`, `C:\x`, `/mnt/c/x`, `\\wsl.localhost\<distro>\x` or as a POSIX path. Each reader turns it into the form its own files take, and compares them by one key (`pathKey` in `roots.js`). A file that does not parse is refused whole. A Root with a bad field, a duplicate name, or a `docs` inside another Root's `docs` is skipped with its error, and the rest work. A repo two Roots list is a warning. Unknown keys are kept for a later writer.
+
+## The Roots screen
+
+`,`, `v`, a click on the Root label at the bottom right, or the palette's "Command Centr: Roots" replaces the list and the Evidence with the Roots screen, under a header that reads "Command Centr · Roots" and the Root count. `escape` or `q` returns to the Items with their selection as it was.
+
+On the left, one row per entry in `roots.json`, in file order: a dot (`done` readable, `blocked` it does not read or its docs folder is missing, `working` not readable from Herdr), the name, then "fallback", the layout ("flat" or "by repo") and its Register count. On the right, the selected Root's Name, Docs, Vault, Home, Layout and Fallback, each path in full in a tooltip. A flat Root also lists its Covered repos, each with its folder name and path, "not found" in `working` when the folder is gone, and "also in <root>" in `working` when another Root lists it too (the skill asks which Root there). Under them are "Add repo n" (flat Roots only) and "Remove x". The detail starts with the Root's error when it does not read, "Docs folder not found: <path>. Press enter on Docs to choose it again." when its docs folder is missing, and "Command Centr can't list <path> in WSL mode. …" for a POSIX-only docs path.
+
+| Key | Action |
+|---|---|
+| `j` / `k`, `g` / `G` | move in the list, or in the detail's rows |
+| `enter` / `l` / `right` | into the detail; in the detail, edit the field |
+| `h` / `left` / `tab` | back to the list (`tab` from the list goes into the detail) |
+| `n` | in the list: a new Root (pick its docs folder, then name it); in the detail: a new Covered repo |
+| `x` | on a repo row: remove the repo; else remove the Root, after a confirm |
+| `f2` | rename the Root |
+| `p` | make the Root the fallback |
+| `o` | open `roots.json` in the system's default app |
+| `r` | read `roots.json` again, and ask again which repo folders exist |
+| `?` | every Roots key |
+| `escape` / `q` | back to the Items (narrow, from the detail: back to the list first) |
+| right-click a Root | its menu: Rename, Make fallback, Remove, Open roots.json |
+
+A click on a Root selects it, a click on a field edits it, and each button does what its key does.
+
+- **Name** (`enter` or `f2`): a prompt prefilled with the name, in the footer's place. A name is 1 to 32 lowercase letters, digits or `-`, unused by another Root. A refused name keeps the prompt open with why.
+- **Docs, Vault, Home** (`enter`): the system's folder picker. The folder is stored in the drive form (`C:/x`) on Windows.
+- **Layout** (`enter`): flat and by repo switch. When the Root holds Registers it asks first: "<root> holds 12 Registers laid out flat. Switch to by repo?" / "They will stop showing until they move."
+- **Fallback** (`enter`, `p`, or "Make fallback p"): this Root becomes the one fallback, and the Root that was is marked `false`.
+- **A new Root** (`n` in the list): the folder picker, "Choose the docs folder", then the name prompt prefilled with the home folder's name, lowercased. Its layout is by repo when the folder holds `<a>/<id>-<slug>/decisions.md` and no `<id>-<slug>/decisions.md`, else flat. With no fallback yet it becomes the fallback.
+- **A new repo** (`n` in a flat Root's detail): the folder picker. `git rev-parse --show-toplevel --git-common-dir` turns a worktree into its main checkout ("Stored C:/dev/<repo>, the main checkout of the worktree you picked.") and a folder inside a repo into the repo's top. A folder git does not know is stored as picked.
+- **Remove** (`x`): a repo goes with no ask, since one pick adds it back. A Root asks first, "Remove the Root <name>?" / "Its folder and Registers stay on disk. Command Centr and the skill stop reading them.", with `y` or `enter` to remove and `n` or `escape` to keep it. The Fallback root cannot be removed: "Make another Root the fallback first."
+
+Every change is one `writeTextFile(roots.json, text, expected)`: the file as the screen read it, with only the changed field replaced, so unknown keys and the order stay, in 2-space JSON with the file's own line ending. A change that would make a Root that reads stop reading (a used name, a `docs` inside another Root's, a `vault` that does not hold `docs`) is refused with why, and nothing is written. When the file changed on disk since it was read, the write is refused, the file is read again, the selection stays, and the banner says "roots.json changed on disk. Your change was not saved. Press <key> again." A save says what it did in a `done` banner. With no `roots.json` yet, the first save writes it, with the old vault setting as the Fallback root plus the change, and says "Created roots.json with <vault> as your fallback Root."
+
+| State | It shows |
+|---|---|
+| Reading | "Reading roots.json…" with the spinner |
+| No file, an old vault setting | one row "vault (from your old setting)", and "No roots.json yet. Your vault is the only Root. Press n to add a home repo's docs folder." |
+| No file, no setting | "No Roots yet. Press n to choose the docs folder your decisions live in." |
+| The file does not parse | the last good Roots, dimmed and read-only, with the file's banner; every edit key and button is off ("Fix roots.json first (o opens it).") |
+| Narrow (under 620px) | the list and the detail take turns, with "← Back to Roots" |
 
 ## Agent skill
 
@@ -384,4 +425,6 @@ A session hook that prints the ticket's open Items at start is the person's own.
 - Images in the Evidence show as links.
 - Registers on another machine are not read: the vault is read on this computer only.
 - A Root's `docs` and `vault` must be on a Windows drive or a `\\wsl.localhost\…` path for Command Centr in WSL mode: a POSIX-only path such as `/home/<user>/docs` counts as missing there, though the skill reads it.
+- The Roots screen asks before removing a Root in Command Centr's own strip, not in Herdr's shipped confirm dialog: closed by Cancel or Escape, that dialog tells the mod nothing, so the keyboard did not come back.
+- Moving a Root's Registers when its layout switches is not done: they stop showing until they are moved by hand.
 - In a flat Root, two folders with one id of 1 to 3 digits and no `repo:` cannot be told apart by `--repo`: add `repo:` to their Registers' front matter.
