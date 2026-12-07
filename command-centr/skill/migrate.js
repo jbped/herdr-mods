@@ -14,15 +14,14 @@
 import { join, posix } from "node:path";
 import { parse, TICKET_FOLDER } from "../mods/command-centr/register.js";
 import { classify, makeIndex, resolve } from "../mods/command-centr/evidence.js";
+import { below } from "../mods/command-centr/roots.js";
 
 export const REGISTER = "decisions.md";
 
 const slash = (p) => p.replace(/\\/g, "/");
 const at = (base, rel) => (rel ? join(base, ...rel.split("/")) : base);
-const relTo = (base, path) => {
-  const b = slash(base).replace(/\/$/, ""), p = slash(path);
-  return p === b ? "" : p.startsWith(b + "/") ? p.slice(b.length + 1) : null;
-};
+// path below base, as within compares paths (a drive path in any case), or null.
+const relTo = (base, path) => below(path, base);
 
 // Every folder, file and link below dir: { dirs, files, links }, relative paths in walk order.
 // skip(name) leaves out a folder and everything below it.
@@ -64,22 +63,85 @@ const inside = (file, folderRel) => file.toLowerCase().startsWith(folderRel.toLo
 // Every wikilink and Markdown link in a note's text, as written.
 const linksIn = (text) => [...text.matchAll(/!?\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\([^)\n]+\)/g)].map((m) => m[0]);
 
+// The file's lines (s: its bytes as latin1): { text, eol, end }, text decoded as parse decodes it,
+// end the byte offset where the line's text ends.
+function linesOf(s) {
+  const out = [];
+  let start = 0;
+  while (start <= s.length) {
+    const nl = s.indexOf("\n", start);
+    const end = nl < 0 ? s.length : nl;
+    const cr = nl > start && s[nl - 1] === "\r";
+    const raw = s.slice(start, cr ? end - 1 : end);
+    out.push({ text: Buffer.from(raw, "latin1").toString("utf8"), eol: nl < 0 ? "" : cr ? "\r\n" : "\n", end: start + raw.length });
+    if (nl < 0) break;
+    start = nl + 1;
+  }
+  return out;
+}
+
+// The front matter as parse (register.js frontMatter) finds it: the first line is "---" once trimmed,
+// and it runs to the next such line or the end. -> { lines, close } (close: lines.length when
+// it never closes), or null.
+function frontOf(s) {
+  const lines = linesOf(s);
+  if (lines[0].text.trim() !== "---") return null;
+  let close = 1;
+  while (close < lines.length && lines[close].text.trim() !== "---") close++;
+  return { lines, close };
+}
+
+// A front matter line's key as parse reads it, or null.
+const keyOf = (text) => /^([A-Za-z_][\w-]*):/.exec(text)?.[1] ?? null;
+
 // The bytes of the copied Register: the source's, with "repo: <repo>" after its front matter's type: line
-// (where a new flat Register has it), else at the end of its front matter, else in a new front matter.
-// Unchanged when it already has a repo: line or there is no repo. Every other byte is kept.
+// (where a new flat Register has it), ended as that line is, else at the end of its front matter, else
+// in a new front matter. The front matter is found as parse finds it (a BOM, spaces around ---).
+// Unchanged when parse reads a repo key in it already, or there is no repo. Every other byte is kept.
 export function withRepo(bytes, repo) {
   if (!repo) return bytes;
   const s = bytes.toString("latin1");
-  const m = /^---(\r?\n)([\s\S]*?)(\r?\n)---[ \t]*(?:\r?\n|$)/.exec(s);
-  // The front matter's own line ending, else the file's.
-  const eol = m ? m[1] : s.includes("\r\n") ? "\r\n" : "\n";
-  const line = Buffer.from(`repo: ${repo}${eol}`, "utf8");
-  if (!m) return Buffer.concat([Buffer.from(`---${eol}`), line, Buffer.from(`---${eol}`), bytes]);
-  const front = m[2], start = 3 + m[1].length;
-  if (/^repo\s*:/m.test(front)) return bytes;
-  const type = /^type\s*:.*$/m.exec(front);
-  const cut = type ? start + type.index + type[0].length + m[1].length : start + front.length + m[3].length;
-  return Buffer.concat([bytes.subarray(0, cut), line, bytes.subarray(cut)]);
+  const bom = s.startsWith("\xEF\xBB\xBF") ? 3 : 0;
+  const fileEol = s.includes("\r\n") ? "\r\n" : "\n";
+  const fm = frontOf(s);
+  const insert = (at, text) => Buffer.concat([bytes.subarray(0, at), Buffer.from(text, "utf8"), bytes.subarray(at)]);
+  if (!fm) return insert(bom, `---${fileEol}repo: ${repo}${fileEol}---${fileEol}`);
+  const body = fm.lines.slice(1, fm.close);
+  if (body.some((l) => keyOf(l.text) === "repo")) return bytes;
+  // After the type: line, else after the last line of the front matter (the opening --- when it is empty).
+  const after = body.find((l) => keyOf(l.text) === "type") ?? fm.lines[fm.close - 1];
+  const eol = after.eol || (fm.lines.find((l) => l.eol)?.eol ?? fileEol);
+  return after.eol ? insert(after.end + after.eol.length, `repo: ${repo}${eol}`) : insert(after.end, `${eol}repo: ${repo}`);
+}
+
+// Whether copy is source with only a repo: <repo> line added, checked with the reader, not withRepo:
+// parse(copy) reads the source's front matter plus repo, every Item row is the same bytes, and the copy
+// is the source with one run of bytes added, which is "repo: <repo>" and its line ending, or a new front
+// matter holding only it. -> null when it is, else why not.
+export function repoAdded(source, copy, repo) {
+  if (!repo) return same(source, copy) ? null : "differs";
+  const a = parse(source.toString("utf8"), ""), b = parse(copy.toString("utf8"), "");
+  const want = { ...a.front, repo: repo.trim() };
+  if (a.front.repo != null) return same(source, copy) ? null : "differs";
+  const keys = (o) => JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
+  if (keys(b.front) !== keys(want)) return `its front matter reads ${JSON.stringify(b.front)}, not the source's with repo: ${repo}`;
+  // The file's BOM stays first, so a row on the source's first line loses it in the copy.
+  const rows = (r) => r.items.map((i) => (i.line === 0 ? r.lines[0].replace(/^\uFEFF/, "") : r.lines[i.line]));
+  if (JSON.stringify(rows(a)) !== JSON.stringify(rows(b))) return "its Item rows differ from the source's";
+  // One run of bytes added at some place at: copy[0, at) and copy[at + added, end) are the source's.
+  // pre and post are the longest common start and end, so at runs over [source.length - post, pre].
+  const added = copy.length - source.length;
+  if (added <= 0) return "differs";
+  let pre = 0;
+  while (pre < source.length && source[pre] === copy[pre]) pre++;
+  let post = 0;
+  while (post < source.length && source[source.length - 1 - post] === copy[copy.length - 1 - post]) post++;
+  const ok = new Set([`repo: ${repo}\n`, `repo: ${repo}\r\n`, `\nrepo: ${repo}`, `\r\nrepo: ${repo}`,
+    `---\nrepo: ${repo}\n---\n`, `---\r\nrepo: ${repo}\r\n---\r\n`]);
+  for (let at = source.length - post; at <= pre; at++) {
+    if (ok.has(copy.subarray(at, at + added).toString("utf8"))) return null;
+  }
+  return "differs";
 }
 
 const same = (a, b) => a != null && b != null && Buffer.compare(a, b) === 0;
@@ -104,7 +166,7 @@ export function plan(fs, { ticket, from, to, folder, repo }) {
   const sourceRel = relTo(from.vault, folder);
   const regRel = `${sourceRel}/${REGISTER}`;
   const links = [];
-  if (register) {
+  if (register && sourceRel != null) {
     const byLink = new Map();
     for (const i of parse(fs.read(at(folder, REGISTER)).toString("utf8"), regRel).items) {
       if (!i.ok) continue;
@@ -120,7 +182,7 @@ export function plan(fs, { ticket, from, to, folder, repo }) {
     links.push(...byLink.values());
   }
   const inbound = [];
-  for (const note of vaultFiles) {
+  for (const note of sourceRel == null ? [] : vaultFiles) {
     if (!/\.md$/i.test(note) || inside(note, sourceRel)) continue;
     for (const link of linksIn(fs.read(at(from.vault, note)).toString("utf8"))) {
       const cell = classify(link);
@@ -149,7 +211,8 @@ export function plan(fs, { ticket, from, to, folder, repo }) {
     state = differs.length ? "differs" : missing || tree.dirs.some((d) => fs.kind(at(target, d)) !== "dir") ? "partial" : "same";
   }
   let stop = null;
-  if (fs.kind(to.docs) !== "dir") stop = `${to.name}'s docs folder ${to.docs} does not exist`;
+  if (sourceRel == null) stop = `${folder} is not inside ${from.name}'s vault ${from.vault}`;
+  else if (fs.kind(to.docs) !== "dir") stop = `${to.name}'s docs folder ${to.docs} does not exist`;
   else if (state === "differs") stop = `${target} exists and differs from the source:\n${[...new Set(differs)].join("\n")}`;
   else {
     const short = ticket.length <= 3;
@@ -193,8 +256,8 @@ export function readBack(fs, p) {
     if (src == null) { bad.push({ path: f.path, why: "gone from the source" }); continue; }
     const got = readOr(fs, at(p.target, f.path));
     if (got == null) { bad.push({ path: f.path, why: "missing" }); continue; }
-    const want = f.path === REGISTER ? withRepo(src, p.repo) : src;
-    if (!same(got, want)) bad.push({ path: f.path, why: "differs" });
+    const why = f.path === REGISTER ? repoAdded(src, got, p.repo) : same(got, src) ? null : "differs";
+    if (why) bad.push({ path: f.path, why });
   }
   const ok = p.links.filter((l) => l.state === "ok");
   if (ok.length && p.targetRel != null) {
