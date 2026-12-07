@@ -1,0 +1,206 @@
+// Roots as data: the folders that hold Registers, listed in ~/.config/herdr-app/roots.json. Pure, so
+// node can test it, and the decision skill imports it as it imports register.js.
+// One Root is the Fallback root (today's vault, <repo>/<id>-<slug>/). Every other Root is a Home root:
+// a home repo's docs folder with one flat <id>-<slug>/ folder per ticket, and the product repos it covers.
+
+export const ROOTS_VERSION = 1;
+const NAME = /^[a-z0-9-]{1,32}$/;
+const LAYOUTS = ["repo", "flat"];
+
+// A path as one comparable key per place: backslashes become "/", C:/x and /mnt/c/x both become c:/x
+// (lowercased whole: Windows drives ignore case), \\wsl.localhost\<distro>\x and \\wsl$\<distro>\x
+// become /x, POSIX paths keep their case, and a trailing "/" goes.
+export function pathKey(path) {
+  let s = String(path ?? "").trim().replace(/\\/g, "/");
+  s = s.replace(/^\/\/\?\//, ""); // a Windows long path, //?/C:/x
+  const unc = s.startsWith("//");
+  s = (unc ? "/" : "") + s.replace(/\/{2,}/g, "/");
+  const wsl = /^\/\/(?:wsl\.localhost|wsl\$)\/[^/]+(\/.*)?$/i.exec(s);
+  if (wsl) s = wsl[1] ?? "/";
+  else {
+    const mnt = /^\/mnt\/([a-z])(\/.*)?$/i.exec(s);
+    if (mnt) s = `${mnt[1]}:${mnt[2] ?? ""}`;
+    if (/^[a-z]:/i.test(s) || s.startsWith("//")) s = s.toLowerCase();
+  }
+  if (s.length > 1) s = s.replace(/\/+$/, "");
+  return s;
+}
+
+// True when path is top or a folder below it.
+export function within(path, top) {
+  const k = pathKey(path), t = pathKey(top);
+  return k === t || k.startsWith(t.endsWith("/") ? t : `${t}/`);
+}
+
+// An absolute path in any form a person writes: C:/x, C:\x, /x, \\server\x.
+export const isAbsolute = (p) => typeof p === "string" && /^(?:[a-z]:[\\/]|[\\/])/i.test(p.trim());
+
+// The folder above a path, in the path's own form: C:/dev/home/docs -> C:/dev/home.
+export function parentOf(path) {
+  const s = String(path).replace(/[\\/]+$/, "");
+  const at = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+  return at <= 0 ? s : s.slice(0, at);
+}
+
+// A path in the form this reader's fs opens. platform: "windows", "wsl" or another (Linux, macOS).
+// Under WSL a drive path becomes /mnt/<drive>/ and \\wsl.localhost\<distro>\x becomes /x. On Windows
+// /mnt/<drive>/x becomes <DRIVE>:/x. Every other path stays.
+export function localPath(path, platform) {
+  const s = String(path ?? "").trim();
+  if (platform === "wsl") {
+    const drive = /^([a-z]):(?:[\\/](.*))?$/i.exec(s);
+    if (drive) {
+      const rest = (drive[2] ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+      return `/mnt/${drive[1].toLowerCase()}${rest ? `/${rest}` : ""}`;
+    }
+    const wsl = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/][^\\/]+([\\/].*)?$/i.exec(s);
+    if (wsl) return (wsl[1] ?? "/").replace(/\\/g, "/");
+    return s;
+  }
+  if (platform === "windows") {
+    const mnt = /^\/mnt\/([a-z])(?:\/(.*))?$/i.exec(s);
+    if (mnt) return `${mnt[1].toUpperCase()}:/${(mnt[2] ?? "").replace(/\/+$/, "")}`;
+  }
+  return s;
+}
+
+// The line and column of a JSON.parse error, from the position the engine names, else the end.
+function jsonWhere(text, message) {
+  const m = /position (\d+)/.exec(message);
+  const at = m ? Math.min(Number(m[1]), text.length) : text.length;
+  const before = text.slice(0, at).split(/\r?\n/);
+  return { line: before.length, column: before.at(-1).length + 1 };
+}
+
+// One Root entry -> the Root with its defaults, or a string saying what is wrong.
+function readRoot(raw, index) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "not an object";
+  const { name, docs } = raw;
+  if (typeof name !== "string" || !NAME.test(name)) return `name ${JSON.stringify(name ?? null)} is not 1 to 32 lowercase letters, digits or -`;
+  if (!isAbsolute(docs)) return `docs ${JSON.stringify(docs ?? null)} is not an absolute path`;
+  const layout = raw.layout ?? "flat";
+  if (!LAYOUTS.includes(layout)) return `layout ${JSON.stringify(layout)} is not repo or flat`;
+  const vault = raw.vault ?? docs;
+  if (!isAbsolute(vault) || !within(docs, vault)) return `vault ${JSON.stringify(vault)} does not hold docs`;
+  if (raw.home != null && !isAbsolute(raw.home)) return `home ${JSON.stringify(raw.home)} is not an absolute path`;
+  const repos = raw.repos ?? [];
+  if (!Array.isArray(repos) || !repos.every(isAbsolute)) return "repos is not a list of absolute paths";
+  if (raw.fallback != null && typeof raw.fallback !== "boolean") return "fallback is not true or false";
+  const home = raw.home ?? (layout === "flat" ? parentOf(docs) : null);
+  return { name, docs, vault, home, layout, fallback: raw.fallback === true, repos: [...repos], index };
+}
+
+// roots.json's text -> { ok: false, error: { message, line, column } } when the whole file is refused, else
+// { ok: true, data, version, newer, roots, errors, fallback, problem, warnings }:
+// data: the parsed object, unknown keys kept, for a write. roots: the Roots that work, in file order.
+// errors: { index, name, message } for each Root skipped. fallback: the one Fallback root, or null.
+// problem: why there is no single fallback, or null. warnings: a repo listed by two Roots.
+export function parseRoots(text) {
+  let data;
+  try { data = JSON.parse(String(text).replace(/^\uFEFF/, "")); }
+  catch (e) { return { ok: false, error: { message: e.message, ...jsonWhere(String(text), e.message) } }; }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return { ok: false, error: { message: "roots.json is not an object", line: 1, column: 1 } };
+  if (!Array.isArray(data.roots)) return { ok: false, error: { message: "\"roots\" is not a list", line: 1, column: 1 } };
+  const version = data.version ?? ROOTS_VERSION;
+  const errors = [];
+  const read = [];
+  const names = new Set();
+  data.roots.forEach((raw, index) => {
+    const r = readRoot(raw, index);
+    const name = typeof raw?.name === "string" ? raw.name : null;
+    if (typeof r === "string") { errors.push({ index, name, message: r }); return; }
+    if (names.has(r.name)) { errors.push({ index, name, message: `the name ${r.name} is used twice` }); return; }
+    names.add(r.name);
+    read.push(r);
+  });
+  // A docs inside another Root's docs would have its Registers read twice: the inner one, or the
+  // later of two equal ones, is skipped.
+  const roots = read.filter((r, n) => {
+    const outer = read.find((o, m) => m !== n && (pathKey(o.docs) === pathKey(r.docs) ? m < n : within(r.docs, o.docs)));
+    if (outer) errors.push({ index: r.index, name: r.name, message: `docs is inside the Root ${outer.name}'s docs` });
+    return !outer;
+  });
+  errors.sort((a, b) => a.index - b.index);
+  const fallbacks = roots.filter((r) => r.fallback);
+  const problem = fallbacks.length === 1 ? null
+    : fallbacks.length ? `${fallbacks.length} fallback Roots: ${fallbacks.map((r) => r.name).join(", ")}` : "no fallback Root";
+  const warnings = [];
+  const seen = new Map();
+  for (const r of roots) {
+    for (const repo of r.repos) {
+      const k = pathKey(repo);
+      const first = seen.get(k);
+      if (first && first !== r.name) warnings.push(`${repo} is listed by ${first} and ${r.name}`);
+      else seen.set(k, r.name);
+    }
+  }
+  return {
+    ok: true, data, version, newer: typeof version === "number" && version > ROOTS_VERSION,
+    roots, errors, fallback: fallbacks.length === 1 ? fallbacks[0] : null, problem, warnings,
+  };
+}
+
+// The parsed object as roots.json's text: 2-space indentation, the file's own line ending, unknown keys kept.
+export function rootsText(data, eol = "\n") {
+  return JSON.stringify(data, null, 2).replace(/\n/g, eol) + eol;
+}
+
+// --- Picking a Root (Q46). place: { cwd, repoTop, commonTop }, commonTop the main checkout's folder. ---
+
+// Steps 1 and 2: the Root whose home holds the place, else the Root that covers its repo. At each step
+// the deepest match wins; two at the same depth tie.
+// -> { kind: "root", root, step, why } | { kind: "tie", step, candidates } | null
+export function placeRoot(place, roots) {
+  const { cwd, commonTop } = place;
+  const depth = (top) => {
+    if (!top) return -1;
+    if (cwd && within(cwd, top)) return pathKey(top).length;
+    if (commonTop && pathKey(commonTop) === pathKey(top)) return pathKey(top).length;
+    return -1;
+  };
+  const steps = [
+    [1, (r) => [[r.home, `home ${r.home}`]]],
+    [2, (r) => r.repos.map((p) => [p, `covers ${p}`])],
+  ];
+  for (const [step, tops] of steps) {
+    let best = -1, hits = [];
+    for (const r of roots) {
+      for (const [top, why] of tops(r)) {
+        const d = depth(top);
+        if (d < 0 || d < best) continue;
+        if (d > best) { best = d; hits = []; }
+        if (!hits.some((h) => h.root === r)) hits.push({ root: r, why });
+      }
+    }
+    if (hits.length === 1) return { kind: "root", root: hits[0].root, step, why: hits[0].why };
+    if (hits.length > 1) return { kind: "tie", step, candidates: hits.map((h) => h.root) };
+  }
+  return null;
+}
+
+// The Root a place writes a ticket to. ticketIn(root, how) says whether a Root holds the ticket, how
+// being "picked" (steps 1, 2), "other" (step 3, a Home root the place did not pick) or "fallback".
+// -> { kind: "root", root, step, why, note? }   step 1 to 4
+//  | { kind: "tie", step, candidates }          ask the person, then --root
+//  | { kind: "elsewhere", root, step, why, others }  D7: the picked Home root lacks it, others hold it
+//  | { kind: "none" }                            no Root matches and there is no fallback
+export function pickRoot(place, roots, ticketIn = () => false, fallback = roots.find((r) => r.fallback) ?? null) {
+  const inFallback = (not) => fallback && fallback !== not && ticketIn(fallback, "fallback");
+  const homes = roots.filter((r) => r !== fallback);
+  const at = placeRoot(place, roots);
+  if (at?.kind === "tie") return at;
+  if (at) {
+    const { root } = at;
+    if (ticketIn(root, root === fallback ? "fallback" : "picked")) {
+      return inFallback(root) ? { ...at, note: `also in ${fallback.name}: migrate` } : at;
+    }
+    const others = homes.filter((r) => r !== root && ticketIn(r, "other"));
+    if (others.length) return { kind: "elsewhere", root, step: at.step, why: at.why, others };
+    if (inFallback(root)) return { kind: "root", root: fallback, step: 4, why: `${root.name} (step ${at.step}: ${at.why}) has no folder for it`, note: `in ${fallback.name}, not ${root.name}: migrate` };
+    return at;
+  }
+  const holders = homes.filter((r) => ticketIn(r, "other"));
+  if (holders.length === 1) return { kind: "root", root: holders[0], step: 3, why: "holds the ticket" };
+  if (holders.length > 1) return { kind: "tie", step: 3, candidates: holders };
+  return fallback ? { kind: "root", root: fallback, step: 4, why: "fallback" } : { kind: "none" };
+}

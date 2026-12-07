@@ -37,12 +37,14 @@ export const branchTickets = (s) => ids(s, TICKET_BRANCH);
 export const ticketOf = (s) => pathTickets(s)[0] ?? null;
 
 // A Register's path -> { ticket, repo, folder }, or null when its folder is not a ticket folder.
-export function registerPlace(path) {
+// layout is its Root's: "repo" (<repo>/<id>-<slug>/, the repo is the folder above) or "flat"
+// (<id>-<slug>/, the repo is the front matter's repo:, which parse fills in, else null).
+export function registerPlace(path, layout = "repo") {
   const parts = slash(path).split("/");
   const folder = parts.at(-2) ?? "";
   const m = TICKET_FOLDER.exec(folder);
   if (!m) return null;
-  return { ticket: m[1], repo: parts.at(-3) ?? "", folder };
+  return { ticket: m[1], repo: layout === "flat" ? null : parts.at(-3) ?? "", folder };
 }
 
 // Where a span that opens at s[i] (a backtick or [[) closes: the index after its closer, or -1 when it
@@ -142,14 +144,15 @@ function frontMatter(lines) {
   return out;
 }
 
-// text: the file's content. path: where it was read, with "/" or "\" between folders.
+// text: the file's content. path: where it was read, with "/" or "\" between folders. layout: its
+// Root's, as registerPlace takes it.
 // -> { path, ticket, repo, folder, front, eol, lines, items, tableEnd }
 // items: { code, letter, num, status, by, date, text, evidence, line, ok: true }
 //      | { code, letter, num, line, raw, ok: false, problem }
 // line is the zero-based line index. tableEnd is the line index after the last row of the
 // table that holds the last Item (the end of the first table when there are no Items).
-export function parse(text, path) {
-  const place = registerPlace(path) ?? { ticket: "", repo: "", folder: "" };
+export function parse(text, path, layout = "repo") {
+  const place = registerPlace(path, layout) ?? { ticket: "", repo: "", folder: "" };
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
   const items = [];
@@ -182,7 +185,9 @@ export function parse(text, path) {
     if (i < 0) tableEnd = lines.length;
     else { while (isRow(i + 1)) i++; tableEnd = i + 1; }
   }
-  return { path, ...place, front: frontMatter(lines), eol, lines, items, tableEnd };
+  const front = frontMatter(lines);
+  if (layout === "flat" && place.ticket) place.repo = front.repo || null;
+  return { path, ...place, front, eol, lines, items, tableEnd };
 }
 
 // Where each cell of a table row sits in the line: [start, end) of the text between two pipes,
