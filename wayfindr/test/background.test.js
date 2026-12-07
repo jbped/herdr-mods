@@ -146,6 +146,12 @@ test("D17: a capped previous list drops next rows without createdAt", () => {
   assert.deepEqual(run(prev, next).recent.map((x) => x.pr.key), ["k0"]);
 });
 
+test("D17: a capped previous list with no dated row counts nothing as new (R11)", () => {
+  const prev = [{ ...w(acct(), [{ ...rpr(1), createdAt: null }, { ...rpr(2), createdAt: "bad" }]), more: { mine: 0, needsReview: 0, recent: 5 } }];
+  const next = [{ ...prev[0], recent: [...prev[0].recent, { ...rpr(3), createdAt: "2020-01-01T00:00:00Z" }, dated(0), rpr(4)] }];
+  assert.deepEqual(run(prev, next).recent, []);
+});
+
 test("D17: an uncapped previous list keeps the plain rule, older rows and rows without createdAt toast", () => {
   const prev = capped(range(1, 5), 0);
   const next = [{ ...prev[0], recent: [...range(1, 5).map(dated), dated(500), rpr(200)] }];
@@ -205,4 +211,41 @@ test("fetchPrList: a fetch replaced before it lands (a Profile switch) returns n
   });
   assert.equal(done, null);
   assert.deepEqual(parts, []);
+});
+
+// R8 (rereview 2 RF2): a fetch started while another is loading takes the last list that landed as its baseline.
+import { startPrFetch } from "../mods/wayfindr/background.js";
+
+test("startPrFetch: the baseline is the landed list, and a loading state keeps it beside its parts", () => {
+  const p0 = [w(acct([pr(1)]))];
+  const a = startPrFetch({ status: "ok", data: p0, at: 5 }, 9);
+  assert.equal(a.prev, p0);
+  assert.deepEqual(a.loading, { status: "loading", data: p0, at: 5, tried: 9, landed: p0 });
+  const b = startPrFetch({ ...a.loading, data: [w(acct([pr(1), pr(2)]))] }, 10);
+  assert.equal(b.prev, p0);
+  assert.equal(b.loading.landed, p0);
+  assert.deepEqual(startPrFetch({ status: "cached", data: p0, at: 5 }, 9).prev, p0);
+  assert.equal(startPrFetch(null, 9).prev, null);
+  assert.equal(startPrFetch({ status: "loading", data: null, at: null, tried: 1, landed: null }, 9).prev, null);
+});
+
+test("fetchPrList: fetch B started while fetch A's parts have landed still toasts A's new PR once", async () => {
+  const p0 = [w(acct([pr(1)])), w(acct([pr(9)], [], "b"))];
+  const a1 = w(acct([pr(1), pr(2)])); // fetch A's Account a, with new k2
+  const state = { prs: { status: "ok", data: p0, at: 1 } };
+  let seq = 0;
+  const begin = (load) => {
+    const mine = ++seq, { prev, loading } = startPrFetch(state.prs, seq);
+    state.prs = loading;
+    return fetchPrList({ prev, order: ["a", "b"], notifications: on, current: () => seq === mine,
+      onPart: (data) => { state.prs = { ...state.prs, data }; }, load });
+  };
+  const da = deferred(), db = deferred();
+  const a = begin(async (onAccount) => { onAccount(a1); await da.p; return [a1, p0[1]]; });
+  assert.equal(state.prs.data[0], a1); // A's part landed in the loading state
+  const b = begin(async (onAccount) => { await db.p; onAccount(a1); return [a1, p0[1]]; });
+  da.resolve(); db.resolve();
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.equal(ra, null);
+  assert.deepEqual(rb.toasts.map((x) => x.prs), [["k2"]]);
 });

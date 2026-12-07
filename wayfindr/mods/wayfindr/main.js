@@ -20,7 +20,7 @@ import { sameRepo, scanRoots } from "./clones.js";
 import { diffRows, longestLine, loadBranchDiff, firstWorktree, branchScope } from "./prdiff.js";
 import { groupFiles, viewedKey, applyViewed, threadsOn, unplacedThreads, barePath } from "./prfiles.js";
 import { COMMENTS_DIR, parseComments, commentsOn, coveredRows, openAt, extendOpen, saveComment, removeComment, linesOf, rowOf, verdictsFor, verdictLabel, canPost, toReview, confirmText } from "./prcomments.js";
-import { newItems, toastsFor, fetchPrList } from "./background.js";
+import { newItems, toastsFor, fetchPrList, startPrFetch } from "./background.js";
 import { byColumn, byRepo, initials, trackColumns, can, repoFilter, moveTarget, NO_COLUMN } from "./providers/contract.js";
 import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, recordedPanes, remakePlan } from "./panes.js";
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, due, POLL_MS, cachedOpened, withOpened, prunedOpened, withPaneOpened, mergeOpened } from "./cache.js";
@@ -1389,14 +1389,15 @@ export default class Wayfindr extends View {
 
   // One request per Account. Accounts that fail show their error and the rest still list (D19). Each Account's
   // rows show as they land, in the Profile's Account order, the others' kept from the last list until theirs come.
-  // Only the newest fetch toasts and replaces the list (T2 RF2); the toasts diff against the list before it (fetchPrList).
+  // Only the newest fetch toasts and replaces the list (#102); the toasts diff against the last list that landed (startPrFetch).
   fetchPrs(cx) {
-    const prev = this.prs, profile = this.profile, tried = Date.now(), seq = ++this.prsSeq, since = this.openedSeq;
-    this.prs = { status: "loading", data: prev?.data ?? null, at: prev?.at ?? null, tried };
+    const profile = this.profile, tried = Date.now(), seq = ++this.prsSeq, since = this.openedSeq;
+    const { prev, loading } = startPrFetch(this.prs, tried);
+    this.prs = loading;
     const io = this.io();
     cx.spawn(async (cx) => {
       const done = await fetchPrList({
-        prev: prev?.data ?? null, order: profile.accounts.map((a) => a.id), notifications: profile.notifications,
+        prev, order: profile.accounts.map((a) => a.id), notifications: profile.notifications,
         load: (onAccount) => loadPullRequests(profile, io, undefined, onAccount),
         current: () => this.profile?.name === profile.name && this.prsSeq === seq,
         onPart: (data) => { this.prs = { ...this.prs, data }; cx.notify(); },

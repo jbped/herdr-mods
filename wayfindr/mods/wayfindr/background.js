@@ -15,11 +15,14 @@ const seenKeys = (a, newPullRequests) => {
 const created = (pr) => { const t = Date.parse(pr?.createdAt); return Number.isFinite(t) ? t : null; };
 // Next Recent rows first seen, in a repo the previous answer already watched, that don't ask for review
 // (those toast once, as a review). A previous answer without `watched` is no baseline. When the previous Recent
-// list was capped, a row it left out may be an old one coming back, so only rows created after its newest count (D17).
+// list was capped, a row it left out may be an old one coming back, so only rows created after its newest count (D17),
+// and none when it has no dated row to compare with (R11).
 function newRecent(prev, next, seen) {
   if (!Array.isArray(prev?.watched)) return [];
   const watched = new Set(prev.watched), asked = new Set((next.needsReview ?? []).map((pr) => pr.key));
-  const newest = prev.more?.recent > 0 ? Math.max(-Infinity, ...(prev.recent ?? []).map(created).filter((t) => t != null)) : null;
+  const dates = (prev.recent ?? []).map(created).filter((t) => t != null);
+  if (prev.more?.recent > 0 && !dates.length) return [];
+  const newest = prev.more?.recent > 0 ? Math.max(...dates) : null;
   return (next.recent ?? []).filter((pr) => !seen.has(pr.key) && watched.has(pr.repo) && !asked.has(pr.key)
     && (newest == null || (created(pr) ?? -Infinity) > newest));
 }
@@ -83,6 +86,18 @@ export function toastsFor(items, { maxEach = 5 } = {}) {
     out.push({ title: "Assigned to you", body: `${rest.length} more Tickets were assigned to you`, view: "board", boardId: boards.size === 1 ? rest[0].boardId : null });
   }
   return out;
+}
+
+/**
+ * The start of a Pull Request list fetch (R8): `prev` is its toast baseline, the last list that landed (ok or cached),
+ * never another fetch's parts; `loading` is the state to show meanwhile, the parts so far in `data` and the baseline
+ * kept beside them in `landed`.
+ * @param {{ status: string, data: any, at: number | null, landed?: any } | null} prs the list state now
+ * @param {number} tried
+ */
+export function startPrFetch(prs, tried) {
+  const prev = prs?.status === "loading" ? prs.landed ?? null : prs?.data ?? null;
+  return { prev, loading: { status: "loading", data: prs?.data ?? null, at: prs?.at ?? null, tried, landed: prev } };
 }
 
 /**
