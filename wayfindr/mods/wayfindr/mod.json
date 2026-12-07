@@ -7,6 +7,7 @@
     { "title": "Wayfindr: Open", "command": "mod.open", "args": { "name": "wayfindr" }, "about": "Open Wayfindr as a dialog, a tab or a pane, as the settings say; again closes the dialog or goes back from the tab (ctrl-shift-j)" },
     { "title": "Wayfindr: Close", "command": "wayfindr.close", "about": "Close the Wayfindr dialog, or go back from its tab or pane" },
     { "title": "Wayfindr: Switch Profile", "command": "wayfindr.profile", "about": "Show the next profile" },
-    { "title": "Wayfindr: Refresh", "command": "wayfindr.refresh", "about": "Reload the configuration and data" }
+    { "title": "Wayfindr: Refresh", "command": "wayfindr.refresh", "about": "Reload the configuration and data" },
+    { "title": "Wayfindr: Next review", "command": "wayfindr.nextReview", "about": "Show the next Pull Request that waits for your review (n)" }
   ]
 }
