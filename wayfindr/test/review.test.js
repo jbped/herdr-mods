@@ -55,13 +55,44 @@ test("reviewShare: the shape and until", () => {
     { profile: "work", count: 2, at: 1000, until: 1000 + 2 * 5 * 60000 + 60000 });
 });
 
-test("reviewShare: skips an unchanged value within half its span, writes after, or when profile or count change", () => {
+test("reviewShare (D18): skips an unchanged value within a quarter of its span, writes after, or when profile or count change", () => {
   const prev = reviewShare(null, { profile: "work", count: 2, now: 0, minutes: 5 }); // span 660000
-  assert.equal(reviewShare(prev, { profile: "work", count: 2, now: 329999, minutes: 5 }), null);
-  assert.equal(reviewShare(prev, { profile: "work", count: 2, now: 330000, minutes: 5 })?.at, 330000);
+  assert.equal(reviewShare(prev, { profile: "work", count: 2, now: 164999, minutes: 5 }), null);
+  assert.equal(reviewShare(prev, { profile: "work", count: 2, now: 165000, minutes: 5 })?.at, 165000);
   assert.equal(reviewShare(prev, { profile: "work", count: 3, now: 10, minutes: 5 })?.count, 3);
   assert.equal(reviewShare(prev, { profile: "home", count: 2, now: 10, minutes: 5 })?.profile, "home");
   assert.equal(reviewShare({ junk: true }, { profile: "work", count: 2, now: 10, minutes: 5 })?.count, 2);
+});
+
+test("reviewShare (D18): a steady count is rewritten at every check, so one missed check never hides it", () => {
+  for (const minutes of [1, 5, 60]) {
+    const span = minutes * 60000;
+    const first = reviewShare(null, { profile: "w", count: 2, now: 0, minutes });
+    const next = reviewShare(first, { profile: "w", count: 2, now: span, minutes });
+    assert.equal(next?.at, span); // check 1 writes
+    assert.ok(next.until > 2 * span); // and still holds past a missed check 2
+  }
+});
+
+test("reviewShare (T3 RF6): no list known writes count 0 for a new Profile, and nothing for the same one", () => {
+  const prev = reviewShare(null, { profile: "work", count: 3, now: 0, minutes: 5 });
+  assert.deepEqual(reviewShare(prev, { profile: "home", count: null, now: 10, minutes: 5 }), { profile: "home", count: 0, at: 10, until: 10 + 660000 });
+  assert.equal(reviewShare(prev, { profile: "work", count: null, now: 10, minutes: 5 }), null);
+  assert.equal(reviewShare(null, { profile: "home", count: null, now: 10, minutes: 5 })?.count, 0);
+});
+
+test("reviewWaiting (T3 RF3): when every Account fails, the count is the last whole list's, never a part-way one", () => {
+  const last = [list("A", [pr("a1", "h"), pr("a2", "h")]), list("B", [pr("b1", "h")])];
+  const err = (account) => ({ account, error: "offline" });
+  assert.equal(reviewWaiting([err("A"), list("B", [pr("b1", "h")])], {}, { last }).count, 1); // part-way: A failed
+  assert.equal(reviewWaiting([err("A"), err("B")], {}, { last }).count, 3);
+  assert.deepEqual(reviewWaiting([err("A"), err("B")], { a1: "h" }, { last }).keys, ["a2", "b1"]); // opens still drop
+  assert.equal(reviewWaiting([err("A"), err("B")], {}).count, 0);
+});
+
+test("reviewWaiting (T3 RF7): a signed-out Account's rows do not count", () => {
+  const data = [list("gh", [pr("a", "h")]), list("ado", [pr("b", "h")])];
+  assert.deepEqual(reviewWaiting(data, {}, { hidden: (id) => id === "gh" }), { count: 1, keys: ["b"] });
 });
 
 test("reviewLabel: the count, 99+ over 99", () => {

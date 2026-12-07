@@ -105,3 +105,27 @@ export function prunedOpened(cache, keys) {
   for (const [k, v] of Object.entries(cachedOpened(cache))) if (keep.has(k)) out[k] = v;
   return { ...cache, version: VERSION, opened: out };
 }
+
+// The cached list's head for `key` (Mine, Needs my review or Recent), or undefined when it isn't listed.
+function listedHead(cache, key) {
+  for (const l of Array.isArray(cache?.prs?.data) ? cache.prs.data : []) {
+    for (const f of ["mine", "needsReview", "recent"]) for (const pr of Array.isArray(l?.[f]) ? l[f] : []) if (pr?.key === key) return pr.head ?? null;
+  }
+  return undefined;
+}
+
+// A Review pane's record (T3 RF2). Its row is the one Review was pressed on, kept across restarts, so its head may be
+// old: it writes only when the cache has no entry for the key, or when the cached list's row is at the pane's head.
+export function withPaneOpened(cache, key, head) {
+  const o = cachedOpened(cache);
+  if (Object.hasOwn(o, key) && (o[key] === head || listedHead(cache, key) !== head)) return cache;
+  return withOpened(cache, { [key]: head });
+}
+
+// A list fetch's opened snapshot with the entries recorded in memory since that fetch began laid over it (T3 RF5):
+// a click while the fetch wrote keeps its dot off. `keys`: the keys recorded since.
+export function mergeOpened(snapshot, memory, keys) {
+  const out = { ...snapshot };
+  for (const k of keys) if (Object.hasOwn(memory, k)) out[k] = memory[k];
+  return out;
+}

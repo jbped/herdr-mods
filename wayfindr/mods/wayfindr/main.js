@@ -23,8 +23,7 @@ import { COMMENTS_DIR, parseComments, commentsOn, coveredRows, openAt, extendOpe
 import { newItems, toastsFor, fetchPrList } from "./background.js";
 import { byColumn, byRepo, initials, trackColumns, can, repoFilter, moveTarget, NO_COLUMN } from "./providers/contract.js";
 import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, recordedPanes, remakePlan } from "./panes.js";
-import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, due, POLL_MS } from "./cache.js";
-import { cachedOpened, withOpened, prunedOpened } from "./cache.js";
+import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, due, POLL_MS, cachedOpened, withOpened, prunedOpened, withPaneOpened, mergeOpened } from "./cache.js";
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys, listedPrs } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
 import { reviewWaiting, nextWaiting, reviewShare, reviewLabel, REVIEW_KEY } from "./review.js";
@@ -426,6 +425,8 @@ export default class Wayfindr extends View {
     this.prs = null; // { status, data: loadPullRequests()'s list, at, tried, error }
     this.prsSeq = 0; // the newest list fetch's number: an older one landing later is dropped (T2 RF2)
     this.opened = {}; // the Review chip's memory (#103): pr key -> the list row's head when last opened, from the cache
+    this.openedSeq = 0; this.openedMarks = new Map(); // key -> the recordOpened() number that last set it (T3 RF5)
+    this.prsWhole = null; // the last list that landed with no failed Account, or the cached one: the count when all fail (T3 RF3)
     this.reviewMemo = null; // { profile, data, opened, w }: reviewNow()'s last answer
     this.found = {}; // settings: account id -> { boards: { status, data, error }, repos: { ... } }
     this.statusLists = {}; // settings: board id -> { status, data, error }
@@ -552,7 +553,7 @@ export default class Wayfindr extends View {
       if (c && e?.status !== "loading" && (!e?.at || c.at > e.at)) this.boards[b.id] = { ...(e ?? {}), status: e?.status === "ok" ? "ok" : "cached", ...c };
     }
     const cp = cachedPrs(cache, prsKey(p.accounts));
-    if (cp && this.prs?.status !== "loading" && (!this.prs?.at || cp.at > this.prs.at)) this.prs = { ...(this.prs ?? {}), status: this.prs?.status === "ok" ? "ok" : "cached", ...cp };
+    if (cp && this.prs?.status !== "loading" && (!this.prs?.at || cp.at > this.prs.at)) { this.prs = { ...(this.prs ?? {}), status: this.prs?.status === "ok" ? "ok" : "cached", ...cp }; this.prsWhole = cp.data; }
     this.opened = cachedOpened(cache);
     this.publishReview();
   }
@@ -857,7 +858,7 @@ export default class Wayfindr extends View {
     this.movedRecently = {};
     this.tickets = {};
     this.prDetails = {};
-    this.prs = null;
+    this.prs = null; this.prsWhole = null;
     this.found = {};
     this.clones = null;
     this.origins = {};
@@ -894,7 +895,7 @@ export default class Wayfindr extends View {
       // The pane copy (#30) fetches only its Pull Request: no cache, no Boards, no list.
       if (this.paneFor) {
         this.fetchPrLater = false;
-        if (this.state.status === "ok" && !this.paneFor.diff) { this.recordOpened(this.paneFor.pr, cx); this.fetchPr(cx); }
+        if (this.state.status === "ok" && !this.paneFor.diff) { this.recordOpened(this.paneFor.pr, cx, { pane: true }); this.fetchPr(cx); }
         cx.notify();
         return;
       }
@@ -907,7 +908,7 @@ export default class Wayfindr extends View {
           if (c) this.boards[b.id] = { status: "cached", ...c };
         }
         const cp = cachedPrs(cache, prsKey(parsed.profile.accounts));
-        if (cp) this.prs = { status: "cached", ...cp };
+        if (cp) { this.prs = { status: "cached", ...cp }; this.prsWhole = cp.data; }
         this.opened = cachedOpened(cache);
         this.publishReview(); // on taking the lease, and after a Profile switch (#103)
         if (this.launch?.stale) this.loadLaunchCard(this.launch.ticket, cx); // Add repo saved a Repo (#59 D4)
@@ -1381,7 +1382,7 @@ export default class Wayfindr extends View {
   // rows show as they land, in the Profile's Account order, the others' kept from the last list until theirs come.
   // Only the newest fetch toasts and replaces the list (T2 RF2); the toasts diff against the list before it (fetchPrList).
   fetchPrs(cx) {
-    const prev = this.prs, profile = this.profile, tried = Date.now(), seq = ++this.prsSeq;
+    const prev = this.prs, profile = this.profile, tried = Date.now(), seq = ++this.prsSeq, since = this.openedSeq;
     this.prs = { status: "loading", data: prev?.data ?? null, at: prev?.at ?? null, tried };
     const io = this.io();
     cx.spawn(async (cx) => {
@@ -1395,16 +1396,18 @@ export default class Wayfindr extends View {
       const { data } = done, at = Date.now();
       this.announce(done.toasts, cx);
       this.prs = { status: "ok", data, at, tried };
+      if (!data.some((r) => r?.error)) this.prsWhole = data;
       cx.notify();
       await this.saveCache(profile, (c) => withPrs(c, prsKey(profile.accounts), data, at));
       await this.prunePrFiles(data);
-      await this.afterPrList(profile, data, cx);
+      await this.afterPrList(profile, data, since, cx);
     });
   }
 
   // After a list fetch (#103): the open Pull Request's opened head follows its new row, entries no longer listed go
-  // (not when an Account failed, as prunePrFiles), then the cache's opened map is the count's, and the count is shared.
-  async afterPrList(profile, data, cx) {
+  // (not when an Account failed, as prunePrFiles), then the cache's opened map is the count's, with what this copy
+  // recorded since the fetch began (`since`, an openedSeq) laid over it (T3 RF5), and the count is shared.
+  async afterPrList(profile, data, since, cx) {
     if (this.profile?.name !== profile.name || !Array.isArray(data)) return;
     const listed = listedPrs(data), sel = this.selectedPr?.pr.key ?? null, row = sel ? listed.find((r) => r.key === sel) : null;
     const prune = !data.some((r) => r?.error);
@@ -1416,40 +1419,49 @@ export default class Wayfindr extends View {
       return next;
     });
     if (this.profile?.name !== profile.name) return;
-    if (opened) this.opened = opened;
+    if (opened) this.opened = mergeOpened(opened, this.opened, [...this.openedMarks].filter(([, n]) => n > since).map(([k]) => k));
     this.publishReview();
     cx.notify();
   }
 
   // Records a Pull Request as opened at its list row's head (#103), in memory at once and in the cache. The detail's
-  // head is not used: the list is what the count compares against.
-  recordOpened(pr, cx) {
+  // head is not used: the list is what the count compares against. `pane`: a Review pane's row, which may be older
+  // than the cache's (withPaneOpened, T3 RF2); the pane keeps no count, so only the cache changes. The write is
+  // retried up to 6 times against the other copies' writes, then logged (T3 RF5).
+  recordOpened(pr, cx, { pane = false } = {}) {
     const profile = this.profile, key = pr?.key, head = pr?.head ?? null;
     if (!profile || typeof key !== "string" || checking()) return;
-    if (Object.hasOwn(this.opened, key) && this.opened[key] === head) return;
-    this.opened = { ...this.opened, [key]: head };
-    this.publishReview();
-    cx.spawn(async () => { await this.saveCache(profile, (c) => withOpened(c, { [key]: head })); });
+    if (!pane) {
+      if (Object.hasOwn(this.opened, key) && this.opened[key] === head) return;
+      this.opened = { ...this.opened, [key]: head };
+      this.openedMarks.set(key, ++this.openedSeq);
+      this.publishReview();
+    }
+    cx.spawn(async () => {
+      const ok = await this.saveCache(profile, (c) => (pane ? withPaneOpened(c, key, head) : withOpened(c, { [key]: head })), { tries: 6 });
+      if (!ok) console.log(`wayfindr: couldn't record ${key} as opened in the cache after 6 tries; the next open or list fetch writes it`);
+    });
   }
 
-  // The Review chip's count (#103): null before a list has landed. When every Account failed, the last count stays.
+  // The Review chip's count (#103): null before a list has landed. When every Account failed, the count of the last
+  // whole list stays (T3 RF3). Signed-out Accounts, which the list leaves out, don't count (T3 RF7).
   reviewNow() {
     const data = this.prs?.data ?? null, profile = this.profile?.name ?? null;
     if (!Array.isArray(data)) return null;
-    const m = this.reviewMemo;
-    if (m && m.profile === profile && m.data === data && m.opened === this.opened) return m.w;
-    let w = reviewWaiting(data, this.opened);
-    if (data.length && data.every((l) => l?.error) && m?.profile === profile && m.w) w = m.w;
-    this.reviewMemo = { profile, data, opened: this.opened, w };
+    const m = this.reviewMemo, last = this.prsWhole, signIn = this.signIn;
+    if (m && m.profile === profile && m.data === data && m.opened === this.opened && m.last === last && m.signIn === signIn) return m.w;
+    const w = reviewWaiting(data, this.opened, { last, hidden: (id) => signIn?.[id]?.ok === false });
+    this.reviewMemo = { profile, data, opened: this.opened, last, signIn, w };
     return w;
   }
 
-  // wayfindr.review (#103): written by the copy doing the model work only, skipped when nothing changed lately.
+  // wayfindr.review (#103): written by the copy doing the model work only, skipped when nothing changed lately. With
+  // no list known, a count of 0 for a new Profile (T3 RF6).
   publishReview() {
     if (!this.holdsWork() || checking()) return;
     const p = this.profile, w = this.reviewNow();
-    if (!p || !w) return;
-    const v = reviewShare(shared(REVIEW_KEY), { profile: p.name, count: w.count, now: Date.now(), minutes: p.notifications.minutes });
+    if (!p) return;
+    const v = reviewShare(shared(REVIEW_KEY), { profile: p.name, count: w?.count ?? null, now: Date.now(), minutes: p.notifications.minutes });
     if (v) setShared(REVIEW_KEY, v);
   }
 
@@ -1515,14 +1527,16 @@ export default class Wayfindr extends View {
     else if (key === "board" && this.board && stale) this.fetchBoard(this.board, cx);
   }
 
-  // Best effort: a failed write leaves the old cache, and the next refresh writes again.
-  async saveCache(profile, update) {
+  // Best effort: a failed write leaves the old cache, and the next refresh writes again. `tries`: another try each
+  // time another copy wrote in between. True when the write landed.
+  async saveCache(profile, update, { tries = 2 } = {}) {
     const path = cacheFile(appHome(), profile.name);
-    for (let i = 0; i < 2; i++) { // a second try when another copy wrote in between
+    for (let i = 0; i < tries; i++) {
       let cur = null;
       try { cur = await readTextFile(path); } catch { /* unreadable: start over */ }
-      try { await writeTextFile(path, serializeCache(update(parseCache(cur))), cur); return; } catch { /* stale snapshot */ }
+      try { await writeTextFile(path, serializeCache(update(parseCache(cur))), cur); return true; } catch { /* stale snapshot */ }
     }
+    return false;
   }
 
   // `toast`: the background path only. One warning per Account per session; the panel's card covers the rest.
