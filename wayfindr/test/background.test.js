@@ -124,3 +124,30 @@ test("toasts: reviews, then new Pull Requests, then assignments", () => {
   const out = toastsFor({ reviews: [{ account: "a", pr: pr(1) }], recent: [{ account: "a", pr: rpr(2) }], assigned: [{ boardId: "b1", ticket: t("1") }] });
   assert.deepEqual(out.map((x) => x.title), ["Review requested", "New Pull Request", "Assigned to you"]);
 });
+
+// D17 (T2 RF1): a capped previous Recent list toasts only rows created after its newest createdAt.
+const at = (n) => new Date(Date.UTC(2026, 11, 1) + n * 60000).toISOString();
+const dated = (n) => ({ ...rpr(n), createdAt: at(1000 - n) }); // k0 newest, k100 oldest
+const capped = (keys, more) => [{ ...w(acct(), keys.map(dated)), more: { mine: 0, needsReview: 0, recent: more } }];
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+
+test("D17: the review's k0..k100 trace toasts k0 once and never k100", () => {
+  const p1 = capped(range(1, 100), 1);
+  const p2 = capped(range(0, 99), 1);
+  const p3 = capped([...range(0, 49), ...range(51, 100)], 0);
+  assert.deepEqual(run(p1, p2).recent.map((x) => x.pr.key), ["k0"]);
+  assert.deepEqual(run(p2, p3).recent, []);
+  assert.deepEqual(run(p1, p3).recent.map((x) => x.pr.key), ["k0"]);
+});
+
+test("D17: a capped previous list drops next rows without createdAt", () => {
+  const prev = capped(range(1, 100), 3);
+  const next = [{ ...prev[0], recent: [{ ...rpr(200) }, dated(0)] }];
+  assert.deepEqual(run(prev, next).recent.map((x) => x.pr.key), ["k0"]);
+});
+
+test("D17: an uncapped previous list keeps the plain rule, older rows and rows without createdAt toast", () => {
+  const prev = capped(range(1, 5), 0);
+  const next = [{ ...prev[0], recent: [...range(1, 5).map(dated), dated(500), rpr(200)] }];
+  assert.deepEqual(run(prev, next).recent.map((x) => x.pr.key), ["k500", "k200"]);
+});

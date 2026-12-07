@@ -12,12 +12,16 @@ const seenKeys = (a, newPullRequests) => {
   if (newPullRequests) for (const pr of a?.recent ?? []) seen.add(pr.key);
   return seen;
 };
+const created = (pr) => { const t = Date.parse(pr?.createdAt); return Number.isFinite(t) ? t : null; };
 // Next Recent rows first seen, in a repo the previous answer already watched, that don't ask for review
-// (those toast once, as a review). A previous answer without `watched` is no baseline.
+// (those toast once, as a review). A previous answer without `watched` is no baseline. When the previous Recent
+// list was capped, a row it left out may be an old one coming back, so only rows created after its newest count (D17).
 function newRecent(prev, next, seen) {
   if (!Array.isArray(prev?.watched)) return [];
   const watched = new Set(prev.watched), asked = new Set((next.needsReview ?? []).map((pr) => pr.key));
-  return (next.recent ?? []).filter((pr) => !seen.has(pr.key) && watched.has(pr.repo) && !asked.has(pr.key));
+  const newest = prev.more?.recent > 0 ? Math.max(-Infinity, ...(prev.recent ?? []).map(created).filter((t) => t != null)) : null;
+  return (next.recent ?? []).filter((pr) => !seen.has(pr.key) && watched.has(pr.repo) && !asked.has(pr.key)
+    && (newest == null || (created(pr) ?? -Infinity) > newest));
 }
 
 // prevPrs/nextPrs: loadPullRequests() answers, prevPrs null when there is no baseline.
