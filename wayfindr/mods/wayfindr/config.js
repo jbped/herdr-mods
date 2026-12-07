@@ -148,10 +148,11 @@ function checkProfile(name, p, platform, errors) {
     errors.push(...columnMapErrors(b.columns, `${where}.columns`));
   });
   const n = p.notifications ?? {};
-  if (!isObj(n) || (n.enabled != null && typeof n.enabled !== "boolean") || (n.minutes != null && !(Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= 60))) {
-    errors.push(`${at}.notifications: { "enabled": true | false, "minutes": 1..60 }`);
+  if (!isObj(n) || (n.enabled != null && typeof n.enabled !== "boolean") || (n.minutes != null && !(Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= 60)) || (n.newPullRequests != null && typeof n.newPullRequests !== "boolean")) {
+    errors.push(`${at}.notifications: { "enabled": true | false, "minutes": 1..60, "newPullRequests": true | false }`);
   }
-  const notifications = { enabled: isObj(n) && typeof n.enabled === "boolean" ? n.enabled : true, minutes: isObj(n) && Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= 60 ? n.minutes : 5 };
+  const notifications = { enabled: isObj(n) && typeof n.enabled === "boolean" ? n.enabled : true, minutes: isObj(n) && Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= 60 ? n.minutes : 5,
+    newPullRequests: isObj(n) && typeof n.newPullRequests === "boolean" ? n.newPullRequests : true }; // New Pull Request toasts (#102)
   // Each Repo carries its Checkout mode, "worktree" by default, and its Worktree Placement, "wranglr" (Wranglr's rule) by default.
   const withCheckout = repos.map((r) => (isObj(r) ? { ...r, checkout: r.checkout ?? "worktree", worktrees: r.worktrees ?? "wranglr" } : r));
   return { name, runner, machine, accounts, repos: withCheckout, boards, notifications };

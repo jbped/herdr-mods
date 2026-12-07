@@ -115,15 +115,16 @@ export function toggleWatch(raw, profileName, accountId, repo) {
   });
 }
 
-// Background checks (#1): { enabled, minutes }, only the given fields written. At the defaults
-// (enabled, every 5 minutes) the object goes. Checking the values is parseConfig's job.
-export const NOTIFY_DEFAULTS = { enabled: true, minutes: 5 };
-export function setNotifications(raw, profileName, { enabled, minutes } = {}) {
+// Background checks (#1): { enabled, minutes, newPullRequests (#102) }, only the given fields written. At the
+// defaults (enabled, every 5 minutes, new Pull Request toasts on) the object goes. Checking the values is parseConfig's job.
+export const NOTIFY_DEFAULTS = { enabled: true, minutes: 5, newPullRequests: true };
+export function setNotifications(raw, profileName, { enabled, minutes, newPullRequests } = {}) {
   return edit(raw, profileName, (p) => {
     const n = { ...(p.notifications ?? {}) };
     if (enabled !== undefined) n.enabled = enabled;
     if (minutes !== undefined) n.minutes = minutes;
-    if ((n.enabled ?? NOTIFY_DEFAULTS.enabled) === NOTIFY_DEFAULTS.enabled && (n.minutes ?? NOTIFY_DEFAULTS.minutes) === NOTIFY_DEFAULTS.minutes && Object.keys(n).every((k) => k in NOTIFY_DEFAULTS)) delete p.notifications;
+    if (newPullRequests !== undefined) n.newPullRequests = newPullRequests;
+    if (Object.keys(NOTIFY_DEFAULTS).every((k) => (n[k] ?? NOTIFY_DEFAULTS[k]) === NOTIFY_DEFAULTS[k]) && Object.keys(n).every((k) => k in NOTIFY_DEFAULTS)) delete p.notifications;
     else p.notifications = n;
   });
 }

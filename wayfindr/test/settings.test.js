@@ -159,13 +159,25 @@ test("setNotifications writes only the given fields and drops the object at the 
   valid(r1);
   const r2 = e.setNotifications(r1, "work", { minutes: 10 });
   assert.deepEqual(r2.profiles.work.notifications, { enabled: false, minutes: 10 });
-  assert.deepEqual(parseConfig(JSON.stringify(r2), "linux").profile.notifications, { enabled: false, minutes: 10 });
+  assert.deepEqual(parseConfig(JSON.stringify(r2), "linux").profile.notifications, { enabled: false, minutes: 10, newPullRequests: true });
   const r3 = e.setNotifications(e.setNotifications(r2, "work", { enabled: true }), "work", { minutes: 5 });
   assert.equal("notifications" in r3.profiles.work, false);
   assert.equal("notifications" in r2.profiles.home, false);
   assert.deepEqual(r1.profiles.work.notifications, { enabled: false }); // the input is untouched
   assert.equal(parseConfig(JSON.stringify(e.setNotifications(raw(), "work", { minutes: 0 })), "linux").errors.length, 1);
   assert.throws(() => e.setNotifications(raw(), "nope", { enabled: false }), /No profile/);
+});
+
+test("setNotifications writes newPullRequests and drops the object only when all three are at the defaults", () => {
+  const r1 = e.setNotifications(raw(), "work", { newPullRequests: false });
+  assert.deepEqual(r1.profiles.work.notifications, { newPullRequests: false });
+  assert.deepEqual(parseConfig(JSON.stringify(r1), "linux").profile.notifications, { enabled: true, minutes: 5, newPullRequests: false });
+  const r2 = e.setNotifications(r1, "work", { enabled: false });
+  assert.deepEqual(r2.profiles.work.notifications, { newPullRequests: false, enabled: false });
+  const r3 = e.setNotifications(r2, "work", { enabled: true });
+  assert.deepEqual(r3.profiles.work.notifications, { newPullRequests: false, enabled: true });
+  assert.equal("notifications" in e.setNotifications(r3, "work", { newPullRequests: true }).profiles.work, false);
+  assert.equal(e.NOTIFY_DEFAULTS.newPullRequests, true);
 });
 
 test("setRepoCheckout writes branch and removes the field for worktree, the default", () => {
