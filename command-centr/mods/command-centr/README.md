@@ -47,7 +47,8 @@ Unreadable Items show under every Status filter, so nothing in the file is hidde
 - Order: tickets by id, newest first, then by Root name (one id in two Roots is two headings); then Questions, Risks, Options, Decisions, Findings (unknown letters last, under Other); then the Code's number.
 - The header counts the open Items in scope, whatever the filters, then " · N Q/R unseen" for the open questions and risks in scope that are unseen. That part is left out when N is 0.
 - `u` lists only unseen Items. Like the Status filter, each scope keeps its own.
-- **Every Root.** With two or more Roots the list holds every Root's Registers. Each ticket heading shows its Root's name as a chip after the slug, the Evidence pane's Register line reads "<root> · <path below its docs>", and the footer reads "3 roots · 40 registers", with " · 1 missing" when a Root's docs folder or vault cannot be read. This ticket's scope chip names a Home root's Register by its Root, "51236 · home-a", and the Fallback root's by its repo, as before. With one Root none of this shows. A ticket that names a Register in two Roots lists both in This ticket: the Focused view, which picks the space's Root, comes later.
+- **Every Root.** With two or more Roots the list holds every Root's Registers. Each ticket heading shows its Root's name as a chip after the slug, the Evidence pane's Register line reads "<root> · <path below its docs>", and the footer reads "3 roots · 40 registers", with " · 1 missing" when a Root's docs folder or vault cannot be read. This ticket's scope chip names a Home root's Register by its Root, "51236 · home-a", and the Fallback root's by its repo, as before. With one Root none of this shows. With two or more Roots, This ticket looks for each candidate id in the space's Root first, then in the one other Home root that holds it (ids of 4 to 6 digits only), then in the Fallback root, so a ticket held by two Roots shows only one of them.
+- **Focused and Global.** With two or more Roots the header shows the view control after the title: the Focused view's Root ("home-a", cut at 120px with the full name in its tooltip) and "All roots". `1` or a click shows Focused: only the Registers of the focused space's Root, with no Root chips, and the footer reads "home-a · 12 registers". `2` or a click shows Global: every Root, as above. The space's Root is the Home root whose `home` holds its folder or one of its panes' folders, else the Home root whose `repos` hold it, the deepest match winning. A folder in a worktree placed outside its repo maps by its main checkout, which Command Centr asks git for once per folder (`git -C <folder> rev-parse --path-format=absolute --git-common-dir`); until git answers, the folder's path alone decides. A space in no Home root, a repo two Home roots both cover, and a space on another Machine have none: then Focused shows the Fallback root, and its tooltip says "This space is in no home repo, so this is your fallback Root". Command Centr opens in Focused when the space is in a Home root, else in Global, and starts again there when the focused space changes ticket or Root. `a` works in either view. With one Root the control is hidden and `1` and `2` do nothing.
 
 ## Search
 
@@ -143,7 +144,7 @@ Q4 in C:/vault/repo/51234-dup-check/decisions.md#Q4: check this
 With the field left empty the line ends at `#Q4`. It never holds the Item's sentence, Evidence or any other part of the row: the agent reads the row from the file. A line break typed into the field becomes a space.
 
 - **The path** is the Register's path as the agent's machine reads it. When the agent's pane is in a POSIX folder (`/…`), or its folder is not known and the agent is on this computer in WSL mode, a drive path `C:/x` is sent as `/mnt/c/x`, as WSL mounts it. Otherwise it is sent as Command Centr read it. A space's ticket is matched on the ticket id in its branch and folders and the repo folder name in its folders, so a Linux space folder and a Windows vault path still match.
-- **The target** is shown above the field: "To: <program> · <space> · <tab>" with the agent's status dot. By default it is an agent in a space whose branch, folder or pane folders name the Item's ticket by This ticket's rule: the focused one, else the one that changed most recently (`seq`). `tab` or a click on the line opens the agent list, "In <ticket> spaces" then "Other agents", each most recent first. `j`/`k` or the arrows move, Enter or a click picks, and `tab` or Escape goes back to the field.
+- **The target** is shown above the field: "To: <program> · <space> · <tab>" with the agent's status dot. By default it is an agent in a space whose branch, folder or pane folders name the Item's ticket, in the Item's Root, by This ticket's rule: the focused one, else the one that changed most recently (`seq`). `tab` or a click on the line opens the agent list, "In <ticket> spaces" then "Other agents", each most recent first. `j`/`k` or the arrows move, Enter or a click picks, and `tab` or Escape goes back to the field.
 - **No agent in the ticket's spaces:** the list opens with "No agent in a <ticket> space. Pick one."
 - **No agent at all:** the banner "No agent to talk to. Start one in the ticket's space." shows, no strip opens and nothing starts.
 - **Sending:** Enter or Send runs `hc send <agent> <line>`, which pastes the line and presses Enter. The Send button spins until it returns, which can take a few seconds. Then the strip closes and the banner says "Sent Q4 to <program> in <space>." A failed send keeps the text and shows "Could not send: <hc's message>" under the field. An agent that is gone by then opens the list with "That agent is gone. Pick another."
@@ -223,6 +224,7 @@ The footer shows `j/k move · / search · s settle · x supersede · n new · t 
 | `j` / `k`, `down` / `up`, `enter` | in the supersede choices: move, pick |
 | `enter` | in the ask: next step, or save (send) at the last |
 | `o` | open the Evidence in Vaultr (the Register when there is no note), or a web link in the browser |
+| `1` / `2` | the Focused view (the space's Root) / the Global view (every Root); only with two or more Roots |
 | `a` | this ticket / all tickets |
 | `f` | Status filter: all, open, settled, superseded |
 | `u` | only unseen Items |
@@ -247,6 +249,8 @@ The footer shows `j/k move · / search · s settle · x supersede · n new · t 
 | Every Root of two or more is missing | None of your Roots can be read. Check their docs folders in roots.json. (in `muted`, with no search field) |
 | No Register in the vault | No decisions.md in the vault yet. Agents create one with the decision skill. (two or more Roots: in any Root) |
 | This ticket's Register has no Items | No Items in <ticket> yet. |
+| Focused, and the focused Root has no Register | No decisions.md in <root> yet. Agents create one with the decision skill. Press 2 to see every Root. |
+| Focused This ticket, and the space's ticket lives in another Root | <ticket> lives in <root>. Press 2 to see every Root. |
 | The Status filter hides everything | Nothing open. Press f to show all. (or settled, superseded) |
 | The type toggles hide everything | No <types> here. Press escape to show every type. (All tickets: Press Escape to return to open Items.) |
 | The Status filter and the type toggles hide everything | Nothing settled. Press escape to clear the filters. (All tickets: Press Escape to return to open Items.) |
@@ -255,7 +259,7 @@ The footer shows `j/k move · / search · s settle · x supersede · n new · t 
 
 ## Roots
 
-`~/.config/herdr-app/roots.json` lists every Root, a docs folder that holds Registers. One is the Fallback root, the vault with Registers at `<repo>/<id>-<slug>/decisions.md`. Every other is a Home root: a home repo's docs folder with one flat `<id>-<slug>/` folder per ticket, whatever repos it spans, and the product repos it covers. The `decision` skill reads every field. Command Centr reads every Root's `docs` by its `layout`, and its `vault` for Evidence. It does not use `home` and `repos` yet.
+`~/.config/herdr-app/roots.json` lists every Root, a docs folder that holds Registers. One is the Fallback root, the vault with Registers at `<repo>/<id>-<slug>/decisions.md`. Every other is a Home root: a home repo's docs folder with one flat `<id>-<slug>/` folder per ticket, whatever repos it spans, and the product repos it covers. The `decision` skill reads every field. Command Centr reads every Root's `docs` by its `layout`, its `vault` for Evidence, and its `home` and `repos` to find the focused space's Root.
 
 ```json
 {

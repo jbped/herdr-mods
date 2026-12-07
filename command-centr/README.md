@@ -17,7 +17,7 @@ See the open questions, risks and decisions your agents logged for a ticket, and
 - **Search and filters.** `/` lists only the Items whose Code, sentence or Evidence link holds every word you type, and Enter goes to the first. `f` shows all, open, settled or superseded Items, and `u` only unseen ones. `shift-q`, `shift-r`, `shift-o`, `shift-d` and `shift-f` hide or show a type. Escape clears the search, then puts the filters back to the scope's default.
 - **Nothing hidden.** A row it cannot read is shown dimmed with the reason, such as "can't read: status 'pending'".
 - **Three places.** Open it as a dialog over the window, as a tab, or beside the pane you are working in. In a narrow pane the list and the Evidence take turns.
-- **Agent skill.** A `decision` skill tells your agents how to log an Item to a ticket's Register and how to fill a new Register from the ticket's plans, specs and findings. With a `roots.json`, it logs to a home repo's docs folder, the one whose repo the agent works in, and Command Centr lists every home's Registers beside the vault's, each ticket heading naming its home. `o` opens a home's notes in Vaultr on that home's folder, and an edit to `roots.json` shows without a reload.
+- **Agent skill.** A `decision` skill tells your agents how to log an Item to a ticket's Register and how to fill a new Register from the ticket's plans, specs and findings. With a `roots.json`, it logs to a home repo's docs folder, the one whose repo the agent works in, and Command Centr opens on the focused space's home, with `2` listing every home's Registers beside the vault's. `o` opens a home's notes in Vaultr on that home's folder, and an edit to `roots.json` shows without a reload.
 
 ## Needs
 
@@ -60,6 +60,7 @@ Press `ctrl-shift-s`. Without a vault, press `v` and pick your vault folder. Cli
 | `x` | supersede the Item |
 | `t` | talk to an agent about the Item (`tab` picks the agent) |
 | `o` | open the Evidence in Vaultr or the browser |
+| `1` / `2` | the focused space's Root / every Root (with a `roots.json` of two or more) |
 | `a` | this ticket / all tickets |
 | `f` | all, open, settled, superseded |
 | `u` | only unseen Items |
