@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { github, mapPrs, prSearches, PRS_QUERY } from "../mods/wayfindr/providers/github.js";
 import { byRepo } from "../mods/wayfindr/providers/contract.js";
-import { loadPullRequests } from "../mods/wayfindr/flow.js";
+import { loadPullRequests, recentLoaded } from "../mods/wayfindr/flow.js";
 import { parseCache, serializeCache, cachedPrs, withPrs, withBoard, prsKey } from "../mods/wayfindr/cache.js";
 
 const pr = (n, repo, extra = {}) => ({
@@ -219,4 +219,14 @@ test("RF1 property: Recent and Needs my review never share a key, and no Recent 
     for (const k of recent) assert.equal(shown.has(k), false, `case ${i}: ${k} in both`);
     for (const p of answer.recent) if (!shown.has(p.key)) assert.equal(recent.has(p.key), true, `case ${i}: ${p.key} lost`);
   }
+});
+
+test("RF5: an Account's Recent counts as loaded only when it watches repos now and its answer was searched for them", () => {
+  const list = { account: "a", recent: [], watched: ["o/web"] };
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, list), true);
+  assert.equal(recentLoaded({ id: "a" }, list), false); // unwatched its last repo: the old rows don't list
+  assert.equal(recentLoaded({ id: "a", watch: [] }, list), false);
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", recent: [] }), false); // just started watching
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", watched: ["o/web"] }), false);
+  assert.equal(recentLoaded(undefined, list), false);
 });

@@ -12,7 +12,7 @@ import { run, exec, layout, props, panes, focused, closeOverlay, shared, setShar
 import { parseConfig, defaultRunner, validWatchName, watchNameHint, MAX_WATCH } from "./config.js";
 import { parseWranglr } from "./wranglr.js";
 import { createRunner, hostPlatform } from "./runner.js";
-import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, readOrigins, originsToRead, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, taskWorktrees, renameProfileData } from "./flow.js";
+import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, readOrigins, originsToRead, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, taskWorktrees, renameProfileData, recentLoaded } from "./flow.js";
 import * as edits from "./settings.js";
 import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, localAgentArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot, diffPaneName, newModPane, handoffText, parseHandoff, handoffOf, handoffFile } from "./launch.js";
 import { shellInvocation } from "./command.js";
@@ -349,7 +349,9 @@ export default class Wayfindr extends View {
     this.scrolls = new Map();
     this.scrolls.set("wf-prs", ScrollHandle.new()); // made here: a toast's click reveals its row during a draw (#102)
     this.prLand = null; // { keys, until }: the toasted Pull Requests a toast's click puts the list's cursor on (#102)
-    this.prReveal = null; // { key, draws }: the landed row, revealed at this many draws
+    // { key, draws }: the row a landing (a toast's click #102, the chip or n from another view #103) put the
+    // cursor on, revealed at this many draws
+    this.prReveal = null;
     this.prRowAt = new Map(); // Pull Request key -> its index among the list's children, from the last draw
     this.railAt = {}; // Pull Request key -> Map of file path (null: Overview) -> its index in the rail
     this.findRowAt = {}; // Task key -> the first Finding row's index in the Task panel's body
@@ -423,7 +425,6 @@ export default class Wayfindr extends View {
     this.prs = null; // { status, data: loadPullRequests()'s list, at, tried, error }
     this.opened = {}; // the Review chip's memory (#103): pr key -> the list row's head when last opened, from the cache
     this.reviewMemo = null; // { profile, data, opened, w }: reviewNow()'s last answer
-    this.revealPr = null; // a Pull Request row the next list draw scrolls to (#103)
     this.found = {}; // settings: account id -> { boards: { status, data, error }, repos: { ... } }
     this.statusLists = {}; // settings: board id -> { status, data, error }
     this.statusOpen = null; // settings: the board id whose statuses are shown
@@ -1470,8 +1471,7 @@ export default class Wayfindr extends View {
     if (layer === "pr") { this.openPr(row.account, row.pr, cx); return; }
     if (layer !== "prs") this.closePr();
     if (this.view !== "prs") this.showView("prs", cx);
-    this.prCursor = key; this.revealPr = key;
-    this.reveal("wf-prs", this.prRowAt.get(key));
+    this.prCursor = key; this.prReveal = { key, draws: 2 };
   }
 
   // The palette's Wayfindr: Next review: as n in the layer now, vim keys on or off.
@@ -1956,8 +1956,6 @@ export default class Wayfindr extends View {
     this.reveal(`wf-pr-rail-list-${k}`, this.railAt[k]?.get(this.prShown[k] ?? null));
   }
 
-  // The Pull Request list's rows in draw order (D6): Mine, then Needs my review, then Recent (#101), each by Account then repo, as
-  // prsView draws them. Each with its letter (D7): [{ account, pr, hint }].
   // A toast's click (#102): the cursor goes to the first toasted Pull Request still listed, in list order. Tried at
   // each draw of the list until one is listed or the click's 2 minutes pass. The landed key, for the draw to reveal.
   landPr(rows) {
@@ -1971,13 +1969,17 @@ export default class Wayfindr extends View {
     return hit.pr.key;
   }
 
+  // The Pull Request list's rows in draw order (D6): Mine, then Needs my review, then Recent (#101), each by Account then repo, as
+  // prsView draws them. Each with its letter (D7): [{ account, pr, hint }].
   prListRows() {
     const p = this.profile, lists = this.prs?.data;
     if (!p || !lists) return [];
     const ok = lists.filter((l) => !l.error && this.signIn?.[l.account]?.ok !== false);
+    const accounts = new Map(p.accounts.map((a) => [a.id, a]));
     const rows = [];
     for (const field of ["mine", "needsReview", "recent"]) {
-      for (const l of ok) for (const g of byRepo(l[field] ?? [], { opened: field === "recent" })) for (const pr of g.prs) rows.push({ account: l.account, pr });
+      const from = field === "recent" ? ok.filter((l) => recentLoaded(accounts.get(l.account), l)) : ok;
+      for (const l of from) for (const g of byRepo(l[field] ?? [], { opened: field === "recent" })) for (const pr of g.prs) rows.push({ account: l.account, pr });
     }
     const hints = assignLetters(rows.length, RESERVED);
     rows.forEach((r, i) => { r.hint = hints[i]; });
@@ -4198,11 +4200,11 @@ export default class Wayfindr extends View {
     const parts = [];
     const add = (el, mt) => { parts.push(mt ? el.mt(mt) : el); return parts.length - 1; };
     this.prRowAt = new Map();
-    // Recent lists every Account that watches repos, even with none, and says why it has none.
+    // Recent lists every Account whose answer searched its watched repos (RF5), even with none, and says why it has none.
     const recent = (field) => field === "recent";
-    const watches = (id) => (accounts.get(id)?.watch?.length ?? 0) > 0;
+    const loaded = ok.filter((l) => recentLoaded(accounts.get(l.account), l));
     const section = (title, field) => {
-      const lists = recent(field) ? ok.filter((l) => watches(l.account)) : ok;
+      const lists = recent(field) ? loaded : ok;
       const total = lists.reduce((n, l) => n + (l[field]?.length ?? 0), 0);
       add(div().text_size(12).font_semibold().text_color(t.muted).child(`${title} (${total})`), parts.length ? 16 : 0);
       if (total === 0 && !recent(field)) { add(note("None"), 8); return; }
@@ -4212,7 +4214,7 @@ export default class Wayfindr extends View {
         const a = accounts.get(l.account);
         if (ok.length > 1) add(div().pt(4).text_size(12).text_color(t.dim).child(`${l.account} · ${a?.login ?? a?.org ?? ""}`), 8);
         if (recent(field) && l.recentError) add(note(l.recentError, t.blocked), 8);
-        if (recent(field) && !prs.length) { add(note("None opened in the last 7 days."), 8); continue; }
+        if (recent(field) && !prs.length) { if (!l.recentError) add(note("None opened in the last 7 days."), 8); continue; } // RF6: an error isn't an empty result
         for (const g of byRepo(prs, { opened: recent(field) })) {
           add(div().px(12).py(6).text_size(12).font_semibold().text_color(t.foreground).bg(t.surface).border_1().border_b(0).border_color(t.border).rounded_t(8).child(g.repo), 8);
           g.prs.forEach((pr, i) => this.prRowAt.set(pr.key, add(prRow(pr, t, this.reviewActions(l.account, pr),
@@ -4227,7 +4229,7 @@ export default class Wayfindr extends View {
     for (const l of lists.filter((x) => x.error && !signedOut(x.account))) add(note(`${l.account}: couldn't load Pull Requests: ${l.error}`, t.blocked), parts.length ? 16 : 0);
     if (entry.data) {
       section("Mine", "mine"); section("Needs my review", "needsReview");
-      if (p.accounts.some((a) => watches(a.id))) section("Recent", "recent");
+      if (loaded.length) section("Recent", "recent");
     }
     else if (entry.status !== "loading") add(note("No Pull Requests yet."), parts.length ? 16 : 0);
     // The list fills the view; with a Pull Request open, the scrim covers the list and the overlay
@@ -4237,10 +4239,9 @@ export default class Wayfindr extends View {
     if (landed) this.prReveal = { key: landed, draws: 2 };
     if (this.prReveal) {
       const at = this.prRowAt.get(this.prReveal.key);
-      if (typeof at === "number") this.scrolls.get("wf-prs").scroll_to_item(at);
+      if (this.scrolls.has("wf-prs") && typeof at === "number") this.scrolls.get("wf-prs").scroll_to_item(at);
       if (--this.prReveal.draws <= 0) this.prReveal = null;
     }
-    if (this.revealPr && this.scrolls.has("wf-prs") && this.prRowAt.has(this.revealPr)) { this.scrolls.get("wf-prs").scroll_to_item(this.prRowAt.get(this.revealPr)); this.revealPr = null; }
     if (this.selectedPr && this.prFull) return div().id("wf-prs-wrap").relative().size_full().child(this.prPanel(t));
     return div().id("wf-prs-wrap").relative().size_full()
       .child(v_flex().id("wf-prs-area").size_full().min_h(0)

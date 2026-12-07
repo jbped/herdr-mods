@@ -66,6 +66,10 @@ export async function loadPullRequests(profile, io, registry = PROVIDERS, onAcco
   }));
 }
 
+// Whether an Account's answer lists Recent: the Account watches repos now and the answer was searched for them.
+// After a watch change the old answer stays until the refetch lands (RF5).
+export const recentLoaded = (account, list) => (account?.watch?.length ?? 0) > 0 && Array.isArray(list?.watched) && Array.isArray(list?.recent);
+
 // The detail panel's Ticket for a TicketSummary on that Board.
 export async function loadTicket(profile, boardCfg, summary, io, registry = PROVIDERS) {
   const { account, provider } = resolve(profile, boardCfg, registry);
