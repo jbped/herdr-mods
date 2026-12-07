@@ -350,7 +350,7 @@ export default class Wayfindr extends View {
     this.scrolls.set("wf-prs", ScrollHandle.new()); // made here: a toast's click reveals its row during a draw (#102)
     this.prLand = null; // { keys, until }: the toasted Pull Requests a toast's click puts the list's cursor on (#102)
     // { key, draws }: the row a landing (a toast's click #102, the chip or n from another view #103) put the
-    // cursor on, revealed at this many draws
+    // cursor on, revealed at this many draws of the list that have its row
     this.prReveal = null;
     this.prRowAt = new Map(); // Pull Request key -> its index among the list's children, from the last draw
     this.railAt = {}; // Pull Request key -> Map of file path (null: Overview) -> its index in the rail
@@ -1519,7 +1519,7 @@ export default class Wayfindr extends View {
   // The view's data, when it has none yet, only a cached copy, or one older than a minute.
   showView(key, cx) {
     this.view = key; save(VIEW_KEY, key);
-    this.prLand = null; // a view switch drops a pending landing (T2 RF3); watch() sets it after its own switch
+    this.prLand = null; this.prReveal = null; // a view switch drops a pending landing (T2 RF3) or reveal; callers set theirs after
     if (!this.profile) return;
     const e = key === "prs" ? this.prs : this.board && this.boards[this.board.id];
     const stale = !e || e.status === "cached" || (e.status !== "loading" && due(e.tried, Date.now(), { showing: true }));
@@ -4257,10 +4257,14 @@ export default class Wayfindr extends View {
     // alone, with no list or scrim under it.
     // Again at the next draw: the first draw of a just-opened Wayfindr lays out before the key legend shows.
     if (landed) this.prReveal = { key: landed, draws: 2 };
+    // A draw that has no row index for it yet (the list not loaded) doesn't count (T3 RF1); a cursor key, a view switch
+    // or a reload drops it (ownPrMove, showView, reload), so it never undoes the person's own move.
     if (this.prReveal) {
       const at = this.prRowAt.get(this.prReveal.key);
-      if (this.scrolls.has("wf-prs") && typeof at === "number") this.scrolls.get("wf-prs").scroll_to_item(at);
-      if (--this.prReveal.draws <= 0) this.prReveal = null;
+      if (typeof at === "number") {
+        this.scrolls.get("wf-prs").scroll_to_item(at);
+        if (--this.prReveal.draws <= 0) this.prReveal = null;
+      }
     }
     if (this.selectedPr && this.prFull) return div().id("wf-prs-wrap").relative().size_full().child(this.prPanel(t));
     return div().id("wf-prs-wrap").relative().size_full()
