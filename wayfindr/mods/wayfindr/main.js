@@ -1376,8 +1376,8 @@ export default class Wayfindr extends View {
       });
       if (this.profile?.name !== profile.name) return; // a reload replaced the Profile meanwhile
       const at = Date.now();
-      if (profile.notifications.enabled) {
-        this.announce(toastsFor(newItems({ prevPrs: this.prs?.data ?? null, nextPrs: data, prevBoards: {}, nextBoards: {}, newPullRequests: profile.notifications.newPullRequests })), cx);
+      if (profile.notifications.enabled) { // the list before this fetch: the per-Account callback above already changed this.prs
+        this.announce(toastsFor(newItems({ prevPrs: prev?.data ?? null, nextPrs: data, prevBoards: {}, nextBoards: {}, newPullRequests: profile.notifications.newPullRequests })), cx);
       }
       this.prs = { status: "ok", data, at, tried };
       cx.notify();
