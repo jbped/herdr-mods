@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "note": "A test fixture: setup writes __DIR__ as the temp folder this was copied to.",
+  "roots": [
+    { "name": "vault", "docs": "__DIR__/vault/docs", "vault": "__DIR__/vault", "layout": "repo", "fallback": true },
+    { "name": "home-a", "docs": "__DIR__/home-a/docs", "layout": "flat", "repos": ["__DIR__/repo-a", "__DIR__/repo-b"], "color": "kept" },
+    { "name": "home-b", "docs": "__DIR__/home-b/docs", "layout": "flat", "repos": ["__DIR__/repo-c", "__DIR__/repo-b"] }
+  ]
+}

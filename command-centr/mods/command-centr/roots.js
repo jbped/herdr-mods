@@ -64,10 +64,48 @@ export function localPath(path, platform) {
   return s;
 }
 
-// The line and column of a JSON.parse error, from the position the engine names, else the end.
-function jsonWhere(text, message) {
-  const m = /position (\d+)/.exec(message);
-  const at = m ? Math.min(Number(m[1]), text.length) : text.length;
+// The offset of the first JSON syntax error in text. Engines word JSON.parse errors differently, and
+// some name no position, so the file is scanned here.
+const SCALAR = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+function jsonErrorAt(text) {
+  let i = 0;
+  const fail = () => { throw i; };
+  const ws = () => { while (i < text.length && " \t\n\r".includes(text[i])) i++; };
+  const string = () => {
+    i++;
+    while (i < text.length && text[i] !== '"') {
+      if (text.charCodeAt(i) < 0x20) fail();
+      if (text[i] === "\\") { i++; if (!/["\\/bfnrt]/.test(text[i] ?? "") && !/^u[0-9a-fA-F]{4}/.test(text.slice(i, i + 5))) fail(); }
+      i++;
+    }
+    if (text[i] !== '"') fail();
+    i++;
+  };
+  const list = (close, item) => {
+    i++; ws();
+    if (text[i] === close) { i++; return; }
+    for (;;) {
+      item(); ws();
+      if (text[i] === ",") { i++; continue; }
+      if (text[i] === close) { i++; return; }
+      fail();
+    }
+  };
+  const value = () => {
+    ws();
+    if (text[i] === "{") return list("}", () => { ws(); if (text[i] !== '"') fail(); string(); ws(); if (text[i] !== ":") fail(); i++; value(); });
+    if (text[i] === "[") return list("]", value);
+    if (text[i] === '"') return string();
+    SCALAR.lastIndex = i;
+    const m = SCALAR.exec(text);
+    if (!m) fail();
+    i += m[0].length;
+  };
+  try { value(); ws(); return i < text.length ? i : text.length; } catch (at) { return typeof at === "number" ? at : text.length; }
+}
+
+// The line and column of an offset, both from 1.
+function lineColumn(text, at) {
   const before = text.slice(0, at).split(/\r?\n/);
   return { line: before.length, column: before.at(-1).length + 1 };
 }
@@ -96,9 +134,10 @@ function readRoot(raw, index) {
 // errors: { index, name, message } for each Root skipped. fallback: the one Fallback root, or null.
 // problem: why there is no single fallback, or null. warnings: a repo listed by two Roots.
 export function parseRoots(text) {
+  const body = String(text).replace(/^\uFEFF/, "");
   let data;
-  try { data = JSON.parse(String(text).replace(/^\uFEFF/, "")); }
-  catch (e) { return { ok: false, error: { message: e.message, ...jsonWhere(String(text), e.message) } }; }
+  try { data = JSON.parse(body); }
+  catch { const at = jsonErrorAt(body); return { ok: false, error: { message: at < body.length ? `unexpected ${JSON.stringify(body[at])}` : "unexpected end", ...lineColumn(body, at) } }; }
   if (!data || typeof data !== "object" || Array.isArray(data)) return { ok: false, error: { message: "roots.json is not an object", line: 1, column: 1 } };
   if (!Array.isArray(data.roots)) return { ok: false, error: { message: "\"roots\" is not a list", line: 1, column: 1 } };
   const version = data.version ?? ROOTS_VERSION;

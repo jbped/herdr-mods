@@ -219,3 +219,12 @@ test("roots 3: placeRoot gives steps 1 and 2 alone", () => {
   assert.equal(placeRoot(at("C:/nowhere"), ROOTS), null);
   assert.equal(placeRoot(at("C:/dev/repo-a"), ROOTS).root, homeA);
 });
+
+test("roots 1: the error's line and column point at the first bad character", () => {
+  const at = (text) => { const e = parseRoots(text).error; return [e.line, e.column, e.message]; };
+  assert.deepEqual(at('{\n  "roots": [,]\n}'), [2, 13, 'unexpected ","']);
+  assert.deepEqual(at('{\n  "roots": []\n'), [3, 1, "unexpected end"]);
+  assert.deepEqual(at('{ "a": "x\\q" }'), [1, 11, 'unexpected "q"']);
+  assert.deepEqual(at('{ "a": 1 } x'), [1, 12, 'unexpected "x"']);
+  assert.deepEqual(at('{ "a": tru }'), [1, 8, 'unexpected "t"']);
+});
