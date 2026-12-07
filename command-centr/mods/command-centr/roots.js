@@ -32,7 +32,23 @@ function place(path) {
     lower = /^[a-z]:/i.test(s) || s.startsWith("//");
   }
   if (s.length > 1) s = s.replace(/\/+$/, "");
-  return { s, lower };
+  return { s: dots(s), lower };
+}
+
+// s with its "." and ".." segments resolved. ".." never climbs above the drive (c:), the share
+// (//server/share) or "/". A relative path keeps the ".." it starts with.
+function dots(s) {
+  if (!/(^|\/)\.\.?(\/|$)/.test(s)) return s;
+  const head = /^(?:[a-z]:(?=\/|$)|\/\/[^/]+(?:\/[^/]+)?|\/)/i.exec(s)?.[0] ?? "";
+  const out = [];
+  for (const seg of s.slice(head.length).split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") { if (out.length && out.at(-1) !== "..") out.pop(); else if (!head) out.push(seg); continue; }
+    out.push(seg);
+  }
+  const rest = out.join("/");
+  if (!head) return rest || ".";
+  return head.endsWith("/") ? head + rest : rest ? `${head}/${rest}` : head;
 }
 
 // True when path is top or a folder below it.
@@ -314,24 +330,25 @@ const entryAt = (data, index) => {
   return e && typeof e === "object" && !Array.isArray(e) ? e : null;
 };
 
-// The Roots that read, by entry: Map entry -> true, for the guard below.
+// The indexes of the Roots that read, for the guard below.
 function valid(data) {
   const r = parseRoots(rootsText(data));
   const bad = new Set(r.ok ? r.errors.map((e) => e.index) : data.roots.map((_, i) => i));
-  return new Set(data.roots.filter((_, i) => !bad.has(i)));
+  return new Set(data.roots.map((_, i) => i).filter((i) => !bad.has(i)));
 }
 
 // The edit as a result: refused when it would make a Root that reads stop reading (the changed one,
 // or another through a clash), with that Root's error. A Root that did not read may be fixed one
-// field at a time.
-function checked(before, after, changed = null, wasValid = true) {
+// field at a time. Roots are compared by index: changed is the edited Root's index in after, wasValid
+// whether it read before, and from(i) a Root's index in before for its index i in after.
+function checked(before, after, { changed = null, wasValid = true, from = (i) => i } = {}) {
   const r = parseRoots(rootsText(after));
   if (!r.ok) return { ok: false, error: r.error.message };
   const ok = valid(before);
   for (const e of r.errors) {
-    const entry = after.roots[e.index];
-    if (entry === changed ? wasValid : ok.has(entry)) {
-      return { ok: false, error: entry === changed ? e.message : `${e.name ?? "another Root"}: ${e.message}` };
+    const self = e.index === changed;
+    if (self ? wasValid : ok.has(from(e.index))) {
+      return { ok: false, error: self ? e.message : `${e.name ?? "another Root"}: ${e.message}` };
     }
   }
   return { ok: true, data: after };
@@ -349,7 +366,7 @@ function edit(data, index, fn) {
   if (!e) return { ok: false, error: `There is no Root at ${index + 1}.` };
   const next = fn(e);
   if (typeof next === "string") return { ok: false, error: next };
-  return checked(data, put(data, index, next), next, valid(data).has(e));
+  return checked(data, put(data, index, next), { changed: index, wasValid: valid(data).has(index) });
 }
 
 const nameError = (name) => (typeof name === "string" && NAME.test(name) ? null
@@ -363,7 +380,7 @@ export function addRoot(data, { name, docs, layout }) {
   if (roots.some((e) => e?.name === name)) return { ok: false, error: `The name ${name} is used by another Root.` };
   const entry = { name, docs, layout };
   if (!roots.some((e) => e?.fallback === true)) entry.fallback = true;
-  return checked({ ...data, roots }, { ...data, roots: [...roots, entry] }, entry);
+  return checked({ ...data, roots }, { ...data, roots: [...roots, entry] }, { changed: roots.length });
 }
 
 // The Root at index leaves the list. Its folder stays on disk. The Fallback root stays.
@@ -371,7 +388,7 @@ export function removeRoot(data, index) {
   const e = entryAt(data, index);
   if (!e) return { ok: false, error: `There is no Root at ${index + 1}.` };
   if (e.fallback === true) return { ok: false, error: "Make another Root the fallback first." };
-  return checked(data, { ...data, roots: data.roots.filter((_, i) => i !== index) });
+  return checked(data, { ...data, roots: data.roots.filter((_, i) => i !== index) }, { from: (i) => (i >= index ? i + 1 : i) });
 }
 
 export function renameRoot(data, index, name) {
@@ -401,7 +418,7 @@ export function setFallback(data, index) {
   if (!e) return { ok: false, error: `There is no Root at ${index + 1}.` };
   const roots = data.roots.map((o, i) => (i === index ? (o.fallback === true ? o : { ...o, fallback: true })
     : o && typeof o === "object" && o.fallback === true ? { ...o, fallback: false } : o));
-  return checked(data, { ...data, roots }, roots[index], valid(data).has(e));
+  return checked(data, { ...data, roots }, { changed: index, wasValid: valid(data).has(index) });
 }
 
 // A Covered repo at the end of the Root's repos.

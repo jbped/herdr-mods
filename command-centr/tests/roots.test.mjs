@@ -131,6 +131,42 @@ test("roots 2: within needs a whole folder name", () => {
   assert.ok(!within("/home/u/X", "/home/u/x"));
 });
 
+test("RF16: pathKey resolves . and .. and never climbs above the drive, the share or /", () => {
+  assert.equal(pathKey("C:/a/x/.."), "c:/a");
+  assert.equal(pathKey("C:/a/./b/."), "c:/a/b");
+  assert.equal(pathKey("C:\\a\\q\\..\\..\\..\\etc"), "c:/etc");
+  assert.equal(pathKey("/mnt/c/a/../../.."), "c:");
+  assert.equal(pathKey("/home/u/../../../x"), "/x");
+  assert.equal(pathKey("/.."), "/");
+  assert.equal(pathKey("\\\\srv\\share\\a\\..\\..\\b"), "//srv/share/b");
+  assert.equal(pathKey("a/../../b"), "../b");
+  assert.ok(!within("C:/a/q/../../../etc", "C:/a"));
+  assert.ok(within("C:/a/q/../r", "C:/a"));
+  assert.ok(within("C:/a/x/..", "C:/a"));
+  assert.equal(below("C:/A/q/../R/s", "c:/a"), "R/s");
+});
+
+test("RF16 (property): 5,000 random paths with . and .. equal the path they resolve to", () => {
+  const r = rng(16);
+  const seg = () => ["a", "B", "c d", "é", "x.y", "..x", ".git"][Math.floor(r() * 7)];
+  for (let c = 0; c < 5000; c++) {
+    const real = [];
+    const written = [];
+    for (let n = Math.floor(r() * 8); n > 0; n--) {
+      const k = r();
+      if (k < 0.2) written.push(".");
+      else if (k < 0.45) { written.push(".."); real.pop(); }
+      else { const s = seg(); written.push(s); real.push(s); }
+    }
+    const drive = r() < 0.5 ? "C:" : "/mnt/c";
+    const sep = r() < 0.5 ? "/" : "\\";
+    const path = [drive, ...written].join(drive === "C:" ? sep : "/");
+    assert.equal(pathKey(path), pathKey(["C:", ...real].join("/")), path);
+    assert.equal(pathKey(pathKey(path)), pathKey(path), path);
+    assert.equal(within(path, "C:/" + (real[0] ?? "zz")), real.length > 0, path);
+  }
+});
+
 test("roots 2 (property): every form of 5,000 random Windows paths gives one key", () => {
   const r = rng(51234);
   // A folder name: letters, digits and marks, with a space only inside.
@@ -382,6 +418,18 @@ test("edits: detectLayout is by repo only when the folder holds <a>/<id>-<slug>/
   assert.equal(detectLayout(["a\\51234-x\\decisions.md"]), "repo");
 });
 
+test("RF3: setFallback that would turn a reading Root off is refused, by index", () => {
+  const twice = { roots: [{ name: "b", docs: "/x/docs", fallback: "yes" }, { name: "b", docs: "/y/docs", fallback: true }] };
+  const got = setFallback(twice, 0);
+  assert.equal(got.ok, false);
+  assert.match(got.error, /used twice|b/);
+  const nested = { roots: [{ name: "a", docs: "/x/docs", fallback: "yes" }, { name: "c", docs: "/x/docs/in", fallback: true }] };
+  assert.equal(setFallback(nested, 0).ok, false);
+  // Fixing a broken Root that clashes with nothing still works.
+  const fine = { roots: [{ name: "a", docs: "/x/docs", fallback: "yes" }, { name: "c", docs: "/y/docs", fallback: true }] };
+  assert.equal(setFallback(fine, 0).ok, true);
+});
+
 test("edits (property): 3,000 random runs of edits round-trip through rootsText with every unknown key and order kept", () => {
   const r = rng(97);
   const pick = (list) => list[Math.floor(r() * list.length)];
@@ -417,8 +465,15 @@ test("edits (property): 3,000 random runs of edits round-trip through rootsText 
         const old = before.roots.find((o) => o === root);
         if (old) assert.deepEqual(Object.keys(root), Object.keys(old));
       }
-      // No edit makes a valid Root invalid.
+      // No edit makes a valid Root invalid: each Root that read before, by index, reads after.
       assert.ok(parseRoots(rootsText(data)).errors.length <= parseRoots(rootsText(before)).errors.length);
+      const badBefore = new Set(parseRoots(rootsText(before)).errors.map((e) => e.index));
+      const removed = data.roots.length < before.roots.length ? before.roots.findIndex((o, i) => o !== data.roots[i]) : -1;
+      for (const e of parseRoots(rootsText(data)).errors) {
+        if (e.index == null) continue;
+        const was = removed >= 0 && e.index >= removed ? e.index + 1 : e.index;
+        assert.ok(was >= before.roots.length || badBefore.has(was), `Root ${e.index} stopped reading: ${e.message}`);
+      }
     }
   }
 });
