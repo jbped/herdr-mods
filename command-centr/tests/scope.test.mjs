@@ -399,3 +399,49 @@ test("RF8: Talk counts a space as the Item's ticket only when its focus takes th
   assert.equal(spaceNames({ branch: "7-x/51234-x", folder: "/dev/alpha" }, [], regs, regs[0]), false);
   assert.equal(spaceNames(null, [], regs, regs[0]), false);
 });
+
+// --- 18, Global part (#95): every Root in one list. ---
+const inRoot = (reg, root) => ({ ...reg, root });
+const HOME = (ticket, slug, text) => parse(`${HEAD}| Q1 | open | 2026-11-02 | ${text} | |\n`, `C:/home/docs/${ticket}-${slug}/decisions.md`, "flat");
+
+test("18 Global: with two or more Roots each ticket heading names its Root; with one it does not", () => {
+  const regs = [inRoot(B, "vault"), inRoot(HOME("51236", "flat-ticket", "home question"), "home-a")];
+  const s = initialState(null);
+  const two = view(regs, s, null, new Set(), undefined, { roots: 2 });
+  assert.deepEqual(two.rows.filter((r) => r.kind === "ticket").map((r) => [r.ticket, r.chip]), [["60001", "vault"], ["51236", "home-a"]]);
+  const one = view(regs, s, null, new Set(), undefined, { roots: 1 });
+  assert.deepEqual(one.rows.filter((r) => r.kind === "ticket").map((r) => r.chip), [null, null]);
+  assert.deepEqual(view(regs, s, null).rows.filter((r) => r.kind === "ticket").map((r) => r.chip), [null, null]);
+});
+
+test("18 Global: one id in two Roots is two headings, ordered by id, then Root name", () => {
+  const regs = [
+    inRoot(HOME("12", "other-short", "b's twelve"), "home-b"),
+    inRoot(parse(`${HEAD}| Q1 | open | 2026-11-02 | vault twelve | |\n`, "C:/v/docs/sample-repo/12-short-id/decisions.md"), "vault"),
+    inRoot(HOME("12", "other-short", "a's twelve"), "home-a"),
+    inRoot(B, "vault"),
+  ].map((r, n) => ({ ...r, path: `${r.path}#${n}` }));
+  const v = view(regs, initialState(null), null, new Set(), undefined, { roots: 3 });
+  assert.deepEqual(v.rows.filter((r) => r.kind === "ticket").map((r) => `${r.ticket} ${r.chip}`), ["60001 vault", "12 home-a", "12 home-b", "12 vault"]);
+  assert.deepEqual(v.items.map((r) => r.item.text), ["newer ticket question", "a's twelve", "b's twelve", "vault twelve"]);
+});
+
+test("18 Global: a focus with a Root takes only that Root's Register; one without a Root takes every Root's", () => {
+  const a = inRoot(HOME("51236", "x", "a"), "home-a"), b = inRoot({ ...HOME("51236", "x", "b"), path: "C:/b/docs/51236-x/decisions.md" }, "home-b");
+  assert.equal(inFocus(a, { root: "home-a", ticket: "51236", repo: null }), true);
+  assert.equal(inFocus(b, { root: "home-a", ticket: "51236", repo: null }), false);
+  assert.equal(inFocus(b, { ticket: "51236", repo: null }), true);
+  assert.equal(sameFocus({ root: "home-a", ticket: "1", repo: null }, { root: "home-b", ticket: "1", repo: null }), false);
+  assert.equal(sameFocus({ root: "home-a", ticket: "1", repo: null }, { root: "home-a", ticket: "1", repo: null }), true);
+  assert.equal(sameFocus({ ticket: "1", repo: "r" }, { ticket: "1", repo: "r" }), true);
+});
+
+test("18 Global: when every Root is missing the list says so, and an empty set of Roots says no Register", () => {
+  const all = view([], initialState(null), null, new Set(), undefined, { roots: 3, missing: 3 });
+  assert.equal(all.empty, "None of your Roots can be read. Check their docs folders in roots.json.");
+  assert.equal(all.blank, true);
+  const some = view([], initialState(null), null, new Set(), undefined, { roots: 3, missing: 1 });
+  assert.equal(some.empty, "No decisions.md in any Root yet. Agents create one with the decision skill.");
+  assert.equal(some.blank, false);
+  assert.equal(view([], initialState(null), null).empty, "No decisions.md in the vault yet. Agents create one with the decision skill.");
+});

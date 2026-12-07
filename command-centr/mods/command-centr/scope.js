@@ -37,11 +37,14 @@ export function spaceTicket(space, paneCwds, registers) {
 // True when the space's focus, against every Register, takes Register reg: Talk's "In <ticket> spaces".
 export const spaceNames = (space, paneCwds, registers, reg) => inFocus(reg, spaceTicket(space, paneCwds, registers));
 
-// True when Register r is in the focus { ticket, repo }. A null repo takes every repo.
-export const inFocus = (r, focus) => Boolean(focus) && r.ticket === focus.ticket && (focus.repo == null || r.repo === focus.repo);
+// True when Register r is in the focus { root, ticket, repo }. A null repo takes every repo, and a
+// focus with no root every Root.
+export const inFocus = (r, focus) => Boolean(focus) && r.ticket === focus.ticket && (focus.repo == null || r.repo === focus.repo)
+  && (focus.root == null || r.root === focus.root);
 
 // Two foci name the same Registers.
-export const sameFocus = (a, b) => (a ?? null) === (b ?? null) || (Boolean(a) && Boolean(b) && a.ticket === b.ticket && a.repo === b.repo);
+export const sameFocus = (a, b) => (a ?? null) === (b ?? null)
+  || (Boolean(a) && Boolean(b) && a.ticket === b.ticket && a.repo === b.repo && (a.root ?? null) === (b.root ?? null));
 
 // state: { scope: "ticket" | "all", status: { ticket, all }, unseen: { ticket, all },
 // query: { ticket, all }, hidden: letters }. Immutable.
@@ -100,7 +103,9 @@ export function clearFilters(s) {
 export const isFiltered = (s) => s.hidden.length > 0 || s.status[s.scope] !== DEFAULT_STATUS[s.scope] || Boolean(s.unseen?.[s.scope]);
 
 const typeRank = (l) => { const i = LETTERS.indexOf(l); return i < 0 ? LETTERS.length : i; };
-const byTicket = (a, b) => Number(b.ticket) - Number(a.ticket) || (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0);
+const cmp = (x, y) => ((x ?? "") < (y ?? "") ? -1 : (x ?? "") > (y ?? "") ? 1 : 0);
+// Newest id first, then by Root name, then by repo.
+const byTicket = (a, b) => Number(b.ticket) - Number(a.ticket) || cmp(a.root, b.root) || cmp(a.repo, b.repo);
 // Every Register in scope, unreadable ones included. readable: those with Items.
 const inScope = (registers, s, ticket) => (s.scope === "ticket" && ticket ? registers.filter((r) => inFocus(r, ticket)) : registers);
 const readable = (registers) => registers.filter((r) => !r.error);
@@ -129,32 +134,36 @@ function listWords(words) {
   return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} or ${words.at(-1)}`;
 }
 
-// registers: parsed Registers (and { path, error } for one that could not be read). ticket: the focus
-// { ticket, repo } from spaceTicket, or null. folded: the paths of folded ticket headings (All tickets only).
-// -> { rows, items, total, empty }
-// rows: { kind: "ticket", key, reg, ticket, open, problem } | { kind: "type", key, letter, label }
-//     | { kind: "item", key, reg, item, group }. items: the item rows alone, in order.
-// total: Items in scope. empty: why no item is listed, or null. isUnseen(reg, item): as headerCount.
+// registers: parsed Registers (and { path, error } for one that could not be read), each with the name of
+// its Root in root. ticket: the focus { root, ticket, repo } from spaceTicket, or null. folded: the paths
+// of folded ticket headings (All tickets only). roots: how many Roots there are; missing: how many of them
+// cannot be read. -> { rows, items, total, empty, blank }
+// rows: { kind: "ticket", key, reg, ticket, open, problem, chip } | { kind: "type", key, letter, label }
+//     | { kind: "item", key, reg, item, group }. items: the item rows alone, in order. chip: the Root's
+// name on the heading, with two or more Roots, else null.
+// total: Items in scope. empty: why no item is listed, or null. blank: every Root is missing, so the
+// line takes the whole list. isUnseen(reg, item): as headerCount.
 // A Register that cannot be read shows its ticket heading with the problem in either scope, whatever
 // the filters, and no Items.
-export function view(registers, s, ticket, folded = new Set(), isUnseen = never) {
+export function view(registers, s, ticket, folded = new Set(), isUnseen = never, { roots = 1, missing = 0 } = {}) {
   const { status, unseen, query, hidden } = filtered(s);
   const all = s.scope === "all" || !ticket;
   const regs = [...inScope(registers, s, ticket)].sort(byTicket);
+  const chip = (reg) => (roots > 1 ? reg.root ?? null : null);
   const shows = (reg) => (i) => !hidden.includes(i.letter) && (!i.ok || status === "all" || i.status === status)
     && (!unseen || isUnseen(reg, i)) && matches(i, query);
   const rows = [], items = [];
   let total = 0, group = -1;
   for (const reg of regs) {
     if (reg.error) {
-      rows.push({ kind: "ticket", key: `t:${reg.path}`, reg, ticket: reg.ticket, open: 0, problem: readProblem(reg) });
+      rows.push({ kind: "ticket", key: `t:${reg.path}`, reg, ticket: reg.ticket, open: 0, problem: readProblem(reg), chip: chip(reg) });
       continue;
     }
     total += reg.items.length;
     const keep = reg.items.filter(shows(reg));
     if (all && !keep.length) continue;
     group++;
-    if (all) rows.push({ kind: "ticket", key: `t:${reg.path}`, reg, ticket: reg.ticket, open: openCount(reg), problem: null });
+    if (all) rows.push({ kind: "ticket", key: `t:${reg.path}`, reg, ticket: reg.ticket, open: openCount(reg), problem: null, chip: chip(reg) });
     if (all && folded.has(reg.path)) continue;
     // Occurrences make a duplicate Code's key unique, and keep the selection on re-reads.
     const seen = new Map();
@@ -175,9 +184,11 @@ export function view(registers, s, ticket, folded = new Set(), isUnseen = never)
   // The empty line comes from the Items shown: a problem heading neither hides it nor counts as an Item.
   // When no readable Register in scope has an Item, a problem heading already says why.
   let empty = null;
+  const blank = roots > 1 && missing >= roots;
   const problems = rows.some((r) => r.problem);
   if (!items.length && rows.every((r) => r.problem) && !(problems && total === 0)) {
-    if (!registers.length) empty = "No decisions.md in the vault yet. Agents create one with the decision skill.";
+    if (blank) empty = "None of your Roots can be read. Check their docs folders in roots.json.";
+    else if (!registers.length) empty = `No decisions.md in ${roots > 1 ? "any Root" : "the vault"} yet. Agents create one with the decision skill.`;
     else if (!all && total === 0) empty = `No Items in ${ticket.ticket} yet.`;
     else if (words(query).length) empty = `Nothing matches "${query.trim()}". Press Escape to clear.`;
     else if (unseen) empty = "Nothing unseen. Press u to show all.";
@@ -186,7 +197,7 @@ export function view(registers, s, ticket, folded = new Set(), isUnseen = never)
     else if (hidden.length) empty = `No ${listWords(LETTERS.filter((l) => !hidden.includes(l)).map((l) => TYPE_NAMES[l].toLowerCase()))} here. ${all ? "Press Escape to return to open Items." : "Press escape to show every type."}`;
     else if (all) empty = "No Items yet.";
   }
-  return { rows, items, total, empty };
+  return { rows, items, total, empty, blank };
 }
 
 // The key the cursor starts on: the first open Q, then the first open R, of the current ticket;

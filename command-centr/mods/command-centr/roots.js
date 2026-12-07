@@ -3,6 +3,8 @@
 // One Root is the Fallback root (today's vault, <repo>/<id>-<slug>/). Every other Root is a Home root:
 // a home repo's docs folder with one flat <id>-<slug>/ folder per ticket, and the product repos it covers.
 
+import { registerPlace } from "./register.js";
+
 export const ROOTS_VERSION = 1;
 const NAME = /^[a-z0-9-]{1,32}$/;
 const LAYOUTS = ["repo", "flat"];
@@ -11,25 +13,39 @@ const LAYOUTS = ["repo", "flat"];
 // (lowercased whole: Windows drives ignore case), \\wsl.localhost\<distro>\x and \\wsl$\<distro>\x
 // become /x, POSIX paths keep their case, and a trailing "/" goes.
 export function pathKey(path) {
+  const { s, lower } = place(path);
+  return lower ? s.toLowerCase() : s;
+}
+
+// pathKey's steps before the case: { s, lower }, lower true for a drive or UNC path.
+function place(path) {
   let s = String(path ?? "").trim().replace(/\\/g, "/");
   s = s.replace(/^\/\/\?\//, ""); // a Windows long path, //?/C:/x
   const unc = s.startsWith("//");
   s = (unc ? "/" : "") + s.replace(/\/{2,}/g, "/");
+  let lower = false;
   const wsl = /^\/\/(?:wsl\.localhost|wsl\$)\/[^/]+(\/.*)?$/i.exec(s);
   if (wsl) s = wsl[1] ?? "/";
   else {
     const mnt = /^\/mnt\/([a-z])(\/.*)?$/i.exec(s);
     if (mnt) s = `${mnt[1]}:${mnt[2] ?? ""}`;
-    if (/^[a-z]:/i.test(s) || s.startsWith("//")) s = s.toLowerCase();
+    lower = /^[a-z]:/i.test(s) || s.startsWith("//");
   }
   if (s.length > 1) s = s.replace(/\/+$/, "");
-  return s;
+  return { s, lower };
 }
 
 // True when path is top or a folder below it.
 export function within(path, top) {
   const k = pathKey(path), t = pathKey(top);
   return k === t || k.startsWith(t.endsWith("/") ? t : `${t}/`);
+}
+
+// The path below top, with "/", in path's own case: "" for top itself, null when path is not below it.
+export function below(path, top) {
+  if (!within(path, top)) return null;
+  const depth = pathKey(top).split("/").filter(Boolean).length;
+  return place(path).s.split("/").filter(Boolean).slice(depth).join("/");
 }
 
 // An absolute path in any form a person writes: C:/x, C:\x, /x, \\server\x.
@@ -242,4 +258,42 @@ export function pickRoot(place, roots, ticketIn = () => false, fallback = roots.
   if (holders.length === 1) return { kind: "root", root: holders[0], step: 3, why: "holds the ticket" };
   if (holders.length > 1) return { kind: "tie", step: 3, candidates: holders };
   return fallback ? { kind: "root", root: fallback, step: 4, why: "fallback" } : { kind: "none" };
+}
+
+// --- Command Centr's walk (#95). ---
+
+// True when a file at rel, below a Root's docs, is a Register in that layout: repo takes
+// <repo>/<id>-<slug>/decisions.md, flat takes <id>-<slug>/decisions.md.
+export function registerIn(rel, layout) {
+  const parts = String(rel).replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts.at(-1) === "decisions.md" && parts.length === (layout === "flat" ? 2 : 3) && registerPlace(parts.join("/"), layout) != null;
+}
+
+// The Root whose vault holds an absolute path, the deepest vault first, or null.
+export function vaultOf(path, roots) {
+  let best = null;
+  for (const r of roots) if (within(path, r.vault) && (!best || pathKey(r.vault).length > pathKey(best.vault).length)) best = r;
+  return best;
+}
+
+// Roots by vault folder, in file order: one walk, one name index and one watch each.
+// -> Map pathKey(vault) -> { key, vault, roots, sig }. sig names what a walk reads: each Root's docs and
+// layout. A name is not in it, so a rename needs no walk.
+export function vaultGroups(roots) {
+  const groups = new Map();
+  for (const r of roots) {
+    const key = pathKey(r.vault);
+    if (!groups.has(key)) groups.set(key, { key, vault: r.vault, roots: [] });
+    groups.get(key).roots.push(r);
+  }
+  for (const g of groups.values()) g.sig = g.roots.map((r) => `${pathKey(r.docs)}|${r.layout}`).sort().join("\n");
+  return groups;
+}
+
+// What a roots.json change does to the groups: walk the added and changed ones, drop the removed
+// ones, keep the rest as read. -> { walk, drop, keep }, lists of group keys.
+export function planWalk(before, after) {
+  const walk = [], keep = [];
+  for (const [key, g] of after) (before.get(key)?.sig === g.sig ? keep : walk).push(key);
+  return { walk, drop: [...before.keys()].filter((key) => !after.has(key)), keep };
 }

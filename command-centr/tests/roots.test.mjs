@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pathKey, within, parseRoots, rootsText, pickRoot, placeRoot, localPath, ROOTS_VERSION } from "../mods/command-centr/roots.js";
+import {
+  pathKey, within, parseRoots, rootsText, pickRoot, placeRoot, localPath, ROOTS_VERSION, below, registerIn, vaultOf, vaultGroups, planWalk,
+} from "../mods/command-centr/roots.js";
 
 const VAULT = { name: "vault", docs: "C:/u/vault/docs", vault: "C:/u/vault", layout: "repo", fallback: true };
 const HOME_A = { name: "home-a", docs: "C:/dev/home-a/docs", repos: ["C:/dev/repo-a", "C:/dev/repo-b"] };
@@ -227,4 +229,51 @@ test("roots 1: the error's line and column point at the first bad character", ()
   assert.deepEqual(at('{ "a": "x\\q" }'), [1, 11, 'unexpected "q"']);
   assert.deepEqual(at('{ "a": 1 } x'), [1, 12, 'unexpected "x"']);
   assert.deepEqual(at('{ "a": tru }'), [1, 8, 'unexpected "t"']);
+});
+
+// --- T2 (#95): Command Centr walks every Root. ---
+
+const R = (name, docs, more = {}) => ({ name, docs, vault: more.vault ?? docs, layout: more.layout ?? "flat", fallback: false, repos: [], ...more });
+
+test("walk: below gives the path under a folder in the path's own case, whatever the forms", () => {
+  assert.equal(below("C:/Users/Me/Vault/docs/a/b.md", "C:/Users/Me/Vault"), "docs/a/b.md");
+  assert.equal(below("/mnt/c/Users/Me/Vault/Docs", "c:\\users\\me\\vault"), "Docs");
+  assert.equal(below("C:/x", "C:/x/"), "");
+  assert.equal(below("//wsl.localhost/Ubuntu/home/me/v/n.md", "/home/me/v"), "n.md");
+  assert.equal(below("C:/xy/n.md", "C:/x"), null);
+  assert.equal(below("/home/Me/n.md", "/home/me"), null);
+});
+
+test("walk: a Root's layout decides which decisions.md count below its docs", () => {
+  assert.equal(registerIn("sample-repo/51234-dup/decisions.md", "repo"), true);
+  assert.equal(registerIn("51236-flat-ticket/decisions.md", "flat"), true);
+  assert.equal(registerIn("51236-flat-ticket/decisions.md", "repo"), false);
+  assert.equal(registerIn("sample-repo/51234-dup/decisions.md", "flat"), false);
+  assert.equal(registerIn("a/b/51234-dup/decisions.md", "repo"), false);
+  assert.equal(registerIn("sample-repo/notes/decisions.md", "repo"), false);
+  assert.equal(registerIn("51238-no-register/specs/plan.md", "flat"), false);
+  assert.equal(registerIn("51236-flat-ticket/Decisions.md", "flat"), false);
+});
+
+test("walk: an absolute path belongs to the Root whose vault holds it, the deepest first", () => {
+  const roots = [R("vault", "C:/v/docs", { vault: "C:/v" }), R("inner", "C:/v/home/docs"), R("b", "C:/b/docs")];
+  assert.equal(vaultOf("c:\\v\\home\\docs\\1-x\\n.md", roots).name, "inner");
+  assert.equal(vaultOf("/mnt/c/v/notes/n.md", roots).name, "vault");
+  assert.equal(vaultOf("C:/elsewhere/n.md", roots), null);
+});
+
+test("walk: one group per distinct vault, and a roots.json change re-walks only added or changed groups", () => {
+  const before = vaultGroups([R("vault", "C:/v/docs", { vault: "C:/v", layout: "repo", fallback: true }), R("home-a", "C:/a/docs"), R("home-b", "C:/b/docs")]);
+  assert.deepEqual([...before.keys()], ["c:/v", "c:/a/docs", "c:/b/docs"]);
+  assert.deepEqual(before.get("c:/v").roots.map((r) => r.name), ["vault"]);
+  const shared = vaultGroups([R("x", "C:/v/docs", { vault: "C:/v" }), R("y", "C:/v/other", { vault: "C:\\V" })]);
+  assert.deepEqual([...shared.keys()], ["c:/v"]);
+  assert.deepEqual(shared.get("c:/v").roots.map((r) => r.name), ["x", "y"]);
+  // home-a renamed (no walk), home-b's layout changed, home-c added, vault removed.
+  const after = vaultGroups([R("first", "C:/a/docs"), R("home-b", "C:/b/docs", { layout: "repo" }), R("home-c", "C:/c/docs")]);
+  assert.deepEqual(planWalk(before, after), { walk: ["c:/b/docs", "c:/c/docs"], drop: ["c:/v"], keep: ["c:/a/docs"] });
+  assert.deepEqual(planWalk(after, after), { walk: [], drop: [], keep: ["c:/a/docs", "c:/b/docs", "c:/c/docs"] });
+  // The same docs read through another vault is a changed group.
+  const moved = vaultGroups([R("first", "C:/a/docs", { vault: "C:/a" })]);
+  assert.deepEqual(planWalk(vaultGroups([R("first", "C:/a/docs")]), moved), { walk: ["c:/a"], drop: ["c:/a/docs"], keep: [] });
 });
