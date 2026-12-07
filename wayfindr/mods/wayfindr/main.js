@@ -127,6 +127,15 @@ function button(id, label, t, onClick, { on = false, inert = false } = {}) {
     .child(label);
 }
 
+// A header chip (Needs you, Review): a dot and text on the color's tint, bordered in it. `onClick(cx)`; `tooltip` optional.
+function chip(id, color, text, onClick, tooltip, t) {
+  return h_flex().id(id).h(24).px(10).flex_none().items_center().gap(6).rounded(12)
+    .bg(tint(color) ?? t.raised).border_1().border_color(color).text_size(12).text_color(t.foreground).cursor_pointer()
+    .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => onClick(cx))
+    .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
+    .child(div().text_color(color).child("●")).child(text);
+}
+
 function segmented(id, options, value, t, onPick) {
   return h_flex().id(id).p(2).gap(2).rounded(8).bg(t.chrome).border_1().border_color(t.border).children(options.map(([key, label]) => {
     const on = key === value;
@@ -2982,11 +2991,7 @@ export default class Wayfindr extends View {
       .child(segmented("wf-view", [["board", "Board"], ["tasks", "Tasks"], ["prs", "Pull Requests"]], this.view, t, (key, cx) => {
         this.showView(key, cx); cx.notify();
       }))
-      .when(needs > 0, (el) => el.child(h_flex().id("wf-needs").h(24).px(10).flex_none().items_center().gap(6).rounded(12)
-        .bg(tint(t.blocked) ?? t.raised).border_1().border_color(t.blocked).text_size(12).text_color(t.foreground).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
-        .on_click((_e, cx) => { this.needsFilter = true; this.showView("tasks", cx); cx.notify(); })
-        .child(div().text_color(t.blocked).child("●")).child(`Needs you ${needs}`)))
+      .when(needs > 0, (el) => el.child(chip("wf-needs", t.blocked, `Needs you ${needs}`, (cx) => { this.needsFilter = true; this.showView("tasks", cx); cx.notify(); }, null, t)))
       .when((this.reviewNow()?.count ?? 0) > 0, (el) => el.child(this.reviewChip(t)))
       .child(div().flex_1())
       .when(Boolean(this.profile) && this.state.profileNames.length > 1, (el) => el.child(segmented("wf-profiles",
@@ -3000,12 +3005,8 @@ export default class Wayfindr extends View {
   // The Review chip (#103): Needs my review Pull Requests changed since last opened. Its click lands on the first.
   reviewChip(t) {
     const n = this.reviewNow()?.count ?? 0;
-    return h_flex().id("wf-review").h(24).px(10).flex_none().items_center().gap(6).rounded(12)
-      .bg(tint(t.accent) ?? t.raised).border_1().border_color(t.accent).text_size(12).text_color(t.foreground).cursor_pointer()
-      .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
-      .on_click((_e, cx) => { this.gone = false; this.handle.focus(); this.nextReview("board", cx); cx.notify(); })
-      .tooltip(`${n} Pull Requests ask for your review and changed since you opened them (n)`)
-      .child(div().text_color(t.accent).child("●")).child(`Review ${reviewLabel(n)}`);
+    return chip("wf-review", t.accent, `Review ${reviewLabel(n)}`, (cx) => { this.gone = false; this.handle.focus(); this.nextReview("board", cx); cx.notify(); },
+      `${n} Pull Requests ask for your review and changed since you opened them (n)`, t);
   }
 
   message(t, title, lines) {
