@@ -343,6 +343,8 @@ export default class Wayfindr extends View {
     // that moves a cursor calls reveal() for its area, so the row under it comes on screen (scroll_to_item works
     // on direct children only: the Pull Request list, the file rail and the Findings draw their rows flat).
     this.scrolls = new Map();
+    this.scrolls.set("wf-prs", ScrollHandle.new()); // made here: a toast's click reveals its row during a draw (#102)
+    this.prLand = null; // { keys, until }: the toasted Pull Requests a toast's click puts the list's cursor on (#102)
     this.prRowAt = new Map(); // Pull Request key -> its index among the list's children, from the last draw
     this.railAt = {}; // Pull Request key -> Map of file path (null: Overview) -> its index in the rail
     this.findRowAt = {}; // Task key -> the first Finding row's index in the Task panel's body
@@ -591,13 +593,15 @@ export default class Wayfindr extends View {
   }
 
   // Toasts unless Wayfindr is shown on the toast's own view. A click shows Wayfindr and lands on pendingView.
+  // `prs`: the Pull Request keys this pass toasted, in post order; the click puts the cursor on the first still listed (#102).
   announce(toasts, cx) {
     if (!this.holdsWork()) return; // only the copy doing the model work toasts (D5)
-    const shown = toasts.length ? this.shownNow() : false;
+    const shown = toasts.length ? this.shownNow() : false, prs = [];
     for (const x of toasts) {
       if (shown && ((x.view === "prs" && this.view === "prs") || (x.view === "board" && this.view === "board" && this.board?.id === x.boardId))) continue;
       notify({ title: x.title, body: x.body, level: "info", icon: "mods/wayfindr/wayfindr.svg", timeout: 12000, action: OPEN_ACTION });
-      this.pendingView = { view: x.view, boardId: x.boardId, until: Date.now() + 120000 };
+      prs.push(...(x.prs ?? []));
+      this.pendingView = { view: x.view, boardId: x.boardId, prs, until: Date.now() + 120000 };
       setShared(PENDING, this.pendingView); // the copy the click opens lands there too
     }
   }
@@ -710,6 +714,7 @@ export default class Wayfindr extends View {
       if (pv && typeof pv === "object" && pv.until > Date.now()) {
         this.showView(pv.view, cx);
         if (pv.view === "board" && this.profile.boards.some((x) => x.id === pv.boardId)) this.selectBoard(pv.boardId, cx);
+        this.prLand = pv.view === "prs" && Array.isArray(pv.prs) && pv.prs.length ? { keys: pv.prs, until: pv.until } : null;
       }
     }
     // The first show refreshes; the polling after it is model work, only in the lease holder (D5).
@@ -1372,7 +1377,7 @@ export default class Wayfindr extends View {
       if (this.profile?.name !== profile.name) return; // a reload replaced the Profile meanwhile
       const at = Date.now();
       if (profile.notifications.enabled) {
-        this.announce(toastsFor(newItems({ prevPrs: this.prs?.data ?? null, nextPrs: data, prevBoards: {}, nextBoards: {} })), cx);
+        this.announce(toastsFor(newItems({ prevPrs: this.prs?.data ?? null, nextPrs: data, prevBoards: {}, nextBoards: {}, newPullRequests: profile.notifications.newPullRequests })), cx);
       }
       this.prs = { status: "ok", data, at, tried };
       cx.notify();
@@ -1856,6 +1861,19 @@ export default class Wayfindr extends View {
 
   // The Pull Request list's rows in draw order (D6): Mine, then Needs my review, then Recent (#101), each by Account then repo, as
   // prsView draws them. Each with its letter (D7): [{ account, pr, hint }].
+  // A toast's click (#102): the cursor goes to the first toasted Pull Request still listed, in list order. Tried at
+  // each draw of the list until one is listed or the click's 2 minutes pass. The landed key, for the draw to reveal.
+  landPr(rows) {
+    const land = this.prLand;
+    if (!land) return null;
+    if (land.until <= Date.now()) { this.prLand = null; return null; }
+    const hit = rows.find((r) => land.keys.includes(r.pr.key));
+    if (!hit) return null;
+    this.prLand = null;
+    this.prCursor = hit.pr.key;
+    return hit.pr.key;
+  }
+
   prListRows() {
     const p = this.profile, lists = this.prs?.data;
     if (!p || !lists) return [];
@@ -2408,6 +2426,13 @@ export default class Wayfindr extends View {
     }, { on: armed });
   }
 
+  // Under Background checks (#102, E3): New Pull Request toasts, indented, off while the checks are off, keeping its value.
+  newPrToastsRow(p, t) {
+    const n = p.notifications;
+    return h_flex().pl(22).child(checkRow("wf-notify-newprs", n.newPullRequests, "New Pull Request toasts for watched repos", t,
+      (cx) => this.saveConfig((raw) => edits.setNotifications(raw, p.name, { newPullRequests: !n.newPullRequests }), cx), { disabled: !n.enabled }));
+  }
+
   settingsView(t) {
     const s = this.state, p = this.profile;
     const heading = (text) => div().pt(8).text_size(13).font_semibold().text_color(t.foreground).child(text);
@@ -2470,8 +2495,9 @@ export default class Wayfindr extends View {
           .when(names.length > 1, (el) => el.child(this.removeButton(`profile-${n}`, t, (cx) => this.saveConfig((raw) => edits.removeProfile(raw, n), cx))));
         if (n !== p?.name) return [row];
         return [row, h_flex().child(checkRow("wf-notify", p.notifications.enabled,
-          `Background checks every ${p.notifications.minutes} min with toasts for new reviews and assignments`, t,
-          (cx) => this.saveConfig((raw) => edits.setNotifications(raw, p.name, { enabled: !p.notifications.enabled }), cx)))];
+          `Background checks every ${p.notifications.minutes} min with toasts for new reviews, assignments and watched repos' new Pull Requests`, t,
+          (cx) => this.saveConfig((raw) => edits.setNotifications(raw, p.name, { enabled: !p.notifications.enabled }), cx))),
+        this.newPrToastsRow(p, t)];
       }),
       h_flex().gap(8).items_center().child(field(this.inputs.profile, t, 200))
         .child(button("wf-add-profile", "Add profile", t, (cx) => {
@@ -4053,6 +4079,7 @@ export default class Wayfindr extends View {
     const note = (text, color = t.dim) => div().text_size(12).text_color(color).child(text);
     // The key cursor and letters (D6, D7): the cursor starts on the first row.
     const rows = this.prListRows(), hintOf = new Map(rows.map((r) => [r.pr.key, r.hint]));
+    const landed = this.landPr(rows);
     if (rows.length && !rows.some((r) => r.pr.key === this.prCursor)) this.prCursor = rows[0].pr.key;
     const keyed = this.kb && !this.selectedPr, lettered = keyed && this.vim;
     // Every row is a direct child of the scroll area, so the cursor keys can scroll to it (reveal()); the
@@ -4095,6 +4122,7 @@ export default class Wayfindr extends View {
     // The list fills the view; with a Pull Request open, the scrim covers the list and the overlay
     // covers the scrim's right part. A click on the scrim closes the overlay. Fullscreen (#29): the overlay
     // alone, with no list or scrim under it.
+    if (landed && typeof this.prRowAt.get(landed) === "number") this.scrolls.get("wf-prs").scroll_to_item(this.prRowAt.get(landed));
     if (this.selectedPr && this.prFull) return div().id("wf-prs-wrap").relative().size_full().child(this.prPanel(t));
     return div().id("wf-prs-wrap").relative().size_full()
       .child(v_flex().id("wf-prs-area").size_full().min_h(0)
