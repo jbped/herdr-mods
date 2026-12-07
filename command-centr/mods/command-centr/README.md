@@ -292,7 +292,8 @@ On the left, one row per entry in `roots.json`, in file order: a dot (`done` rea
 
 | Key | Action |
 |---|---|
-| `j` / `k`, `g` / `G` | move in the list, or in the detail's rows |
+| `j` / `k`, `down` / `up` | move in the list, or in the detail's rows |
+| `g` / `G`, `home` / `end` | to the first or last row |
 | `enter` / `l` / `right` | into the detail; in the detail, edit the field |
 | `h` / `left` / `tab` | back to the list (`tab` from the list goes into the detail) |
 | `n` | in the list: a new Root (pick its docs folder, then name it); in the detail: a new Covered repo |
