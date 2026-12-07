@@ -205,3 +205,12 @@ test("ClickUp refuses watch", () => {
   assert.deepEqual(withWatch({ id: "cu", provider: "clickup", watch: [] }), ["profiles.p.accounts[0].watch: ClickUp has no Pull Requests to watch"]);
   assert.deepEqual(withWatch({ id: "cu", provider: "clickup" }), []);
 });
+
+test("RF4: a name part equal to . or .. is refused for both Providers", () => {
+  const gh = (watch) => withWatch({ id: "gh", provider: "github", login: "ann", watch });
+  const ado = (watch) => withWatch({ id: "ado", provider: "azure", org: "https://dev.azure.com/x", watch });
+  for (const bad of ["o/.", "o/.."]) assert.deepEqual(gh([bad]), [WATCH_ERR], bad);
+  assert.deepEqual(gh(["a/.b", "a/b.", "a/..b"]), []);
+  for (const bad of ["./y", "../x", "P/.", "P/..", "./.", "a b/.."]) assert.deepEqual(ado([bad]), [WATCH_ERR], bad);
+  assert.deepEqual(ado(["P/.b", "P/b.", ".P/x"]), []);
+});

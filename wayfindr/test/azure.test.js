@@ -342,3 +342,11 @@ test("Azure Recent: nothing watched, no repo requests and an empty Recent", asyn
   assert.equal(io.urls.some((u) => u.includes("/_apis/git/repositories/")), false);
   assert.deepEqual([r.recent, r.watched], [[], []]);
 });
+
+test("RF3: Azure Recent over 100 rows counts the rest, a lower bound", async () => {
+  const rows = (repo) => Array.from({ length: 80 }, (_, j) => rpr(repo === "web" ? j + 1 : j + 1001, "P", repo, `2026-12-0${1 + (j % 6)}T00:00:00Z`));
+  const io = recentIo({ "P/web": rows("web"), "P/api": rows("api") });
+  const r = await azure.pullRequests({ org: ORG, watch: ["P/web", "P/api"] }, io);
+  assert.equal(r.recent.length, 100);
+  assert.equal(r.more.recent, 60);
+});

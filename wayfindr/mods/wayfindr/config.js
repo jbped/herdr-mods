@@ -42,13 +42,12 @@ const ANY_DATE = "2000-01-01";
 
 // Whether one name is a watched repo name for the Provider. GitHub's pattern keeps anything else out of the
 // search text. Azure: "project/repo", the repo after the last "/", neither part empty.
+// A part equal to . or .. is refused: a URL would leave the validated path (D16).
 export function validWatchName(provider, name) {
   if (typeof name !== "string") return false;
-  if (provider === "github") return GH_WATCH.test(name);
-  if (provider === "azure") {
-    const i = name.lastIndexOf("/");
-    return i > 0 && i < name.length - 1 && !name.startsWith("/") && !name.endsWith("/");
-  }
+  const i = name.lastIndexOf("/"), dots = [name.slice(0, i), name.slice(i + 1)].some((part) => part === "." || part === "..");
+  if (provider === "github") return GH_WATCH.test(name) && !dots;
+  if (provider === "azure") return i > 0 && i < name.length - 1 && !name.startsWith("/") && !name.endsWith("/") && !dots;
   return false;
 }
 

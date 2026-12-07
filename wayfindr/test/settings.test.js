@@ -229,6 +229,12 @@ test("toggleWatch adds names sorted, removes them, and drops the field when it e
   assert.deepEqual(r.profiles.home, raw().profiles.home);
 });
 
+test("RF4: toggleWatch refuses a name part equal to . or .. with the validation text", () => {
+  for (const [acc, name] of [["gh", "o/.."], ["gh", "o/."], ["ado", "../x"], ["ado", "P/.."], ["ado", "./y"]]) {
+    assert.throws(() => e.toggleWatch(raw(), "work", acc, name), /a list of up to 30 "owner\/name"/, name);
+  }
+});
+
 test("toggleWatch on Azure takes project/repo names", () => {
   const r = e.toggleWatch(raw(), "work", "ado", "My Proj/web");
   assert.deepEqual(r.profiles.work.accounts[1].watch, ["My Proj/web"]);

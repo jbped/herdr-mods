@@ -535,9 +535,10 @@ export function mapTicket(w, { org, project, columnField = null, parent = null, 
 
 // Recent (#101): one request per watched repo, in parallel, for PRs created in the last RECENT_DAYS. The server's
 // time range is checked here too, and the user's own PRs dropped (this API has no author exclusion). A repo
-// that fails names itself in recentError; the others still list. The newest MAX_PR_LIST by createdAt.
+// that fails names itself in recentError; the others still list. The newest MAX_PR_LIST by createdAt, and
+// `more` the merged rows past it: a lower bound, as each repo answers at most MAX_PR_LIST.
 async function recentPrs(org, tok, io, watched, me) {
-  if (!watched.length) return { recent: [] };
+  if (!watched.length) return { recent: [], more: 0 };
   const from = io.now() - RECENT_DAYS * 24 * 60 * 60 * 1000, since = new Date(from).toISOString();
   const answers = await Promise.all(watched.map(async (name) => {
     const i = name.lastIndexOf("/"), project = name.slice(0, i), repo = name.slice(i + 1);
@@ -547,10 +548,10 @@ async function recentPrs(org, tok, io, watched, me) {
       return { prs: (d.value ?? []).map((pr) => mapPrSummary(pr, org)) };
     } catch (e) { return { prs: [], error: `Couldn't list ${name}: ${e.message ?? e}` }; }
   }));
-  const recent = answers.flatMap((a) => a.prs).filter((pr) => pr.author.id !== me && Date.parse(pr.createdAt) >= from)
-    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, MAX_PR_LIST);
+  const merged = answers.flatMap((a) => a.prs).filter((pr) => pr.author.id !== me && Date.parse(pr.createdAt) >= from)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   const errors = answers.filter((a) => a.error).map((a) => a.error);
-  return { recent, ...(errors.length ? { recentError: errors.join("; ") } : {}) };
+  return { recent: merged.slice(0, MAX_PR_LIST), more: Math.max(0, merged.length - MAX_PR_LIST), ...(errors.length ? { recentError: errors.join("; ") } : {}) };
 }
 
 export const azure = {
@@ -579,7 +580,7 @@ export const azure = {
     ]);
     return {
       me, mine: mine.flat(), needsReview: review.flat().filter((pr) => pr.author.id !== me), recent: recent.recent,
-      more: { mine: 0, needsReview: 0, recent: 0 }, watched, ...(recent.recentError ? { recentError: recent.recentError } : {}),
+      more: { mine: 0, needsReview: 0, recent: recent.more }, watched, ...(recent.recentError ? { recentError: recent.recentError } : {}),
     };
   },
 
