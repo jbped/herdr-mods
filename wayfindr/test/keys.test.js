@@ -416,3 +416,21 @@ test("the legend's close hint: esc in the dialog, ctrl-x in a tab or pane; f and
   assert.ok(!keyHints("tasks", { ...ALL_FACTS, copy: "dialog" }).some(([l, w]) => l === "f" && w === "full screen"));
   assert.deepEqual(coreHints("board", ALL_FACTS), coreHints("board", { ...ALL_FACTS, copy: undefined }), "a Review pane's keys are as before");
 });
+
+test("n: next review in board, ticket, tasks, task, prs and the overlay, only with a counted row (#103)", () => {
+  const on = { ...ALL_FACTS, canNextReview: true };
+  for (const layer of ["board", "ticket", "tasks", "task", "prs", "pr"]) {
+    assert.equal(a(layer, "n", on), "nextReview", layer);
+    assert.equal(a(layer, "n", { ...on, canNextReview: false }), null, `${layer} without a counted row`);
+    assert.equal(a(layer, "n", { ...on, vim: false }), null, `${layer} vim off`);
+    assert.ok(keyHints(layer, on).some(([l, w]) => l === "n" && w === "next review"), `${layer} lists n`);
+    assert.ok(!keyHints(layer, { ...on, canNextReview: false }).some(([l]) => l === "n"), `${layer} drops n`);
+    assert.ok(!keyHints(layer, { ...on, vim: false }).some(([l]) => l === "n"), `${layer} vim off drops n`);
+  }
+  assert.equal(a("pr", "n", { ...on, pane: true }), null); // the pane copy shows one Pull Request
+  for (const layer of ["findings", "move", "launch", "review", "help", "settings"]) assert.equal(a(layer, "n", on), null, layer);
+  assert.equal(a("confirm", "n", on), "no");
+  assert.ok(coreHints("prs", on).some(([l]) => l === "n"));
+  assert.ok(!coreHints("prs", ALL_FACTS).some(([l]) => l === "n"));
+  assert.ok(RESERVED.includes("n"));
+});

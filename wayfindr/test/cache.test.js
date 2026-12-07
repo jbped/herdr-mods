@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { prsKey, cacheFile, parseCache, serializeCache, cachedBoard, withBoard, formatAge, isShown, due, POLL_MS, SHOW_GAP_MS } from "../mods/wayfindr/cache.js";
+import { prsKey, cachedPrs, withPrs, cachedOpened, withOpened, prunedOpened, cacheFile, parseCache, serializeCache, cachedBoard, withBoard, formatAge, isShown, due, POLL_MS, SHOW_GAP_MS } from "../mods/wayfindr/cache.js";
 
 const team = { id: "team", account: "gh", ref: { owner: "o", number: 1 } };
 const ops = { id: "ops", account: "gh", ref: { owner: "o", number: 2 } };
@@ -67,4 +67,25 @@ test("prsKey changes with an Account's watch list, not with its order, and stays
   assert.notEqual(prsKey([{ ...a, watch: ["o/web"] }]), prsKey([a]));
   assert.notEqual(prsKey([{ ...a, watch: ["o/web"] }]), prsKey([{ ...a, watch: ["o/api"] }]));
   assert.equal(prsKey([{ ...a, watch: ["o/web", "O/api"] }]), prsKey([{ ...a, watch: ["O/api", "o/web"] }]));
+});
+
+test("opened (#103): recorded, read back, and kept by withPrs and withBoard", () => {
+  let c = withOpened(parseCache(null), { "gh:o/r#1": "h1", "gh:o/r#2": null });
+  c = parseCache(serializeCache(withPrs(c, "k", [{ account: "gh" }], 100)));
+  c = withBoard(c, [team], team, { title: "T" }, 100);
+  assert.deepEqual(cachedOpened(c), { "gh:o/r#1": "h1", "gh:o/r#2": null });
+  assert.deepEqual(cachedPrs(c, "k")?.data, [{ account: "gh" }]);
+  assert.deepEqual(cachedOpened(withOpened(c, { "gh:o/r#1": "h2" }))["gh:o/r#1"], "h2");
+});
+
+test("opened (#103): a missing or broken map reads as empty, bad entries are dropped", () => {
+  assert.deepEqual(cachedOpened(parseCache(null)), {});
+  assert.deepEqual(cachedOpened({ opened: [] }), {});
+  assert.deepEqual(cachedOpened({ opened: { a: "h", b: 3, c: null, d: {} } }), { a: "h", c: null });
+});
+
+test("opened (#103): pruning drops keys no longer listed and keeps the rest", () => {
+  const c = withOpened(parseCache(null), { a: "1", b: "2", c: null });
+  assert.deepEqual(cachedOpened(prunedOpened(c, ["a", "c", "z"])), { a: "1", c: null });
+  assert.deepEqual(cachedOpened(prunedOpened(c, [])), {});
 });

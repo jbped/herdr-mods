@@ -26,6 +26,13 @@ function wayfindrKeeperToWake(tree, copies, now) {
   return fresh ? null : block.id;
 }
 
+// Wayfindr's Review count (wayfindr.review: { profile, count, at, until }), or null when the key is absent, malformed
+// or past until: shared values persist across restarts, and until keeps an old count from showing without a keeper.
+function wayfindrReview(v, now) {
+  if (!v || typeof v !== "object" || !Number.isInteger(v.count) || v.count < 1 || typeof v.until !== "number" || now > v.until) return null;
+  return { count: v.count, profile: String(v.profile ?? "") };
+}
+
 const WIDE = { "wingman-review": 960, "wingman-edit": 960, "wingman-changes": 960, vaultr: 520 }; // a first width for panels that want more than the panel's default
 
 export default class Tabs extends View {
@@ -139,6 +146,8 @@ export default class Tabs extends View {
     this.fitPanel(panel, body);
     // Lit while Wayfindr's dialog is open (its kit keeps the overlay id in wayfindr.dialog).
     const wfOn = typeof shared("wayfindr.dialog") === "string";
+    // Reviews waiting, as a badge on the button while Wayfindr's dialog is closed (its header chip shows them when open).
+    const review = wfOn ? null : wayfindrReview(shared("wayfindr.review"), Date.now());
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
@@ -159,7 +168,10 @@ export default class Tabs extends View {
       .when(this.wayfindr, el => el.child(h_flex().id("wayfindr-button").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(12).bg(wfOn ? t.selected : t.chrome).text_color(wfOn ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => run("mod.open", { name: "wayfindr" }))
-        .child(svg("mods/wayfindr/wayfindr.svg").size(14)).child("Wayfindr")))
+        .child(svg("mods/wayfindr/wayfindr.svg").size(14)).child("Wayfindr")
+        .when(Boolean(review), el => el.tooltip(`${review.count} Pull Requests wait for your review in ${review.profile} (ctrl-shift-j)`)
+          .child(h_flex().id("wayfindr-review").h(16).px(5).flex_none().items_center().rounded(4).bg(t.accent)
+            .text_size(10.5).font_semibold().text_color(t.accent_foreground).child(review.count > 99 ? "99+" : String(review.count))))))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs-plus/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs-plus/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs-plus/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

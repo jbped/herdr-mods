@@ -86,3 +86,22 @@ export function due(lastTry, now, { showing = false } = {}) {
   if (lastTry == null) return true;
   return now - lastTry >= (showing ? SHOW_GAP_MS : POLL_MS);
 }
+
+// The Review chip's memory (#103): `opened`, Pull Request key -> the list row's head when its detail last opened
+// in Wayfindr (null when the row had none). Kept beside `prs` in the same file, so every write keeps it.
+export function cachedOpened(cache) {
+  const o = cache?.opened, out = {};
+  if (!o || typeof o !== "object" || Array.isArray(o)) return out;
+  for (const [k, v] of Object.entries(o)) if (typeof v === "string" || v === null) out[k] = v;
+  return out;
+}
+
+// The cache with `entries` (key -> head) recorded as opened.
+export const withOpened = (cache, entries) => ({ ...cache, version: VERSION, opened: { ...cachedOpened(cache), ...entries } });
+
+// The cache with only the opened entries whose key is in `keys` (every key a list fetch lists, and the open one).
+export function prunedOpened(cache, keys) {
+  const keep = new Set(keys), out = {};
+  for (const [k, v] of Object.entries(cachedOpened(cache))) if (keep.has(k)) out[k] = v;
+  return { ...cache, version: VERSION, opened: out };
+}
