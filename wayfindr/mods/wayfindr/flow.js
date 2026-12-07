@@ -54,9 +54,9 @@ export async function loadPullRequests(profile, io, registry = PROVIDERS, onAcco
     try {
       const r = await providerFor(account, registry).pullRequests(account, io);
       // The repo filter is for Mine and Needs my review; Recent is bounded by the watch list (#101). A Recent PR
-      // that also asks for a review shows once, under Needs my review.
+      // that also asks for a review shows once, under Needs my review, unless the filter hides it there.
       const keep = (list) => list.filter((pr) => keepsRepo(account, pr.repo));
-      const mine = keep(r.mine), needsReview = keep(r.needsReview), asked = new Set((r.needsReview ?? []).map((pr) => pr.key));
+      const mine = keep(r.mine), needsReview = keep(r.needsReview), asked = new Set(needsReview.map((pr) => pr.key));
       out = { account: account.id, ...r, mine, needsReview, recent: (r.recent ?? []).filter((pr) => !asked.has(pr.key)) };
     } catch (e) {
       out = { account: account.id, error: String(e.message ?? e) };

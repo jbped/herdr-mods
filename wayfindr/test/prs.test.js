@@ -193,3 +193,30 @@ test("byRepo with opened orders each repo's PRs by when they were opened, for Re
   assert.deepEqual(byRepo([a, b])[0].prs.map((p) => p.key), ["a", "b"]);
   assert.deepEqual(byRepo([a, b], { opened: true })[0].prs.map((p) => p.key), ["b", "a"]);
 });
+
+test("RF1: a review-requested PR in a repo the filter hides stays under Recent when its repo is watched", async () => {
+  const registry = { p: { capabilities: ["pullRequests"], pullRequests: async () => ({
+    me: "me", mine: [], needsReview: [sum("x1", "o/x")], recent: [sum("x1", "o/x"), sum("x2", "o/x")],
+    more: { mine: 0, needsReview: 0, recent: 0 }, watched: ["o/x"] }) } };
+  const [r] = await loadPullRequests({ accounts: [{ id: "a", provider: "p", prRepos: { mode: "ignored", ignored: ["o/x"] }, watch: ["o/x"] }] }, {}, registry);
+  assert.deepEqual(r.needsReview.map((x) => x.key), []);
+  assert.deepEqual(r.recent.map((x) => x.key), ["x1", "x2"]);
+});
+
+test("RF1 property: Recent and Needs my review never share a key, and no Recent key is lost", async () => {
+  let seed = 7;
+  const rnd = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; };
+  const repos = ["o/a", "o/b", "o/c"];
+  const modes = [undefined, { mode: "selected", selected: ["o/a"] }, { mode: "ignored", ignored: ["o/b"] }, { mode: "all" }];
+  for (let i = 0; i < 2000; i++) {
+    const pick = () => Array.from({ length: rnd(5) }, () => { const k = rnd(8); return sum(`k${k}`, repos[k % 3]); })
+      .filter((p, j, all) => all.findIndex((q) => q.key === p.key) === j);
+    const answer = { me: "me", mine: pick(), needsReview: pick(), recent: pick(), more: { mine: 0, needsReview: 0, recent: 0 }, watched: repos };
+    const registry = { p: { capabilities: ["pullRequests"], pullRequests: async () => answer } };
+    const prRepos = modes[rnd(modes.length)];
+    const [r] = await loadPullRequests({ accounts: [{ id: "a", provider: "p", ...(prRepos ? { prRepos } : {}) }] }, {}, registry);
+    const shown = new Set(r.needsReview.map((p) => p.key)), recent = new Set(r.recent.map((p) => p.key));
+    for (const k of recent) assert.equal(shown.has(k), false, `case ${i}: ${k} in both`);
+    for (const p of answer.recent) if (!shown.has(p.key)) assert.equal(recent.has(p.key), true, `case ${i}: ${p.key} lost`);
+  }
+});
