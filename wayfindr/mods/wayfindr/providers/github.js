@@ -174,14 +174,16 @@ export function mapTicket(data, ref) {
 // The list takes only the rollup's state (#26): the checks themselves come with the detail.
 const PR_LIST_FIELDS = `... on PullRequest { id number title url isDraft createdAt updatedAt headRefName headRefOid author { login ... on User { name } } repository { nameWithOwner }
     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }`;
-// Recent (#101): `chunks` more aliased fields, recent0 … recent<chunks-1>, one per recentChunks() text.
-export const prsQuery = (chunks = 0) => {
-  const recent = Array.from({ length: chunks }, (_, i) => `recent${i}`);
-  return `query($mine: String!, $review: String!${recent.map((r) => `, $${r}: String!`).join("")}) {
+// Recent (#101): `chunks` more aliased fields, recent0 … recent<chunks-1>, one per recentChunks() text, and
+// `repos` repository fields, watch0 … watch<repos-1>, one per watched name: search answers nothing for a
+// missing or private repo, repository answers null (D15).
+export const prsQuery = (chunks = 0, repos = 0) => {
+  const recent = Array.from({ length: chunks }, (_, i) => `recent${i}`), watch = Array.from({ length: repos }, (_, i) => `watch${i}`);
+  return `query($mine: String!, $review: String!${recent.map((r) => `, $${r}: String!`).join("")}${watch.map((w) => `, $${w}Owner: String!, $${w}Name: String!`).join("")}) {
   viewer { login }
   mine: search(type: ISSUE, query: $mine, first: ${PAGE}) { issueCount nodes { ${PR_LIST_FIELDS} } }
   review: search(type: ISSUE, query: $review, first: ${PAGE}) { issueCount nodes { ${PR_LIST_FIELDS} } }
-${recent.map((r) => `  ${r}: search(type: ISSUE, query: $${r}, first: ${PAGE}) { issueCount nodes { ${PR_LIST_FIELDS} } }\n`).join("")}}`;
+${recent.map((r) => `  ${r}: search(type: ISSUE, query: $${r}, first: ${PAGE}) { issueCount nodes { ${PR_LIST_FIELDS} } }\n`).join("")}${watch.map((w) => `  ${w}: repository(owner: $${w}Owner, name: $${w}Name) { nameWithOwner }\n`).join("")}}`;
 };
 export const PRS_QUERY = prsQuery(0);
 
@@ -607,16 +609,25 @@ export const github = {
     // Recent (#101): other people's PRs opened in the last RECENT_DAYS in the watched repos, in the same request.
     const watched = Array.isArray(account.watch) ? [...account.watch] : [];
     const chunks = watched.length ? recentChunks(account.login, watched, recentSince(io.now())) : [];
-    const aliases = chunks.map((_, i) => `recent${i}`);
-    const vars = { ...prSearches(account.login), ...Object.fromEntries(chunks.map((c, i) => [aliases[i], c.text])) };
-    const { data: d, errors } = await graphql(account, io, prsQuery(chunks.length), vars, { soft: aliases });
+    const aliases = chunks.map((_, i) => `recent${i}`), checks = watched.map((_, i) => `watch${i}`);
+    const vars = {
+      ...prSearches(account.login), ...Object.fromEntries(chunks.map((c, i) => [aliases[i], c.text])),
+      ...Object.fromEntries(watched.flatMap((name, i) => { const [owner, repo] = name.split("/"); return [[`${checks[i]}Owner`, owner], [`${checks[i]}Name`, repo]]; })),
+    };
+    let { data: d, errors } = await graphql(account, io, prsQuery(chunks.length, watched.length), vars, { soft: [...aliases, ...checks] });
+    // Search is non-null, so a Recent field's error can null the whole answer: ask again without Recent (D15).
+    const nulled = d == null;
+    if (nulled) d = await graphql(account, io, PRS_QUERY, prSearches(account.login));
     const mine = mapPrs(d.mine?.nodes), needsReview = mapPrs(d.review?.nodes);
-    const failed = errors.map((e) => ({ chunk: aliases.indexOf(e.path[0]), message: e.message }));
-    const r = mergeRecent(aliases.map((a, i) => (failed.some((f) => f.chunk === i) ? null : d[a])), chunks, d.viewer.login, failed);
+    const failed = errors.filter((e) => aliases.includes(e.path[0])).map((e) => ({ chunk: aliases.indexOf(e.path[0]), message: e.message }));
+    const missing = watched.filter((_, i) => errors.some((e) => e.path[0] === checks[i]) || (!nulled && d[checks[i]] === null));
+    const r = mergeRecent(aliases.map((a, i) => (nulled || failed.some((f) => f.chunk === i) ? null : d[a])), chunks, d.viewer.login, failed);
+    const gone = new Set(missing.map((n) => n.toLowerCase()));
+    const recentError = [missing.length ? `Couldn't find ${missing.join(", ")}` : "", r.recentError ?? ""].filter(Boolean).join("; ");
     return {
-      me: d.viewer.login, mine, needsReview, recent: r.recent,
+      me: d.viewer.login, mine, needsReview, recent: r.recent.filter((pr) => !gone.has(String(pr.repo).toLowerCase())),
       more: { mine: Math.max(0, (d.mine?.issueCount ?? 0) - mine.length), needsReview: Math.max(0, (d.review?.issueCount ?? 0) - needsReview.length), recent: r.more },
-      watched, ...(r.recentError ? { recentError: r.recentError } : {}),
+      watched, ...(recentError ? { recentError } : {}),
     };
   },
 
