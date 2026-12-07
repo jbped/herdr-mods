@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, formatAge, isShown, due, POLL_MS, SHOW_GAP_MS } from "../mods/wayfindr/cache.js";
+import { prsKey, cacheFile, parseCache, serializeCache, cachedBoard, withBoard, formatAge, isShown, due, POLL_MS, SHOW_GAP_MS } from "../mods/wayfindr/cache.js";
 
 const team = { id: "team", account: "gh", ref: { owner: "o", number: 1 } };
 const ops = { id: "ops", account: "gh", ref: { owner: "o", number: 2 } };
@@ -58,4 +58,13 @@ test("refreshes are due every 30 minutes, or after a minute on show", () => {
   assert.equal(due(0, POLL_MS), true);
   assert.equal(due(0, SHOW_GAP_MS, { showing: true }), true);
   assert.equal(due(0, SHOW_GAP_MS - 1, { showing: true }), false);
+});
+
+test("prsKey changes with an Account's watch list, not with its order, and stays as before with none (#101)", () => {
+  const a = { id: "gh", provider: "github", login: "ann" };
+  assert.equal(prsKey([a]), JSON.stringify([["gh", "github", "ann", null]]));
+  assert.equal(prsKey([{ ...a, watch: [] }]), prsKey([a]));
+  assert.notEqual(prsKey([{ ...a, watch: ["o/web"] }]), prsKey([a]));
+  assert.notEqual(prsKey([{ ...a, watch: ["o/web"] }]), prsKey([{ ...a, watch: ["o/api"] }]));
+  assert.equal(prsKey([{ ...a, watch: ["o/web", "O/api"] }]), prsKey([{ ...a, watch: ["O/api", "o/web"] }]));
 });

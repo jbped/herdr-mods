@@ -24,7 +24,7 @@ import { newItems, toastsFor } from "./background.js";
 import { byColumn, byRepo, initials, trackColumns, can, repoFilter, moveTarget, NO_COLUMN } from "./providers/contract.js";
 import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, recordedPanes, remakePlan } from "./panes.js";
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, due, POLL_MS } from "./cache.js";
-import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
+import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys, listedPrs } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, cardLines, replyPlan, answerTask, needsYou, orderForInbox,
   resolveTask, spaceForCwd, spaceFolders, addFolders, pathKey, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
@@ -727,7 +727,7 @@ export default class Wayfindr extends View {
   }
 
   // What a Provider gets: the runner, fetch, and the Profile's name (Azure keeps an az login per Profile).
-  io() { return { run: this.state.runner.run, fetch, profile: this.profile.name }; }
+  io() { return { run: this.state.runner.run, fetch, now: Date.now, profile: this.profile.name }; }
 
   get profile() { return this.state.status === "ok" ? this.state.profile : null; }
 
@@ -1382,7 +1382,7 @@ export default class Wayfindr extends View {
   // list fetch tries again.
   async prunePrFiles(data) {
     if (!Array.isArray(data) || data.some((r) => r?.error)) return;
-    const summaries = data.flatMap((r) => [...(r.mine ?? []), ...(r.needsReview ?? [])]);
+    const summaries = listedPrs(data);
     for (const dir of [prCacheDir(), viewedDir()]) {
       let names = [];
       try { names = (await fs.readdir(dir)).map((e) => (typeof e === "string" ? e : e?.name)); } catch { continue; } // no folder yet

@@ -57,3 +57,9 @@ test("titles collapse to one line and cut at 80 characters with an ellipsis", ()
   assert.equal(oneLine("y".repeat(80)), "y".repeat(80));
   assert.equal(toastsFor({ reviews: [{ account: "a", pr: pr(1, `line one\nline two ${long}`) }], assigned: [] })[0].body, `o/r r#1: ${oneLine(`line one line two ${long}`)}`);
 });
+
+test("a new Recent row toasts nothing in T1: newItems reads Mine and Needs my review only (#101)", () => {
+  const prev = [{ ...acct([pr(1)]), recent: [], watched: ["o/r"] }];
+  const next = [{ ...acct([pr(1)]), recent: [pr(7)], watched: ["o/r"] }];
+  assert.deepEqual(newItems({ prevPrs: prev, nextPrs: next, prevBoards: {}, nextBoards: {} }), { reviews: [], assigned: [] });
+});

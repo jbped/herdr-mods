@@ -36,8 +36,13 @@ export function withBoard(cache, boards, b, data, at) {
   return { ...cache, version: VERSION, boards: out };
 }
 
-// PR data is valid only for the same Accounts and repo filters: `key` names them (prsKey).
-export const prsKey = (accounts) => JSON.stringify(accounts.map((a) => [a.id, a.provider, a.login ?? a.org ?? null, a.prRepos ?? null]));
+// PR data is valid only for the same Accounts, repo filters and watch lists (#101): `key` names them (prsKey).
+// The sorted watch list goes last, only when there is one, so an Account that watches nothing keeps its key.
+const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b);
+export const prsKey = (accounts) => JSON.stringify(accounts.map((a) => {
+  const k = [a.id, a.provider, a.login ?? a.org ?? null, a.prRepos ?? null];
+  return Array.isArray(a.watch) && a.watch.length ? [...k, [...a.watch].sort(byName)] : k;
+}));
 
 export function cachedPrs(cache, key) {
   const e = cache.prs;

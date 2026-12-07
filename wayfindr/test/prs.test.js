@@ -13,7 +13,7 @@ const pr = (n, repo, extra = {}) => ({
 test("PRs map to summaries, drafts marked, odd nodes skipped", () => {
   const [a, b] = mapPrs([pr(1, "o/web", { isDraft: true }), {}, pr(2, "o/api", { author: null })]);
   assert.deepEqual(a, { key: "pr-1", id: "web#1", title: "T1", url: "https://github.com/o/web/pull/1", repo: "o/web", draft: true,
-    author: { id: "ann", name: "Ann Lee" }, updatedAt: "2026-11-01T00:00:00Z", head: null, branch: null, checks: "none" });
+    author: { id: "ann", name: "Ann Lee" }, updatedAt: "2026-11-01T00:00:00Z", createdAt: null, head: null, branch: null, checks: "none" });
   assert.equal(b.draft, false);
   assert.deepEqual(b.author, { id: "ghost", name: "ghost" });
 });
@@ -55,7 +55,7 @@ test("both sections come from one request, for the Account's own login", async (
   assert.match(calls[1].review, /review-requested:jbped/);
   assert.deepEqual(r.mine.map((p) => [p.id, p.draft]), [["web#1", true], ["web#2", false]]);
   assert.deepEqual(r.needsReview.map((p) => p.id), ["y#3"]);
-  assert.deepEqual(r.more, { mine: 1, needsReview: 0 });
+  assert.deepEqual(r.more, { mine: 1, needsReview: 0, recent: 0 });
   await assert.rejects(github.pullRequests({ login: "a b:c" }, io), /isn't a GitHub user name/);
 });
 
@@ -73,7 +73,7 @@ test("each Account loads on its own; one failing doesn't stop the others", async
   const profile = { accounts: [{ id: "a", provider: "bad" }, { id: "b", provider: "good" }, { id: "c", provider: "none" }] };
   assert.deepEqual(await loadPullRequests(profile, {}, registry), [
     { account: "a", error: "nope" },
-    { account: "b", me: "b", mine: [], needsReview: [], more: { mine: 0, needsReview: 0 } },
+    { account: "b", me: "b", mine: [], needsReview: [], recent: [], more: { mine: 0, needsReview: 0 } },
   ]);
 });
 
@@ -161,4 +161,28 @@ test("Azure lists every project (or the selected repos' projects) with the creat
   await azure.pullRequests({ org: ORG, prRepos: { mode: "selected", selected: ["B c/api"] } }, io);
   assert.equal(urls.some((x) => x.includes("/_apis/projects")), false);
   assert.deepEqual(urls.filter((x) => x.includes("/pullrequests")).map((x) => new URL(x).pathname.split("/")[2]), ["B%20c", "B%20c"]);
+});
+
+// Recent (#101)
+const sum = (key, repo) => ({ key, id: key, repo, title: key, author: { id: "x", name: "x" } });
+
+test("the repo filter applies to Mine and Needs my review, not to Recent", async () => {
+  const registry = { p: { capabilities: ["pullRequests"], pullRequests: async () => ({
+    me: "me", mine: [sum("m1", "o/web"), sum("m2", "o/api")], needsReview: [sum("n1", "o/api")], recent: [sum("r1", "o/api"), sum("r2", "o/web")],
+    more: { mine: 0, needsReview: 0, recent: 0 }, watched: ["o/api", "o/web"] }) } };
+  const [r] = await loadPullRequests({ accounts: [{ id: "a", provider: "p", prRepos: { mode: "selected", selected: ["o/web"] } }] }, {}, registry);
+  assert.deepEqual(r.mine.map((x) => x.key), ["m1"]);
+  assert.deepEqual(r.needsReview.map((x) => x.key), []);
+  assert.deepEqual(r.recent.map((x) => x.key), ["r1", "r2"]);
+  assert.deepEqual(r.watched, ["o/api", "o/web"]);
+});
+
+test("a Recent PR that also asks for a review shows once, under Needs my review", async () => {
+  const registry = { p: { capabilities: ["pullRequests"], pullRequests: async () => ({
+    me: "me", mine: [], needsReview: [sum("both", "o/web")], recent: [sum("both", "o/web"), sum("r2", "o/web")],
+    more: { mine: 0, needsReview: 0, recent: 0 }, watched: ["o/web"], recentError: "Couldn't search o/x: gone" }) } };
+  const [r] = await loadPullRequests({ accounts: [{ id: "a", provider: "p" }] }, {}, registry);
+  assert.deepEqual(r.needsReview.map((x) => x.key), ["both"]);
+  assert.deepEqual(r.recent.map((x) => x.key), ["r2"]);
+  assert.equal(r.recentError, "Couldn't search o/x: gone");
 });

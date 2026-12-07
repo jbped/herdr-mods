@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "../mods/wayfindr/prcache.js";
+import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys, listedPrs } from "../mods/wayfindr/prcache.js";
 
 const POLL = 30 * 60 * 1000;
 const SHA1 = "a".repeat(40), SHA2 = "b".repeat(40);
@@ -60,4 +60,12 @@ test("prune names the files of PRs no longer listed, and leaves stray names alon
   assert.deepEqual(prunePrKeys(files, [gh, az]), ["o_web-pr-9.json"]);
   assert.deepEqual(prunePrKeys(files, []), ["o_web-pr-12.json", "My_Proj_web-pr-7.json", "o_web-pr-9.json"]);
   assert.deepEqual(prunePrKeys([], [gh]), []);
+});
+
+test("a list fetch's Recent rows count as listed, so their files are kept (#101)", () => {
+  const r1 = { ...gh, key: "PR_9", id: "api#9", repo: "o/api" };
+  const data = [{ account: "gh", mine: [gh], needsReview: [], recent: [r1] }, { account: "ado", mine: [], needsReview: [az] }];
+  assert.deepEqual(listedPrs(data).map((s) => s.key), ["PR_1", "PR_9", "r-web!7"]);
+  const names = listedPrs(data).map((s) => prCacheFile("", s).split("/").pop());
+  assert.deepEqual(prunePrKeys([...names, "gone.json"], listedPrs(data)), ["gone.json"]);
 });
