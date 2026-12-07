@@ -623,7 +623,9 @@ export const github = {
     const missing = watched.filter((_, i) => errors.some((e) => e.path[0] === checks[i]) || (!nulled && d[checks[i]] === null));
     const r = mergeRecent(aliases.map((a, i) => (nulled || failed.some((f) => f.chunk === i) ? null : d[a])), chunks, d.viewer.login, failed);
     const gone = new Set(missing.map((n) => n.toLowerCase()));
-    const recentError = [missing.length ? `Couldn't find ${missing.join(", ")}` : "", r.recentError ?? ""].filter(Boolean).join("; ");
+    // A nulled answer brought back no chunk's rows, so every watched repo went unsearched, not only the failed chunk's (#100).
+    const searchError = nulled ? `Couldn't search ${watched.join(", ")}: ${(failed.length ? failed : errors).map((e) => e.message).join("; ")}` : r.recentError ?? "";
+    const recentError = [missing.length ? `Couldn't find ${missing.join(", ")}` : "", searchError].filter(Boolean).join("; ");
     return {
       me: d.viewer.login, mine, needsReview, recent: r.recent.filter((pr) => !gone.has(String(pr.repo).toLowerCase())),
       more: { mine: Math.max(0, (d.mine?.issueCount ?? 0) - mine.length), needsReview: Math.max(0, (d.review?.issueCount ?? 0) - needsReview.length), recent: r.more },

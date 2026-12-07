@@ -221,18 +221,35 @@ test("a watched repo GitHub can't find becomes recentError; Mine, Needs my revie
   assert.deepEqual(r.watched, watch);
 });
 
-test("a missing repo and a failed search both show, and a missing repo's rows drop", async () => {
+// A nulled answer carries no chunk's rows, so every watched repo is named as not searched (#100).
+test("data nulled by one chunk's error: the error names every watched repo, since no chunk's rows came back", async () => {
+  const watch = Array.from({ length: 12 }, (_, i) => `org/repo-${i}`);
+  const chunks = recentChunks("ann", watch, "2026-11-30");
+  assert.equal(chunks.length, 2);
+  const io = ghIo((_v, q) => (/recent0/.test(q)
+    ? { data: null, errors: [{ type: "INVALID", path: ["recent0"], message: "The listed repos cannot be searched" }] }
+    : { data: base }));
+  const r = await github.pullRequests({ login: "ann", watch }, io);
+  assert.equal(io.sent.length, 2);
+  assert.equal(r.recentError, `Couldn't search ${watch.join(", ")}: The listed repos cannot be searched`);
+  assert.deepEqual(r.recent, []);
+  assert.deepEqual(r.mine.map((p) => p.id), ["web#1"]);
+});
+
+test("a missing repo beside a failed search nulls the answer: both show, and Mine and Needs my review stay", async () => {
   const watch = Array.from({ length: 12 }, (_, i) => `some-organisation-name/repository-${i}`);
   const chunks = recentChunks("ann", watch, "2026-11-30");
   const gone = chunks[1].repos[0];
-  const io = ghIo(() => ({
-    data: { ...base, recent1: { issueCount: 1, nodes: [node(5, gone)] } },
-    errors: [{ path: ["recent0"], message: "The listed repos cannot be searched" }, { type: "NOT_FOUND", path: [`watch${watch.indexOf(gone)}`], message: "nope" }],
-  }));
+  const review = { issueCount: 1, nodes: [node(6, "o/api")] };
+  const io = ghIo((_v, q) => (/recent0/.test(q)
+    ? { data: null, errors: [{ type: "NOT_FOUND", path: [`watch${watch.indexOf(gone)}`], message: "nope" }, { type: "INVALID", path: ["recent1"], message: "The listed repos cannot be searched" }] }
+    : { data: { ...base, review } }));
   const r = await github.pullRequests({ login: "ann", watch }, io);
-  assert.equal(r.recentError, `Couldn't find ${gone}; Couldn't search ${chunks[0].repos.join(", ")}: The listed repos cannot be searched`);
+  assert.equal(io.sent.length, 2);
+  assert.equal(r.recentError, `Couldn't find ${gone}; Couldn't search ${watch.join(", ")}: The listed repos cannot be searched`);
   assert.deepEqual(r.recent, []);
   assert.deepEqual(r.mine.map((p) => p.id), ["web#1"]);
+  assert.deepEqual(r.needsReview.map((p) => p.id), ["api#6"]);
 });
 
 test("an error outside the Recent fields still throws", async () => {
