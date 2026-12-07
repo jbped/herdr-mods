@@ -345,6 +345,7 @@ export default class Wayfindr extends View {
     this.scrolls = new Map();
     this.scrolls.set("wf-prs", ScrollHandle.new()); // made here: a toast's click reveals its row during a draw (#102)
     this.prLand = null; // { keys, until }: the toasted Pull Requests a toast's click puts the list's cursor on (#102)
+    this.prReveal = null; // { key, draws }: the landed row, revealed at this many draws
     this.prRowAt = new Map(); // Pull Request key -> its index among the list's children, from the last draw
     this.railAt = {}; // Pull Request key -> Map of file path (null: Overview) -> its index in the rail
     this.findRowAt = {}; // Task key -> the first Finding row's index in the Task panel's body
@@ -4122,7 +4123,13 @@ export default class Wayfindr extends View {
     // The list fills the view; with a Pull Request open, the scrim covers the list and the overlay
     // covers the scrim's right part. A click on the scrim closes the overlay. Fullscreen (#29): the overlay
     // alone, with no list or scrim under it.
-    if (landed && typeof this.prRowAt.get(landed) === "number") this.scrolls.get("wf-prs").scroll_to_item(this.prRowAt.get(landed));
+    // Again at the next draw: the first draw of a just-opened Wayfindr lays out before the key legend shows.
+    if (landed) this.prReveal = { key: landed, draws: 2 };
+    if (this.prReveal) {
+      const at = this.prRowAt.get(this.prReveal.key);
+      if (typeof at === "number") this.scrolls.get("wf-prs").scroll_to_item(at);
+      if (--this.prReveal.draws <= 0) this.prReveal = null;
+    }
     if (this.selectedPr && this.prFull) return div().id("wf-prs-wrap").relative().size_full().child(this.prPanel(t));
     return div().id("wf-prs-wrap").relative().size_full()
       .child(v_flex().id("wf-prs-area").size_full().min_h(0)
