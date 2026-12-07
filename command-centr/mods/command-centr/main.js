@@ -21,7 +21,7 @@ import { parse, registerPlace, keepGood, nextCode } from "./register.js";
 import {
   spaceTicket, spaceNames, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, isFiltered, filtered,
   view, cursorStart, stepTicket, headerCount, toggleUnseen, setQuery, clearSearch, isSearched, TYPE_NAMES,
-  spaceRoot, setRoots, shownRegisters,
+  spaceRoot, setRoots, shownRegisters, pickSel, restoreFrom, reusable, rootAt, saveLands, asksGit,
 } from "./scope.js";
 import { makeSeen } from "./seen.js";
 import { classify, makeIndex, locate, section, toMarkdown, parseLink, blocks, blockedLink } from "./evidence.js";
@@ -29,7 +29,7 @@ import { toggle, toggleable, localDate, addItem, supersede, supersedable, supers
 import { line, targetPath, defaultTarget, targetGroups } from "./talk.js";
 import { windowsHere, opener, driveForm } from "./platform.js";
 import {
-  parseRoots, pathKey, within, below, isAbsolute, registerIn, vaultOf, vaultGroups, planWalk, parentOf, localPath,
+  parseRoots, pathKey, below, isAbsolute, registerIn, vaultOf, vaultGroups, planWalk, parentOf, localPath,
   firstRoots, addRoot, removeRoot, renameRoot, setRootField, setFallback, addRepo, removeRepo, detectLayout, writeRoots,
 } from "./roots.js";
 
@@ -232,6 +232,8 @@ export default class CommandCentr extends View {
     // target is the agent's address, list is true while the agent list has the keyboard.
     this.ask = null;
     this.draft = null;
+    this.noteTalk = false; // the footer note is the Talk line
+    this.parked = null; // { ask, text, ev, talk }: an Items ask the Roots screen hid, back when it closes
     this.askText = InputState.new({ placeholder: "One sentence: what and why" });
     this.pickScroll = ScrollHandle.new();
     this.askEv = InputState.new({ placeholder: "[[note#Heading]], a link, or empty" });
@@ -278,11 +280,13 @@ export default class CommandCentr extends View {
     this.missingBanner = null; // Roots whose docs folder is missing
     this.dismissed = null;   // the text of a missing-docs banner the user closed
     this.restore = null;     // { root, ticket, code } of the selection, while a roots.json change re-walks
+    this.restoreAuto = null; // the row the cursor start gave while restore waits: restore still wins over it
     this.settingVault = undefined; // the vault setting read, while there is no roots.json
     // The view (#96): the focused space's Home root (null: none, so the Focused view is the Fallback root's),
     // and the main checkout of each local folder, from git: pathKey(folder) -> folder | null.
     this.spaceHome = null;
     this.commonTops = new Map();
+    this.topsFailed = new Map(); // pathKey(folder) -> when git failed to answer: asked again 30 s later
     this.asking = new Set();
     this.scopeRootsOf = null; // [rootList, fallbackName, the Roots with the fallback marked]
     this.loading = true;
@@ -311,8 +315,10 @@ export default class CommandCentr extends View {
       this.roots = got;
       this.settingVault = got.file ? undefined : configured();
       this.rootsBanner = got.banner;
-      // A save's line gives way to a problem the file now has.
+      // A save's line gives way to a problem the file now has, and its done line to a change from
+      // outside (a save sets rootsGood to the text it wrote, so its own re-read keeps the line).
       if (got.banner && this.banner?.roots) this.banner = null;
+      else if (this.banner?.roots && this.banner.color === "done" && (got.text ?? null) !== (this.rootsGood?.text ?? null)) this.banner = null;
       if (got.roots) { this.rootList = got.roots; this.fallbackName = got.fallback; this.rootsGood = got.file ? { text: got.text, parsed: got.parsed } : null; }
       this.apply(cx, full, fresh);
       cx.notify();
@@ -326,16 +332,20 @@ export default class CommandCentr extends View {
     const walk = full ? [...plan.walk, ...plan.keep] : plan.walk;
     // r and a new vault start over as before: the notes are read again and the last banner goes.
     if (full) { this.gen++; this.cache.clear(); this.commonTops.clear(); this.banner = null; this.dismissed = null; }
-    if (fresh) { this.state = null; this.sel = null; this.ticket = undefined; }
-    // A re-walked Register is a new row: the selection comes back by { root, ticket, code }.
+    if (fresh) { this.state = null; this.sel = null; this.ticket = undefined; this.restore = null; this.restoreAuto = null; }
+    // A re-walked Register is a new row: the selection comes back by { root, ticket, code }, also
+    // after a dropped group moved the cursor to the cursor start (RF4).
     const row = this.v?.items.find((r) => r.key === this.sel);
-    if (row && !fresh) this.restore = { root: row.reg.root, ticket: row.reg.ticket, code: row.item.code };
+    if (!fresh) {
+      const back = restoreFrom(row, { restore: this.restore, auto: this.restoreAuto, sel: this.sel });
+      if (back !== this.restore) { this.restore = back; this.restoreAuto = null; }
+    }
     for (const key of plan.drop) { this.stopGroup(this.groups.get(key)); this.groups.delete(key); this.dropRegisters(key); }
     for (const key of full ? [] : plan.keep) {
       const g = this.groups.get(key);
       g.roots = next.get(key).roots;
       for (const reg of this.registers.values()) {
-        if (reg.group === key) reg.root = g.roots.find((r) => within(reg.path, r.docs))?.name ?? reg.root;
+        if (reg.group === key) reg.root = rootAt(g.roots, reg.path)?.name ?? reg.root;
       }
     }
     for (const key of walk) {
@@ -359,11 +369,30 @@ export default class CommandCentr extends View {
     for (const [p, reg] of this.registers) if (reg.group === key) this.registers.delete(p);
   }
 
-  // Walks a group's vault, then watches it. Its Registers stay as they were until the walk ends.
+  // Walks a group's vault and watches it from the start, so a Register written while the walk runs is
+  // read again once it ends (RF10). Its Registers stay as they were until the walk ends.
   startGroup(g, cx) {
     Object.assign(g, { loading: true, error: null, missing: new Set(), index: makeIndex([]), pending: new Set(), flushing: null,
       watch: null, watching: false, poll: null, polling: false, dead: false });
     const live = () => !g.dead;
+    const watch = [...this.groups.values()].filter((x) => x.watching).length < WATCHES;
+    // A change the watch saw is flushed after the walk: during it, it waits in g.pending.
+    const later = (cx) => { if (live() && !g.loading && g.pending.size && !g.flushing) g.flushing = cx.timer.after(COALESCE, (cx) => { g.flushing = null; this.flush(g, live, cx); }); };
+    if (watch) {
+      g.watching = true;
+      cx.spawn(async (cx) => {
+        for (;;) {
+          let changed;
+          try { g.watch = watchFolder(g.vault); changed = (await g.watch).map(watched); }
+          catch { const was = g.watching; g.watching = false; if (was && live()) this.startPolling(g, cx); return; }
+          if (!live() || !g.watching) { g.watching = false; return; }
+          changed = changed.filter(notGit);
+          if (!changed.length) continue;
+          for (const p of changed) g.pending.add(p);
+          later(cx);
+        }
+      });
+    }
     cx.spawn(async (cx) => {
       try {
         await this.walk(g, live);
@@ -371,6 +400,8 @@ export default class CommandCentr extends View {
         if (!live()) return;
         g.loading = false;
         g.error = `Cannot read ${g.vault}: ${e?.message ?? e}`;
+        g.watching = false;
+        try { g.watch?.cancel(); } catch {}
         this.dropRegisters(g.key);
         this.checkRoots();
         cx.notify();
@@ -380,18 +411,8 @@ export default class CommandCentr extends View {
       g.loading = false;
       this.checkRoots();
       cx.notify();
-      if ([...this.groups.values()].filter((x) => x.watching).length >= WATCHES) { this.startPolling(g, cx); return; }
-      g.watching = true;
-      for (;;) {
-        let changed;
-        try { g.watch = watchFolder(g.vault); changed = (await g.watch).map(watched); }
-        catch { g.watching = false; if (live()) this.startPolling(g, cx); return; }
-        if (!live()) { g.watching = false; return; }
-        changed = changed.filter(notGit);
-        if (!changed.length) continue;
-        for (const p of changed) g.pending.add(p);
-        if (!g.flushing) g.flushing = cx.timer.after(COALESCE, (cx) => { g.flushing = null; this.flush(g, live, cx); });
-      }
+      if (!watch) { this.startPolling(g, cx); return; }
+      later(cx);
     });
   }
 
@@ -481,7 +502,8 @@ export default class CommandCentr extends View {
     }));
     if (!live()) return;
     this.dropRegisters(g.key);
-    for (const [path, reg] of next) if (reg) this.registers.set(path, reg);
+    // A rename while the walk ran changed g.roots, not the Roots it started with (RF12).
+    for (const [path, reg] of next) if (reg) this.registers.set(path, Object.assign(reg, { root: rootAt(g.roots, path)?.name ?? reg.root }));
     g.index = makeIndex(files);
     this.baseline(g);
     this.showReadErrors();
@@ -499,6 +521,15 @@ export default class CommandCentr extends View {
     return { root: reg?.root ?? null, group: reg?.group ?? null, layout: reg?.layout ?? "repo" };
   }
 
+  // A save's result: the text written, or read again after a refusal (null: the file is gone). Only
+  // while the Register is still listed in a live group: a Root removed during the write keeps it gone (RF1).
+  landSave(path, text) {
+    const reg = this.registers.get(path);
+    if (!saveLands(reg, this.groups)) return;
+    if (text == null) this.registers.delete(path);
+    else if (text !== reg.text) this.registers.set(path, this.reparse(path, text));
+  }
+
   // A Register's new text, parsed in its Root's layout.
   reparse(path, text) {
     const place = this.placeOf(path);
@@ -512,7 +543,7 @@ export default class CommandCentr extends View {
       const text = await readTextFile(path);
       if (text == null) return null;
       const old = this.registers.get(path);
-      if (old && old.text === text && !old.stale) return old;
+      if (reusable(old, text, place.layout)) return old;
       return { ...parse(text, path, place.layout), text, ...place };
     } catch (e) {
       const at = registerPlace(path, place.layout) ?? { ticket: "", repo: "", folder: "" };
@@ -629,7 +660,14 @@ export default class CommandCentr extends View {
 
   // , v, the footer's Root label and the palette's "Command Centr: Roots".
   openRoots(cx) {
-    if (this.ask && this.ask.kind !== "name") this.ask = null;
+    // An Items ask and its draft wait until the screen closes (RF21). The Talk line goes (TF2).
+    const a = this.ask;
+    if (a && a.kind !== "name" && a.kind !== "confirm" && !a.saving) {
+      this.parked = { ask: a, text: this.askText.value(), ev: this.askEv.value(), talk: this.askTalk.value() };
+      this.ask = null;
+    } else if (a && a.kind !== "name") this.ask = null;
+    if (this.banner?.talk) this.banner = null;
+    if (this.noteTalk) { this.note = null; this.noteTalk = false; }
     this.rootsOpen = true;
     this.help = false;
     this.menu = null;
@@ -644,8 +682,16 @@ export default class CommandCentr extends View {
     this.rootsOpen = false;
     this.help = false;
     this.pending = null;
-    if (this.ask?.kind === "name") this.ask = null;
+    if (this.ask?.kind === "name" || this.ask?.kind === "confirm") this.ask = null;
     if (this.menu && String(this.menu.key).startsWith("root:")) this.menu = null;
+    const p = this.parked;
+    this.parked = null;
+    if (p && !this.ask) {
+      this.ask = p.ask;
+      this.askText.set_value(p.text);
+      this.askEv.set_value(p.ev);
+      this.askTalk.set_value(p.talk);
+    }
     this.focusHome();
     cx.notify();
   }
@@ -726,6 +772,9 @@ export default class CommandCentr extends View {
       catch (e) { r = { kind: "failed", message: `Could not write roots.json: ${e?.message ?? e}` }; }
       this.rootsBusy = false;
       if (r.kind === "saved") {
+        // The next save's expected is the text this one wrote, before the re-read below lands (RF15).
+        const parsed = parseRoots(r.text);
+        if (parsed.ok) this.rootsGood = { text: r.text, parsed };
         const made = file ? null : `Created roots.json with ${old ? rootFolder(old.vault) : parseRoots(r.text).fallback?.name ?? "it"} as your fallback Root.`;
         const text = [made, then.note].filter(Boolean).join(" ");
         if (text) this.banner = { text, color: "done", roots: true };
@@ -880,7 +929,11 @@ export default class CommandCentr extends View {
     if (this.ask?.kind === "confirm") this.closeAsk(cx);
     if (!p) return;
     const e = this.screenEntries()[p.index];
-    if (!e || e.name !== p.name) { this.note = "roots.json changed on disk. Your change was not saved. Press x again."; return; }
+    if (!e || e.name !== p.name) {
+      this.note = `roots.json changed on disk. Your change was not saved. Press ${p.kind === "layout" ? "enter" : "x"} again.`;
+      cx.notify();
+      return;
+    }
     if (p.kind === "remove") {
       this.saveRoots((d) => removeRoot(d, p.index), "x", cx, { note: `Removed ${p.name}. Its folder stays on disk.`, select: Math.max(0, p.index - 1) });
     } else if (p.kind === "layout") {
@@ -1031,7 +1084,7 @@ export default class CommandCentr extends View {
     if (checking() || !space || space.machine || this.rootList.length < 2) return;
     for (const folder of [space.folder, ...cwds]) {
       const key = folder && pathKey(folder);
-      if (!key || this.commonTops.has(key) || this.asking.has(key)) continue;
+      if (!asksGit(key, this.commonTops, this.asking, this.topsFailed, Date.now())) continue;
       this.asking.add(key);
       cx.spawn(async (cx) => {
         let top = null;
@@ -1041,7 +1094,9 @@ export default class CommandCentr extends View {
           if (dir) top = parentOf(dir);
         } catch { top = null; }
         this.asking.delete(key);
+        // A failed answer is "not known yet": prefix matching decides, and git is asked again later.
         this.commonTops.set(key, top);
+        if (top == null) this.topsFailed.set(key, Date.now()); else this.topsFailed.delete(key);
         cx.notify();
       });
     }
@@ -1216,8 +1271,7 @@ export default class CommandCentr extends View {
       if (r.kind === "skip") this.note = r.message;
       else {
         // The text written, or read again after a refusal. The selection stays on the Code.
-        if (r.text == null) this.registers.delete(path);
-        else if (r.text !== this.registers.get(path)?.text) this.registers.set(path, this.reparse(path, r.text));
+        this.landSave(path, r.text);
         if (r.kind === "saved") {
           // Command Centr's own change is not news.
           this.markCodes(path, [code]);
@@ -1397,9 +1451,9 @@ export default class CommandCentr extends View {
       a.saving = false;
       if (gen !== this.gen) return;
       if (r.kind === "skip") { a.error = r.message; cx.notify(); return; }
-      if (r.text == null) this.registers.delete(path);
-      else if (r.text !== this.registers.get(path)?.text) this.registers.set(path, this.reparse(path, r.text));
+      this.landSave(path, r.text);
       if (this.ask === a) this.ask = null;
+      if (this.parked?.ask === a) this.parked = null;
       if (r.kind === "saved" || r.kind === "half") {
         this.draft = null;
         // Command Centr's own change is not news.
@@ -1420,9 +1474,9 @@ export default class CommandCentr extends View {
   }
 
   // A short note under the header. A write's banner stays: then the note goes in the footer.
-  notice(text, color) {
-    if (this.banner?.write) this.note = text;
-    else this.banner = { text, color };
+  notice(text, color, tag = {}) {
+    if (this.banner?.write) { this.note = text; this.noteTalk = Boolean(tag.talk); }
+    else this.banner = { text, color, ...tag };
   }
 
   // Every agent, with the live folder of its pane and whether its space names reg's ticket: its focus,
@@ -1518,7 +1572,7 @@ export default class CommandCentr extends View {
       a.saving = false;
       if (this.ask !== a) return;
       if (failed) a.error = `Could not send: ${failed}`;
-      else { this.ask = null; this.notice(`Sent ${a.code} to ${who}.`, "done"); }
+      else { this.ask = null; this.notice(`Sent ${a.code} to ${who}.`, "done", { talk: true }); }
       this.focusHome();
       cx.notify();
     });
@@ -2391,6 +2445,7 @@ export default class CommandCentr extends View {
     const button = (id, label, key, on, { disabled = false, tip = null } = {}) => h_flex().id(id).flex_none().h(BTN_H).px(10).gap(6).items_center().rounded(6)
       .border(1).border_color(t.border).bg(t.surface).text_size(12).text_color(disabled ? t.dim : t.foreground)
       .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(on))
+      .when(disabled, (el) => el.opacity(0.55))
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .child(label).child(div().text_color(t.dim).child(key));
     const select = (n) => { this.rs.side = "detail"; this.rs.field = n; this.note = null; this.focusHome(); };
@@ -2409,7 +2464,8 @@ export default class CommandCentr extends View {
       const path = row.id !== "name" && row.id !== "layout";
       return el0.cursor_pointer()
         .when(locked, (el) => el.tooltip(LOCKED))
-        .on_click((_e, cx) => { select(n); if (!locked) this.editField(e, row, cx); cx.notify(); })
+        // A click selects; a click on the selected row edits, as enter does (patterns 5.1, 8.27).
+        .on_click((_e, cx) => { const again = sel; select(n); if (again && !locked) this.editField(e, row, cx); cx.notify(); })
         .child(div().id(`cc-field-v-${row.id}`).flex_1().min_w(0).truncate().text_size(12.5).text_color(v == null ? t.dim : t.foreground)
           .when(path && v != null && !locked, (el) => el.tooltip(String(v)))
           .child(v == null ? (row.id === "home" ? "none" : "") : String(v)));
@@ -2591,18 +2647,19 @@ export default class CommandCentr extends View {
       }
     }
     this.v = this.state ? view(regs, this.state, this.ticket, this.folded, (r, i) => this.unseen(r, i), this.rootsView()) : { rows: [], items: [], total: 0, empty: null, blank: false };
-    if (!this.v.items.some((r) => r.key === this.sel)) {
-      // A Register a roots.json change walked again: the same Item by { root, ticket, code }. A settled
-      // Item the filter now hides: its neighbour. Otherwise the cursor start.
-      const r = this.restore;
-      const back = r && this.v.items.find((x) => x.reg.root === r.root && x.reg.ticket === r.ticket && x.item.code === r.code);
-      if (back) this.restore = null;
-      this.sel = back ? back.key : this.v.items.some((x) => x.key === this.after) ? this.after : cursorStart(this.v, this.ticket);
+    // A Register a roots.json change walked again: the same Item by { root, ticket, code }, also over
+    // the cursor start the walk's wait gave. A settled Item the filter now hides: its neighbour.
+    // Otherwise the cursor start.
+    const picked = pickSel({ items: this.v.items, sel: this.sel, restore: this.restore, auto: this.restoreAuto, after: this.after,
+      loading: this.loading, start: () => cursorStart(this.v, this.ticket) });
+    this.sel = picked.sel;
+    this.restore = picked.restore;
+    this.restoreAuto = picked.auto;
+    if (picked.moved) {
       const at = this.v.rows.findIndex((r) => r.key === this.sel);
       if (at >= 0) this.listScroll.scroll_to_item(at);
     }
     this.after = null;
-    if (!this.loading) this.restore = null;
     if (this.reveal) {
       const at = this.v.rows.findIndex((r) => r.key === this.reveal);
       if (at >= 0) this.listScroll.scroll_to_item(at);

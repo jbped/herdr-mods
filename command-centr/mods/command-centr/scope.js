@@ -1,7 +1,7 @@
 // What Command Centr lists: the ticket a space names, the scope and filters, the order, the header
 // count and where the cursor starts. Pure, so node can test it.
 import { LETTERS, ticketOf, pathTickets, branchTickets } from "./register.js";
-import { placeRoot, pathKey } from "./roots.js";
+import { placeRoot, pathKey, within } from "./roots.js";
 
 export const STATUSES = ["all", "open", "settled", "superseded"];
 export const TYPE_NAMES = { Q: "Questions", R: "Risks", O: "Options", D: "Decisions", F: "Findings" };
@@ -287,4 +287,56 @@ export function stepTicket(v, key, by) {
   const target = by > 0 ? v.items.find((r) => r.group > at.group)
     : v.items.find((r) => r.group === Math.max(...v.items.filter((x) => x.group < at.group).map((x) => x.group)));
   return target?.key ?? key;
+}
+
+// --- What main.js keeps between reads (#93 review RF1, RF4, RF11, RF12, RF17). Pure, so each rule
+// is tested with a second writer between two reads. ---
+
+// The selection after the list is built. items: the rows; sel: the selected key; restore: the
+// { root, ticket, code, key } of the Item selected (key) when a roots.json change started a walk; auto:
+// the key the cursor start (or a settled Item's neighbour) gave while restore waited; after: that
+// neighbour; loading: a walk still runs; start(): the cursor start. Until the walks end, restore wins
+// over a row the person did not pick: its own old row, a missing one, or auto. A row the person picked
+// ends it. -> { sel, restore, auto, moved } (moved: sel changed, so scroll to it).
+export function pickSel({ items, sel, restore = null, auto = null, after = null, loading = false, start }) {
+  const has = (k) => k != null && items.some((x) => x.key === k);
+  const mine = Boolean(restore) && (!has(sel) || sel === auto || sel === restore.key);
+  if (mine) {
+    const back = items.find((x) => x.reg.root === restore.root && x.reg.ticket === restore.ticket && x.item.code === restore.code);
+    if (back) {
+      const keep = !loading ? null : restore.key === back.key ? restore : { ...restore, key: back.key };
+      return { sel: back.key, restore: keep, auto: null, moved: back.key !== sel };
+    }
+  }
+  if (has(sel)) return { sel, restore: mine && loading ? restore : null, auto: mine && loading ? auto : null, moved: false };
+  const next = has(after) ? after : start();
+  const waiting = loading && restore ? restore : null;
+  return { sel: next, restore: waiting, auto: waiting ? next : null, moved: true };
+}
+
+// The restore a walk starting now must use: the one already waiting while the selection is still its
+// (its row or the cursor start's), else the selected row's { root, ticket, code, key }.
+export function restoreFrom(row, { restore = null, auto = null, sel = null } = {}) {
+  if (restore && (sel === auto || sel === restore.key)) return restore;
+  return row ? { root: row.reg.root, ticket: row.reg.ticket, code: row.item.code, key: row.key } : null;
+}
+
+// A Register read again keeps its parsed object only when nothing the parse depends on changed: the
+// text and the layout (a flat Register's repo is its front matter's repo:, a repo layout's its folder).
+export const reusable = (old, text, layout) => Boolean(old) && old.text === text && !old.stale && old.layout === layout;
+
+// The Root whose docs hold path, among a group's Roots as they are now (a rename during a walk), or null.
+export const rootAt = (roots, path) => roots.find((r) => within(path, r.docs)) ?? null;
+
+// A save that resolves lands only while its Register is still listed in a group that still exists:
+// a Root removed during the write takes its Registers away for good.
+export const saveLands = (reg, groups) => Boolean(reg) && reg.group != null && groups.has(reg.group);
+
+// git's main checkout for a folder is asked when it is not known and not being asked, and again once a
+// failed answer (null) is at least wait ms old. failed: key -> when the null came.
+export const GIT_RETRY = 30000;
+export function asksGit(key, tops, asking, failed, now, wait = GIT_RETRY) {
+  if (!key || asking.has(key)) return false;
+  if (!tops.has(key)) return true;
+  return tops.get(key) == null && failed.has(key) && now - failed.get(key) >= wait;
 }

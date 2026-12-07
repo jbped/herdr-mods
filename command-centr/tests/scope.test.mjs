@@ -6,6 +6,7 @@ import {
   ticketIn, spaceTicket, spaceNames, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, filtered,
   view, cursorStart, stepTicket, headerCount, toggleUnseen, isFiltered,
   matches, setQuery, clearSearch, isSearched, spaceRoot, setRoots,
+  pickSel, restoreFrom, reusable, rootAt, saveLands, asksGit, GIT_RETRY,
 } from "../mods/command-centr/scope.js";
 import { parseRoots, pathKey } from "../mods/command-centr/roots.js";
 
@@ -562,4 +563,98 @@ test("18: the view state starts Global unless told, and setRoots switches it", (
   const s = initialState(null);
   assert.equal(setRoots(s, "all"), s);
   assert.equal(setRoots(s, "focused").roots, "focused");
+});
+
+// --- What main.js keeps between reads (review RF1, RF4, RF11, RF12, RF17). ---
+
+const row = (root, ticket, code, path = `/${root}/${ticket}/decisions.md`) => ({ key: `${path}|${code}|0`, reg: { root, ticket, path }, item: { code } });
+
+test("RF4: a vault change drops the selected row, the cursor start fills in, and the walk's end brings the Item back", () => {
+  const other = row("home-a", "1", "Q1"), mine = row("home-b", "2", "D3", "/old/2/decisions.md");
+  const start = () => other.key;
+  // Before: the Item in home-b is selected. The vault change starts a walk.
+  const restore = restoreFrom(mine, { sel: mine.key });
+  // The old group is dropped at once: the row is gone, the cursor start is picked while the walk runs.
+  let s = pickSel({ items: [other], sel: mine.key, restore, loading: true, start });
+  assert.deepEqual([s.sel, s.restore, s.auto], [other.key, restore, other.key]);
+  // A second roots.json change while it waits keeps the same restore, not the cursor start's row.
+  assert.equal(restoreFrom(other, { restore: s.restore, auto: s.auto, sel: s.sel }), restore);
+  // More renders while it walks: the cursor start stays, restore waits.
+  s = pickSel({ items: [other], sel: s.sel, restore: s.restore, auto: s.auto, loading: true, start });
+  assert.deepEqual([s.sel, s.restore, s.auto], [other.key, restore, other.key]);
+  // The walk ends: the Item under the new vault path is selected again, and restore ends.
+  const moved = row("home-b", "2", "D3", "/new/2/decisions.md");
+  s = pickSel({ items: [other, moved], sel: s.sel, restore: s.restore, auto: s.auto, loading: false, start });
+  assert.deepEqual([s.sel, s.restore, s.auto, s.moved], [moved.key, null, null, true]);
+});
+
+test("RF4: a row the person picks while the walk runs ends the restore", () => {
+  const a = row("home-a", "1", "Q1"), b = row("home-a", "1", "Q2"), mine = row("home-b", "2", "D3", "/old/2/decisions.md");
+  let s = pickSel({ items: [a, b], sel: mine.key, restore: restoreFrom(mine), loading: true, start: () => a.key });
+  assert.equal(s.sel, a.key);
+  s = pickSel({ items: [a, b, row("home-b", "2", "D3", "/new/2/decisions.md")], sel: b.key, restore: s.restore, auto: s.auto, loading: false, start: () => a.key });
+  assert.deepEqual([s.sel, s.restore], [b.key, null]);
+});
+
+test("RF4: a walk that keeps the old row until it ends follows the Item to its new path", () => {
+  const old = row("home-b", "2", "D3", "/old/2/decisions.md"), now = row("home-b", "2", "D3", "/new/2/decisions.md");
+  const restore = restoreFrom(old);
+  let s = pickSel({ items: [old], sel: old.key, restore, loading: true, start: () => null });
+  assert.deepEqual([s.sel, s.restore], [old.key, restore]);
+  s = pickSel({ items: [now], sel: s.sel, restore: s.restore, auto: s.auto, loading: false, start: () => null });
+  assert.equal(s.sel, now.key);
+  // With no walk running, a missing row goes to the settled neighbour, then the cursor start.
+  assert.equal(pickSel({ items: [now], sel: "gone", after: now.key, start: () => null }).sel, now.key);
+  assert.equal(pickSel({ items: [now], sel: "gone", start: () => now.key }).restore, null);
+});
+
+test("RF11: a Register is parsed again when its layout changed, even with the same text (two reads, a layout change between)", () => {
+  const text = "---\nrepo: front\n---\n";
+  const first = { ...parse(text, "C:/v/docs/home/51234-x/decisions.md", "repo"), text, layout: "repo" };
+  assert.equal(first.repo, "home");
+  assert.equal(reusable(first, text, "repo"), true);
+  // A save changed the Root to docs C:/v/docs/home, layout flat: the second read must not reuse it.
+  assert.equal(reusable(first, text, "flat"), false);
+  assert.equal(parse(text, "C:/v/docs/home/51234-x/decisions.md", "flat").repo, "front");
+  assert.equal(reusable(first, `${text} `, "repo"), false);
+  assert.equal(reusable({ ...first, stale: "x" }, text, "repo"), false);
+  assert.equal(reusable(null, text, "repo"), false);
+});
+
+test("RF12: a rename during a walk: the walk's Registers take the Root's name as it is when the walk ends", () => {
+  const captured = [{ name: "home-a", docs: "C:/h/docs" }, { name: "home-b", docs: "C:/h2/docs" }];
+  // The walk started with captured; a rename replaced g.roots before it ended.
+  const now = [{ name: "home-x", docs: "C:/h/docs" }, captured[1]];
+  assert.equal(rootAt(captured, "C:/h/docs/51234-x/decisions.md").name, "home-a");
+  assert.equal(rootAt(now, "/mnt/c/h/docs/51234-x/decisions.md").name, "home-x");
+  assert.equal(rootAt(now, "C:/h2/docs/1-x/decisions.md").name, "home-b");
+  assert.equal(rootAt(now, "C:/elsewhere/decisions.md"), null);
+});
+
+test("RF1: a save that resolves after its Root was removed adds no Register", () => {
+  const groups = new Map([["c:/v", {}]]);
+  const registers = new Map([["C:/v/docs/a/1-x/decisions.md", { group: "c:/v" }]]);
+  const path = "C:/v/docs/a/1-x/decisions.md";
+  // The write starts while the Register is listed; the Root is removed before it resolves.
+  assert.equal(saveLands(registers.get(path), groups), true);
+  groups.delete("c:/v");
+  for (const [p, r] of registers) if (r.group === "c:/v") registers.delete(p);
+  assert.equal(saveLands(registers.get(path), groups), false);
+  // A Register whose group is null (the old orphan) never lands either.
+  assert.equal(saveLands({ group: null }, new Map([[null, {}]])), false);
+});
+
+test("RF17: a failed git answer is asked again after 30 s, a good one never, one in flight not twice", () => {
+  const tops = new Map(), asking = new Set(), failed = new Map();
+  assert.equal(asksGit("c:/x", tops, asking, failed, 0), true);
+  asking.add("c:/x");
+  assert.equal(asksGit("c:/x", tops, asking, failed, 0), false);
+  asking.delete("c:/x");
+  tops.set("c:/x", null); failed.set("c:/x", 1000);
+  assert.equal(asksGit("c:/x", tops, asking, failed, 1000 + GIT_RETRY - 1), false);
+  assert.equal(asksGit("c:/x", tops, asking, failed, 1000 + GIT_RETRY), true);
+  assert.ok(GIT_RETRY >= 30000);
+  tops.set("c:/y", "c:/repo");
+  assert.equal(asksGit("c:/y", tops, asking, failed, 1e12), false);
+  assert.equal(asksGit(null, tops, asking, failed, 0), false);
 });

@@ -306,7 +306,7 @@ On the left, one row per entry in `roots.json`, in file order: a dot (`done` rea
 | `escape` / `q` | back to the Items (narrow, from the detail: back to the list first) |
 | right-click a Root | its menu: Rename, Make fallback, Remove, Open roots.json |
 
-A click on a Root selects it, a click on a field edits it, and each button does what its key does.
+A click on a Root or a field selects it, `enter` or a second click on the selected field edits it, and each button does what its key does. A button that cannot act now is drawn greyed, with why in its tooltip.
 
 - **Name** (`enter` or `f2`): a prompt prefilled with the name, in the footer's place. A name is 1 to 32 lowercase letters, digits or `-`, unused by another Root. A refused name keeps the prompt open with why.
 - **Docs, Vault, Home** (`enter`): the system's folder picker. The folder is stored in the drive form (`C:/x`) on Windows.
