@@ -161,10 +161,11 @@ export function keepsRepo(account, repo) {
   return true;
 }
 
-// PRs grouped by repo, repos by name, each repo's PRs newest first.
-export function byRepo(prs) {
+// PRs grouped by repo, repos by name, each repo's PRs newest first: last updated, or with `opened`, last
+// opened (createdAt), as Recent orders them (#101).
+export function byRepo(prs, { opened = false } = {}) {
   const groups = new Map();
-  const when = (pr) => String(pr.updatedAt ?? pr.createdAt ?? "");
+  const when = (pr) => String((opened ? pr.createdAt : pr.updatedAt ?? pr.createdAt) ?? "");
   for (const pr of [...prs].sort((a, b) => when(b).localeCompare(when(a)))) {
     if (!groups.has(pr.repo)) groups.set(pr.repo, []);
     groups.get(pr.repo).push(pr);

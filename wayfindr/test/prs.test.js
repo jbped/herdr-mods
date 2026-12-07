@@ -186,3 +186,10 @@ test("a Recent PR that also asks for a review shows once, under Needs my review"
   assert.deepEqual(r.recent.map((x) => x.key), ["r2"]);
   assert.equal(r.recentError, "Couldn't search o/x: gone");
 });
+
+test("byRepo with opened orders each repo's PRs by when they were opened, for Recent (#101)", () => {
+  const a = { ...sum("a", "o/web"), createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-06T00:00:00Z" };
+  const b = { ...sum("b", "o/web"), createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-04T00:00:00Z" };
+  assert.deepEqual(byRepo([a, b])[0].prs.map((p) => p.key), ["a", "b"]);
+  assert.deepEqual(byRepo([a, b], { opened: true })[0].prs.map((p) => p.key), ["b", "a"]);
+});

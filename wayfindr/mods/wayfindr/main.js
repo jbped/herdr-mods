@@ -9,7 +9,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input, TextareaState, Textarea, Popup, Scrollbar, ScrollHandle } from "gpui-base";
 import * as fs from "fs/promises";
 import { run, exec, layout, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
-import { parseConfig, defaultRunner } from "./config.js";
+import { parseConfig, defaultRunner, validWatchName, watchNameHint, MAX_WATCH } from "./config.js";
 import { parseWranglr } from "./wranglr.js";
 import { createRunner, hostPlatform } from "./runner.js";
 import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, readOrigins, originsToRead, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, taskWorktrees, renameProfileData } from "./flow.js";
@@ -137,18 +137,20 @@ function segmented(id, options, value, t, onPick) {
   }));
 }
 
-function checkRow(id, on, label, t, onClick) {
-  return h_flex().id(id).flex_1().min_w(0).h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer()
-    .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => onClick(cx))
+// `disabled`: shown dim, and a click does nothing.
+function checkRow(id, on, label, t, onClick, { disabled = false } = {}) {
+  return h_flex().id(id).flex_1().min_w(0).h(28).px(8).gap(8).items_center().rounded(6)
+    .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => onClick(cx)))
     .child(h_flex().w(14).h(14).flex_none().justify_center().items_center().rounded(3).border_1()
       .border_color(on ? t.accent : t.input).bg(on ? t.accent : t.background).text_size(10).text_color(t.background).when(on, (el) => el.child("✓")))
-    .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(label));
+    .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(disabled ? t.dim : t.foreground).child(label));
 }
 
 // The wrapper keeps the click from reaching the root, whose mouse-down would take the focus back.
-const FOLD_PARTS = ["", "boards", "repos", "repos.others"];
-const field = (state, t, w = 260) => div().on_mouse_down("left", stop)
-  .child(Input.new(state).w(w).h(28).px(8).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_size(12).text_color(t.foreground));
+const FOLD_PARTS = ["", "boards", "repos", "repos.others", "watch", "watch.others"];
+// `invalid`: the border says the text can't be used (patterns 3.7).
+const field = (state, t, w = 260, { invalid = false } = {}) => div().on_mouse_down("left", stop)
+  .child(Input.new(state).w(w).h(28).px(8).items_center().rounded(6).border(1).border_color(invalid ? t.blocked : t.input).bg(t.background).text_size(12).text_color(t.foreground));
 
 // Markdown link text: brackets would end the link early.
 const linkText = (s) => String(s ?? "").replace(/([[\]\\])/g, "\\$1");
@@ -190,7 +192,9 @@ function card(tk, t, selected, onClick, cursor = false, task = null) {
         .rounded(10).bg(t.raised).border_1().border_color(t.border).text_size(9).font_semibold().text_color(t.muted).child(initials(a.name))))));
 }
 
-const prAge = (pr) => pr.updatedAt ? ` · updated ${formatAge(Date.now() - Date.parse(pr.updatedAt))}`
+// With `opened`, the time it was opened (Recent, #101).
+const prAge = (pr, opened = false) => opened ? (pr.createdAt ? ` · opened ${formatAge(Date.now() - Date.parse(pr.createdAt))}` : "")
+  : pr.updatedAt ? ` · updated ${formatAge(Date.now() - Date.parse(pr.updatedAt))}`
   : pr.createdAt ? ` · opened ${formatAge(Date.now() - Date.parse(pr.createdAt))}` : "";
 
 // A scanned clone as a button label: its full path, then a `worktree` tag when it is a worktree.
@@ -257,7 +261,7 @@ function prRow(pr, t, review = null, select = null, badge = null, frame = null) 
         .when(pr.draft, (el) => el.child(h_flex().h(18).px(6).flex_none().items_center().rounded(9).bg(t.selected).text_size(11).text_color(t.muted).child("Draft")))
         .child(div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(pr.title)))
       .child(div().text_size(11).text_color(t.dim).truncate()
-        .child(`${pr.id} · ${pr.author.name}${prAge(pr)}`))
+        .child(`${pr.id} · ${pr.author.name}${prAge(pr, Boolean(frame?.opened))}`))
       .when(review?.state?.status === "choose", (el) => el.child(cloneChooser(`wf-pr-choose-${pr.key}`, review, t, inert))))
     .when(Boolean(review?.state?.status === "error"), (el) => el.child(div().max_w(260).flex_none().text_size(11).text_color(t.blocked).child(review.state.error)))
     .when(Boolean(review), (el) => el.child(button(`wf-pr-review-${pr.key}`, review.state?.status === "busy" ? (review.state.message ?? "Starting…") : "Review", t,
@@ -421,6 +425,7 @@ export default class Wayfindr extends View {
       ado: InputState.new({ placeholder: "https://dev.azure.com/<org>" }),
       boards: {}, // account id -> InputState: each list's search
       repos: {},
+      watch: {}, // account id -> InputState: the Watched repos search, which also takes a typed name (#101)
     };
     this.renaming = null; // { name, input }: the Profile being renamed
     this.signInToasted = new Set(); // account ids already toasted for sign-in this session
@@ -1849,15 +1854,15 @@ export default class Wayfindr extends View {
     this.reveal(`wf-pr-rail-list-${k}`, this.railAt[k]?.get(this.prShown[k] ?? null));
   }
 
-  // The Pull Request list's rows in draw order (D6): Mine, then Needs my review, each by Account then repo, as
+  // The Pull Request list's rows in draw order (D6): Mine, then Needs my review, then Recent (#101), each by Account then repo, as
   // prsView draws them. Each with its letter (D7): [{ account, pr, hint }].
   prListRows() {
     const p = this.profile, lists = this.prs?.data;
     if (!p || !lists) return [];
     const ok = lists.filter((l) => !l.error && this.signIn?.[l.account]?.ok !== false);
     const rows = [];
-    for (const field of ["mine", "needsReview"]) {
-      for (const l of ok) for (const g of byRepo(l[field] ?? [])) for (const pr of g.prs) rows.push({ account: l.account, pr });
+    for (const field of ["mine", "needsReview", "recent"]) {
+      for (const l of ok) for (const g of byRepo(l[field] ?? [], { opened: field === "recent" })) for (const pr of g.prs) rows.push({ account: l.account, pr });
     }
     const hints = assignLetters(rows.length, RESERVED);
     rows.forEach((r, i) => { r.hint = hints[i]; });
@@ -2258,7 +2263,8 @@ export default class Wayfindr extends View {
   // A search box per Account list. InputState needs a live host call, so never from render.
   ensureInputs() {
     for (const a of this.profile?.accounts ?? []) {
-      for (const [kind, placeholder] of [["boards", "Search boards"], ["repos", "Search repos"]]) {
+      const typed = a.provider === "azure" ? "project/repo" : "owner/name";
+      for (const [kind, placeholder] of [["boards", "Search boards"], ["repos", "Search repos"], ["watch", `Search or type ${typed}`]]) {
         if (this.inputs[kind][a.id]) continue;
         const input = InputState.new({ placeholder });
         input.on("change", (_e, cx) => cx.notify());
@@ -2268,7 +2274,8 @@ export default class Wayfindr extends View {
   }
 
   // Whether part of an Account's Settings is folded away. Remembered per Profile and Account.
-  // "" is the other Boards, "boards" and "repos" the whole cards, "repos.others" the other repos.
+  // "" is the other Boards, "boards" and "repos" the whole cards, "repos.others" the other repos; "watch" and
+  // "watch.others" the same for Watched repos.
   foldKey(a, part = "", profile = this.profile.name) { return `wayfindr.settings.fold.${profile}.${a.id}${part ? `.${part}` : ""}`; }
 
   startRename(name) {
@@ -2601,6 +2608,10 @@ export default class Wayfindr extends View {
       ]));
     }
 
+    // Watched repos (#101): other people's new Pull Requests in them show under Recent.
+    out.push(heading("Watched repos"), note("Other people's new Pull Requests in these repos show under Recent and toast once. Your own never do. The Pull Request repos filter does not apply here."));
+    for (const a of p.accounts.filter((x) => can(providerFor(x), "repos"))) out.push(this.watchCard(a, t, { note, card, who, line, fold }));
+
     // Local clones: every Repo, then the Selected repos without one.
     const missing = this.missingClones(p);
     const c = this.clones;
@@ -2650,6 +2661,52 @@ export default class Wayfindr extends View {
         .child(button("wf-clones-scan", "Search all", t, (cx) => this.searchAll(cx))),
     ]));
     return v_flex().id("wf-settings").size_full().min_h(0).p(16).gap(10).overflow_y_scrollbar().children(out);
+  }
+
+  // An Account's Watched repos card (#101): the watched names ticked, then the other candidates to search, and a
+  // typed name the lists don't have. Candidates: the Provider's repos, the Profile's clones' Pull Request repos that
+  // are names for this Provider, and the repos in this Account's last list.
+  watchCard(a, t, { note, card, who, line, fold }) {
+    const p = this.profile, f = this.found[a.id]?.repos, watched = a.watch ?? [];
+    const lower = (r) => String(r).toLowerCase(), isWatched = new Set(watched.map(lower));
+    const last = (this.prs?.data ?? []).find((l) => l.account === a.id && !l.error);
+    const listed = [...(f?.data ?? []), ...p.repos.map((r) => r.prRepo).filter((r) => validWatchName(a.provider, r)),
+      ...["mine", "needsReview", "recent"].flatMap((k) => (last?.[k] ?? []).map((pr) => pr.repo))];
+    const candidates = [...new Map(listed.map((r) => [lower(r), r])).values()].sort((x, y) => lower(x).localeCompare(lower(y)) || x.localeCompare(y));
+    const unticked = candidates.filter((r) => !isWatched.has(lower(r)));
+    const search = this.inputs.watch[a.id], q = String(search?.value() ?? "").trim();
+    const { rows, hidden } = edits.repoRows(unticked, [], q);
+    const full = watched.length >= MAX_WATCH;
+    const known = candidates.some((r) => lower(r) === lower(q)) || isWatched.has(lower(q));
+    const typedOk = Boolean(q) && !known && validWatchName(a.provider, q);
+    const typedBad = q.includes("/") && !known && !validWatchName(a.provider, q);
+    const toggle = (r) => (cx) => this.saveConfig((raw) => edits.toggleWatch(raw, p.name, a.id, r), cx);
+    const [cardRow, cardFolded] = fold(`wf-set-wc-${a.id}`, a, "watch", `${who(a)} · ${watched.length ? `${watched.length} watched` : "none"}`, t.foreground);
+    const [othersRow, folded] = fold(`wf-set-wh-${a.id}`, a, "watch.others", `Other repos${f?.status === "ok" ? ` · ${unticked.length}` : ""}`);
+    return card(`wf-set-watch-${a.id}`, [
+      cardRow,
+      ...(cardFolded ? [] : [
+        ...(watched.length ? watched.map((r, i) => h_flex().child(checkRow(`wf-set-wt-${a.id}-${i}`, true, r, t, toggle(r))))
+          : [note(`None watched. Tick one below or type ${a.provider === "azure" ? "project/repo" : "owner/name"}.`)]),
+        line(),
+        othersRow,
+        ...(folded ? [] : [
+          ...(search ? [field(search, t, 260, { invalid: typedBad })] : []),
+          ...(typedBad ? [note(watchNameHint(a.provider), t.blocked)] : []),
+          ...(full ? [note(`${MAX_WATCH} watched, the most an Account can have. Untick one first.`)] : []),
+          ...(f?.status === "loading" ? [note("Listing repos…")] : []),
+          ...(f?.status === "error" ? [note(`Couldn't list repos: ${f.error}`, t.blocked)] : []),
+          ...(f?.status === "ok" && !unticked.length ? [note("All ticked.")] : []),
+          ...(unticked.length && !rows.length ? [note("No match.")] : []),
+          // A valid name the lists don't have: the first row adds it.
+          ...(typedOk ? [h_flex().child(checkRow(`wf-set-wtyped-${a.id}`, false, `Watch "${q}"`, t, (cx) => {
+            if (!this.saveConfig((raw) => edits.toggleWatch(raw, p.name, a.id, q), cx)) search.set_value("");
+          }, { disabled: full }))] : []),
+          ...rows.map((r) => h_flex().child(checkRow(`wf-set-w-${a.id}-${candidates.indexOf(r)}`, false, r, t, toggle(r), { disabled: full }))),
+          ...(hidden ? [note(`${hidden} more match. Search to narrow the list.`)] : []),
+        ]),
+      ]),
+    ]);
   }
 
   // The Selected repos without a Repo: [{ a, name, i }], `i` the index within the account's list.
@@ -3980,7 +4037,7 @@ export default class Wayfindr extends View {
     return this.prsView(t);
   }
 
-  // Two sections (D6), each grouped by Account, then repo.
+  // Two sections (D6), each grouped by Account, then repo, and Recent (#101) when an Account watches repos.
   prsView(t) {
     const p = this.profile, entry = this.prs ?? { status: "loading" };
     const bar = h_flex().h(40).px(16).gap(10).flex_none().items_center()
@@ -4003,27 +4060,37 @@ export default class Wayfindr extends View {
     const parts = [];
     const add = (el, mt) => { parts.push(mt ? el.mt(mt) : el); return parts.length - 1; };
     this.prRowAt = new Map();
+    // Recent lists every Account that watches repos, even with none, and says why it has none.
+    const recent = (field) => field === "recent";
+    const watches = (id) => (accounts.get(id)?.watch?.length ?? 0) > 0;
     const section = (title, field) => {
-      const total = ok.reduce((n, l) => n + l[field].length, 0);
+      const lists = recent(field) ? ok.filter((l) => watches(l.account)) : ok;
+      const total = lists.reduce((n, l) => n + (l[field]?.length ?? 0), 0);
       add(div().text_size(12).font_semibold().text_color(t.muted).child(`${title} (${total})`), parts.length ? 16 : 0);
-      if (total === 0) { add(note("None"), 8); return; }
-      for (const l of ok) {
-        if (!l[field].length) continue;
+      if (total === 0 && !recent(field)) { add(note("None"), 8); return; }
+      for (const l of lists) {
+        const prs = l[field] ?? [];
+        if (!prs.length && !recent(field)) continue;
         const a = accounts.get(l.account);
         if (ok.length > 1) add(div().pt(4).text_size(12).text_color(t.dim).child(`${l.account} · ${a?.login ?? a?.org ?? ""}`), 8);
-        for (const g of byRepo(l[field])) {
+        if (recent(field) && l.recentError) add(note(l.recentError, t.blocked), 8);
+        if (recent(field) && !prs.length) { add(note("None opened in the last 7 days."), 8); continue; }
+        for (const g of byRepo(prs, { opened: recent(field) })) {
           add(div().px(12).py(6).text_size(12).font_semibold().text_color(t.foreground).bg(t.surface).border_1().border_b(0).border_color(t.border).rounded_t(8).child(g.repo), 8);
           g.prs.forEach((pr, i) => this.prRowAt.set(pr.key, add(prRow(pr, t, this.reviewActions(l.account, pr),
             { selected: this.selectedPr?.pr.key === pr.key || (keyed && this.prCursor === pr.key), inert, onClick: (cx) => this.openPr(l.account, pr, cx) },
             lettered && hintOf.has(pr.key) ? letterBadge(t, hintOf.get(pr.key), this.typed, this.prCursor === pr.key) : null,
-            { last: i === g.prs.length - 1 }))));
+            { last: i === g.prs.length - 1, opened: recent(field) }))));
         }
         if (l.more?.[field]) add(note(`${l.more[field]} more not shown`), 8);
       }
     };
     for (const a of p.accounts.filter((x) => signedOut(x.id))) add(this.signInCard(t, a, this.signIn[a.id]), parts.length ? 16 : 0);
     for (const l of lists.filter((x) => x.error && !signedOut(x.account))) add(note(`${l.account}: couldn't load Pull Requests: ${l.error}`, t.blocked), parts.length ? 16 : 0);
-    if (entry.data) { section("Mine", "mine"); section("Needs my review", "needsReview"); }
+    if (entry.data) {
+      section("Mine", "mine"); section("Needs my review", "needsReview");
+      if (p.accounts.some((a) => watches(a.id))) section("Recent", "recent");
+    }
     else if (entry.status !== "loading") add(note("No Pull Requests yet."), parts.length ? 16 : 0);
     // The list fills the view; with a Pull Request open, the scrim covers the list and the overlay
     // covers the scrim's right part. A click on the scrim closes the overlay. Fullscreen (#29): the overlay
