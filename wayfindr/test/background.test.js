@@ -41,8 +41,8 @@ test("toasts: one each up to the cap, then a count", () => {
   const assigned = [...Array.from({ length: 6 }, (_, i) => ({ boardId: "b1", ticket: t(String(i + 1)) }))];
   const out = toastsFor({ reviews, assigned });
   assert.equal(out.length, 12);
-  assert.deepEqual(out[0], { title: "Review requested", body: "o/r r#1: PR 1", view: "prs", boardId: null });
-  assert.deepEqual(out[5], { title: "Review requested", body: "2 more Pull Requests ask for your review", view: "prs", boardId: null });
+  assert.deepEqual(out[0], { title: "Review requested", body: "o/r r#1: PR 1", view: "prs", boardId: null, prs: ["k1"] });
+  assert.deepEqual(out[5], { title: "Review requested", body: "2 more Pull Requests ask for your review", view: "prs", boardId: null, prs: ["k6", "k7"] });
   assert.deepEqual(out[6], { title: "Assigned to you", body: "#1 Ticket 1", view: "board", boardId: "b1" });
   assert.deepEqual(out[11], { title: "Assigned to you", body: "1 more Tickets were assigned to you", view: "board", boardId: "b1" });
   assert.deepEqual(toastsFor({ reviews: reviews.slice(0, 2), assigned: [] }, { maxEach: 1 }).map((x) => x.body), ["o/r r#1: PR 1", "1 more Pull Requests ask for your review"]);
@@ -58,8 +58,69 @@ test("titles collapse to one line and cut at 80 characters with an ellipsis", ()
   assert.equal(toastsFor({ reviews: [{ account: "a", pr: pr(1, `line one\nline two ${long}`) }], assigned: [] })[0].body, `o/r r#1: ${oneLine(`line one line two ${long}`)}`);
 });
 
-test("a new Recent row toasts nothing in T1: newItems reads Mine and Needs my review only (#101)", () => {
-  const prev = [{ ...acct([pr(1)]), recent: [], watched: ["o/r"] }];
-  const next = [{ ...acct([pr(1)]), recent: [pr(7)], watched: ["o/r"] }];
-  assert.deepEqual(newItems({ prevPrs: prev, nextPrs: next, prevBoards: {}, nextBoards: {} }), { reviews: [], assigned: [] });
+// New Pull Request toasts (#102): Recent rows first seen in a watched repo.
+const rpr = (n, repo = "o/r", author = "Ann") => ({ ...pr(n), repo, author: { id: author.toLowerCase(), name: author } });
+const w = (a, recent = [], watched = ["o/r"]) => ({ ...a, recent, watched, more: { ...a.more, recent: 0 } });
+const run = (prev, next, newPullRequests = true) => newItems({ prevPrs: prev, nextPrs: next, prevBoards: {}, nextBoards: {}, newPullRequests });
+
+test("a new Recent row in a watched repo toasts as recent", () => {
+  const out = run([w(acct(), [rpr(1)])], [w(acct(), [rpr(1), rpr(2)])]);
+  assert.deepEqual(out.recent, [{ account: "a", pr: rpr(2) }]);
+  assert.deepEqual(out.reviews, []);
+});
+
+test("a Recent row already in prev mine, needsReview or recent does not toast", () => {
+  const prev = [w(acct([pr(2)], [pr(3)]), [rpr(4)])];
+  const next = [w(acct(), [rpr(2), rpr(3), rpr(4)])];
+  assert.deepEqual(run(prev, next).recent, []);
+});
+
+test("a Recent row in a repo not in prev watched does not toast", () => {
+  const prev = [w(acct(), [], ["o/r"])];
+  const next = [w(acct(), [rpr(1, "o/new"), rpr(2)], ["o/r", "o/new"])];
+  assert.deepEqual(run(prev, next).recent.map((x) => x.pr.key), ["k2"]);
+});
+
+test("a Pull Request both new in recent and in needsReview lands in reviews only", () => {
+  const out = run([w(acct(), [])], [w(acct([pr(5)]), [rpr(5)])]);
+  assert.deepEqual(out.reviews.map((x) => x.pr.key), ["k5"]);
+  assert.deepEqual(out.recent, []);
+});
+
+test("a prev Recent row that later asks for review toasts as review only when newPullRequests was off", () => {
+  const prev = [w(acct(), [rpr(6)])], next = [w(acct([pr(6)]), [])];
+  assert.deepEqual(run(prev, next, true).reviews, []);
+  assert.deepEqual(run(prev, next, false).reviews.map((x) => x.pr.key), ["k6"]);
+});
+
+test("newPullRequests off returns no recent", () => {
+  assert.deepEqual(run([w(acct(), [])], [w(acct(), [rpr(1)])], false).recent, []);
+  assert.deepEqual(newItems({ prevPrs: [w(acct(), [])], nextPrs: [w(acct(), [rpr(1)])], prevBoards: {}, nextBoards: {} }).recent, []);
+});
+
+test("an Account with a prev error, a next error or no prev entry toasts no Recent", () => {
+  const next = [w(acct(), [rpr(1)]), w(acct([], [], "b"), [rpr(2)])];
+  assert.deepEqual(run([{ account: "a", error: "boom" }], next).recent, []);
+  assert.deepEqual(run([w(acct(), [])], [{ account: "a", error: "boom" }]).recent, []);
+  assert.deepEqual(run(null, next).recent, []);
+});
+
+test("a prev answer without watched is no baseline for Recent", () => {
+  const prev = [{ ...acct(), recent: [] }];
+  assert.deepEqual(run(prev, [w(acct(), [rpr(1)])]).recent, []);
+});
+
+test("toasts: New Pull Request with author, five then a count, prs keys carried", () => {
+  const recent = Array.from({ length: 7 }, (_, i) => ({ account: "a", pr: rpr(i + 1) }));
+  const out = toastsFor({ reviews: [], assigned: [], recent });
+  assert.equal(out.length, 6);
+  assert.deepEqual(out[0], { title: "New Pull Request", body: "o/r r#1: PR 1 · Ann", view: "prs", boardId: null, prs: ["k1"] });
+  assert.deepEqual(out[5], { title: "New Pull Request", body: "2 more new Pull Requests in your watched repos", view: "prs", boardId: null, prs: ["k6", "k7"] });
+  const one = toastsFor({ recent: [{ account: "a", pr: { ...rpr(1, "o/r", "Bo"), title: "a\nb" } }] });
+  assert.deepEqual(one.map((x) => x.body), ["o/r r#1: a b · Bo"]);
+});
+
+test("toasts: reviews, then new Pull Requests, then assignments", () => {
+  const out = toastsFor({ reviews: [{ account: "a", pr: pr(1) }], recent: [{ account: "a", pr: rpr(2) }], assigned: [{ boardId: "b1", ticket: t("1") }] });
+  assert.deepEqual(out.map((x) => x.title), ["Review requested", "New Pull Request", "Assigned to you"]);
 });

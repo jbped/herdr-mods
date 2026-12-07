@@ -1,21 +1,38 @@
-// Background checks (#1). Pure: which Pull Requests newly ask for the user's review and which Tickets
-// were newly assigned to the user, between two loads, and the toasts for them.
+// Background checks (#1). Pure: which Pull Requests newly ask for the user's review, which were newly
+// opened in a watched repo (#102), and which Tickets were newly assigned to the user, between two loads,
+// and the toasts for them.
 import { isMine } from "./providers/contract.js";
 
 const ok = (list) => new Map((list ?? []).filter((a) => a && !a.error).map((a) => [a.account, a]));
 const keys = (a) => new Set([...(a?.needsReview ?? []), ...(a?.mine ?? [])].map((pr) => pr.key));
+// What an Account had listed before: Mine and Needs my review, plus Recent when its rows toast. With the
+// toasts off a Recent row never toasted, so its later review request still does (#102).
+const seenKeys = (a, newPullRequests) => {
+  const seen = keys(a);
+  if (newPullRequests) for (const pr of a?.recent ?? []) seen.add(pr.key);
+  return seen;
+};
+// Next Recent rows first seen, in a repo the previous answer already watched, that don't ask for review
+// (those toast once, as a review). A previous answer without `watched` is no baseline.
+function newRecent(prev, next, seen) {
+  if (!Array.isArray(prev?.watched)) return [];
+  const watched = new Set(prev.watched), asked = new Set((next.needsReview ?? []).map((pr) => pr.key));
+  return (next.recent ?? []).filter((pr) => !seen.has(pr.key) && watched.has(pr.repo) && !asked.has(pr.key));
+}
 
 // prevPrs/nextPrs: loadPullRequests() answers, prevPrs null when there is no baseline.
-// prevBoards/nextBoards: { [boardId]: BoardData | null }.
-export function newItems({ prevPrs, nextPrs, prevBoards, nextBoards }) {
-  const reviews = [];
+// prevBoards/nextBoards: { [boardId]: BoardData | null }. newPullRequests: notifications.newPullRequests;
+// off, `recent` is empty.
+export function newItems({ prevPrs, nextPrs, prevBoards, nextBoards, newPullRequests = false }) {
+  const reviews = [], recent = [];
   if (prevPrs != null) {
     const before = ok(prevPrs), errored = new Set(prevPrs.filter((a) => a?.error).map((a) => a.account));
     for (const a of nextPrs ?? []) {
       // An Account that wasn't there before has no baseline: adding one must not announce every PR.
       if (!a || a.error || errored.has(a.account) || !before.has(a.account)) continue;
-      const seen = keys(before.get(a.account));
+      const seen = seenKeys(before.get(a.account), newPullRequests);
       for (const pr of a.needsReview ?? []) if (!seen.has(pr.key)) reviews.push({ account: a.account, pr });
+      if (newPullRequests) for (const pr of newRecent(before.get(a.account), a, seen)) recent.push({ account: a.account, pr });
     }
   }
 
@@ -28,7 +45,7 @@ export function newItems({ prevPrs, nextPrs, prevBoards, nextBoards }) {
       if (isMine(ticket, next.me) && !mineBefore.has(ticket.key)) assigned.push({ boardId, ticket });
     }
   }
-  return { reviews, assigned };
+  return { reviews, assigned, recent };
 }
 
 export function oneLine(text, max = 80) {
@@ -36,15 +53,23 @@ export function oneLine(text, max = 80) {
   return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
 }
 
-// [{ title, body, view, boardId }]: up to maxEach of each kind, then one toast counting the rest.
+// [{ title, body, view, boardId, prs? }]: up to maxEach of each kind, then one toast counting the rest.
+// `prs`: the Pull Request keys a toast names, where its click lands (#102).
 export function toastsFor(items, { maxEach = 5 } = {}) {
   const out = [];
-  const reviews = items?.reviews ?? [], assigned = items?.assigned ?? [];
+  const reviews = items?.reviews ?? [], assigned = items?.assigned ?? [], recent = items?.recent ?? [];
+  const rest = (list) => list.slice(maxEach).map((x) => x.pr.key);
   for (const { pr } of reviews.slice(0, maxEach)) {
-    out.push({ title: "Review requested", body: `${pr.repo} ${pr.id}: ${oneLine(pr.title)}`, view: "prs", boardId: null });
+    out.push({ title: "Review requested", body: `${pr.repo} ${pr.id}: ${oneLine(pr.title)}`, view: "prs", boardId: null, prs: [pr.key] });
   }
   if (reviews.length > maxEach) {
-    out.push({ title: "Review requested", body: `${reviews.length - maxEach} more Pull Requests ask for your review`, view: "prs", boardId: null });
+    out.push({ title: "Review requested", body: `${reviews.length - maxEach} more Pull Requests ask for your review`, view: "prs", boardId: null, prs: rest(reviews) });
+  }
+  for (const { pr } of recent.slice(0, maxEach)) {
+    out.push({ title: "New Pull Request", body: `${pr.repo} ${pr.id}: ${oneLine(pr.title)}${pr.author?.name ? ` · ${pr.author.name}` : ""}`, view: "prs", boardId: null, prs: [pr.key] });
+  }
+  if (recent.length > maxEach) {
+    out.push({ title: "New Pull Request", body: `${recent.length - maxEach} more new Pull Requests in your watched repos`, view: "prs", boardId: null, prs: rest(recent) });
   }
   for (const { boardId, ticket } of assigned.slice(0, maxEach)) {
     out.push({ title: "Assigned to you", body: `${ticket.id} ${oneLine(ticket.title)}`, view: "board", boardId });
