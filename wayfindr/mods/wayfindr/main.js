@@ -4221,7 +4221,7 @@ export default class Wayfindr extends View {
     const parts = [];
     const add = (el, mt) => { parts.push(mt ? el.mt(mt) : el); return parts.length - 1; };
     this.prRowAt = new Map();
-    // Recent lists every Account whose answer searched its watched repos (RF5), even with none, and says why it has none.
+    // Recent lists every Account whose answer searched every repo it watches (#100), even with none, and says why it has none.
     const recent = (field) => field === "recent";
     const loaded = ok.filter((l) => recentLoaded(accounts.get(l.account), l));
     const section = (title, field) => {
@@ -4235,7 +4235,7 @@ export default class Wayfindr extends View {
         const a = accounts.get(l.account);
         if (ok.length > 1) add(div().pt(4).text_size(12).text_color(t.dim).child(`${l.account} · ${a?.login ?? a?.org ?? ""}`), 8);
         if (recent(field) && l.recentError) add(note(l.recentError, t.blocked), 8);
-        if (recent(field) && !prs.length) { if (!l.recentError) add(note("None opened in the last 7 days."), 8); continue; } // RF6: an error isn't an empty result
+        if (recent(field) && !prs.length) { if (!l.recentError) add(note("None opened in the last 7 days."), 8); continue; } // an error isn't an empty result (#100)
         for (const g of byRepo(prs, { opened: recent(field) })) {
           add(div().px(12).py(6).text_size(12).font_semibold().text_color(t.foreground).bg(t.surface).border_1().border_b(0).border_color(t.border).rounded_t(8).child(g.repo), 8);
           g.prs.forEach((pr, i) => this.prRowAt.set(pr.key, add(prRow(pr, t, this.reviewActions(l.account, pr),
@@ -4271,7 +4271,7 @@ export default class Wayfindr extends View {
     return div().id("wf-prs-wrap").relative().size_full()
       .child(v_flex().id("wf-prs-area").size_full().min_h(0)
         .child(bar)
-        .child(v_flex().id("wf-prs").flex_1().min_h(0).px(16).pb(16).overflow_y_scrollbar().when(this.scrolls.has("wf-prs"), (el) => el.track_scroll(this.scrolls.get("wf-prs"))).children(parts)))
+        .child(v_flex().id("wf-prs").flex_1().min_h(0).px(16).pb(16).overflow_y_scrollbar().track_scroll(this.scrolls.get("wf-prs")).children(parts)))
       .when(Boolean(this.selectedPr), (el) => el.child(this.prScrim(t)).child(this.prPanel(t)));
   }
 

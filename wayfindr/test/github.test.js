@@ -175,7 +175,7 @@ test("Recent keeps the newest 100 across chunks and counts the rest", async () =
   assert.deepEqual(times, [...times].sort().reverse());
 });
 
-// RF2: Query.search is non-null, so a Recent field's error nulls the whole data (D15).
+// Query.search is non-null, so a Recent field's error nulls the whole data (D15, #100).
 test("data nulled by a Recent error alone: Mine and Needs my review come from a second request without Recent", async () => {
   const watch = ["o/web", "o/api"];
   const io = ghIo((_v, q) => (/recent0/.test(q)
