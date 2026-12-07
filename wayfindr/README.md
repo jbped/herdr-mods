@@ -8,7 +8,7 @@ Your Boards and Pull Requests from GitHub, Azure DevOps and ClickUp inside Herdr
 
 - **Boards.** GitHub Projects, Azure DevOps team boards and ClickUp lists as kanban Columns. "Mine" shows only the Tickets assigned to you.
 - **Ticket detail.** A panel with the description, acceptance criteria, comments and linked Pull Requests. Edit the title, post a comment, or move the Ticket to another Column.
-- **Pull Requests.** Your open Pull Requests and the ones that ask for your review, across every repo, with their checks.
+- **Pull Requests.** Your open Pull Requests and the ones that ask for your review, across every repo, with their checks, and a Recent section with other people's new Pull Requests in the repos you watch.
 - **Pull Request detail.** The files with their diffs, review threads and checks. Mark files viewed, comment on lines, reply to threads and post a review.
 - **Launch.** Start a space from a Ticket: a worktree for each repo it touches, and an agent that reads a handoff file Wayfindr keeps current with the Ticket, the rules and where the Task stands.
 - **Tasks.** Every space with an agent becomes a Task, linked to its Ticket when Launch opened it. Board cards show what the agent is doing, a Tasks view lists them by phase, and the header counts the ones that need you. With the Board's columns mapped to phases, Wayfindr says when the card is behind, kicks a Task back when its card moves back, follows its Pull Request, and asks before it moves a card or, on Done, removes the worktrees and closes the space.
@@ -16,7 +16,7 @@ Your Boards and Pull Requests from GitHub, Azure DevOps and ClickUp inside Herdr
 - **Review.** Start a space on a Pull Request's branch in its own worktree, with an agent and a pane that shows the Pull Request beside it.
 - **Task review.** A Task panel with its reports and findings. For a Task in Test or Review, open its branch diff beside the agent, tour it with CodeyPacker's [Tourist](https://github.com/CodeyPacker/herdr-mods/tree/main/tourist), or start a board of reviewer agents whose findings you can send back as a kickback.
 - **Background checks.** A toast for each Pull Request that newly asks for your review and each Ticket newly assigned to you, while Wayfindr is open, or always with its optional hidden layout block.
-- **Profiles and Settings.** Several sets of Accounts, Boards and Repos, such as work and personal, one shown at a time, and a screen that edits them and their local clones and Pull Request repos, so you rarely edit the file by hand.
+- **Profiles and Settings.** Several sets of Accounts, Boards and Repos, such as work and personal, one shown at a time, and a screen that edits them and their local clones, Pull Request repos and watched repos, so you rarely edit the file by hand.
 - **Vim keys.** Optional letter keys for every action, with a legend and `?` for the keys that work now.
 
 ## Needs
