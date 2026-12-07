@@ -209,6 +209,9 @@ export function recentChunks(login, watch, date) {
   return out;
 }
 
+// "Couldn't search <repos>: <messages>", each message once (R12). Pure.
+export const searchFailed = (repos, messages) => `Couldn't search ${repos.join(", ")}: ${[...new Set(messages)].join("; ")}`;
+
 // The recent* fields' answers into { recent, more, recentError }: merged, own rows dropped, the newest PAGE
 // by createdAt. errors: [{ chunk, message }] for fields that failed. Pure.
 export function mergeRecent(fields, chunks, me, errors = []) {
@@ -221,7 +224,7 @@ export function mergeRecent(fields, chunks, me, errors = []) {
   const count = fields.reduce((n, f) => n + (f?.issueCount ?? 0), 0);
   const failed = new Map();
   for (const e of errors) failed.set(e.chunk, [...(failed.get(e.chunk) ?? []), e.message]);
-  const recentError = [...failed].map(([i, msgs]) => `Couldn't search ${chunks[i].repos.join(", ")}: ${msgs.join("; ")}`).join("; ");
+  const recentError = [...failed].map(([i, msgs]) => searchFailed(chunks[i].repos, msgs)).join("; ");
   return { recent: all.slice(0, PAGE), more: Math.max(0, count - PAGE), ...(recentError ? { recentError } : {}) };
 }
 
@@ -624,7 +627,7 @@ export const github = {
     const r = mergeRecent(aliases.map((a, i) => (nulled || failed.some((f) => f.chunk === i) ? null : d[a])), chunks, d.viewer.login, failed);
     const gone = new Set(missing.map((n) => n.toLowerCase()));
     // A nulled answer brought back no chunk's rows, so every watched repo went unsearched, not only the failed chunk's (#100).
-    const searchError = nulled ? `Couldn't search ${watched.join(", ")}: ${(failed.length ? failed : errors).map((e) => e.message).join("; ")}` : r.recentError ?? "";
+    const searchError = nulled ? searchFailed(watched, (failed.length ? failed : errors).map((e) => e.message)) : r.recentError ?? "";
     const recentError = [missing.length ? `Couldn't find ${missing.join(", ")}` : "", searchError].filter(Boolean).join("; ");
     return {
       me: d.viewer.login, mine, needsReview, recent: r.recent.filter((pr) => !gone.has(String(pr.repo).toLowerCase())),

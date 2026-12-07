@@ -236,6 +236,17 @@ test("data nulled by one chunk's error: the error names every watched repo, sinc
   assert.deepEqual(r.mine.map((p) => p.id), ["web#1"]);
 });
 
+test("data nulled by two chunks failing with the same message: the message shows once (R12)", async () => {
+  const watch = Array.from({ length: 12 }, (_, i) => `org/repo-${i}`);
+  const msg = "The listed users and repositories cannot be searched";
+  const io = ghIo((_v, q) => (/recent0/.test(q)
+    ? { data: null, errors: [{ type: "INVALID", path: ["recent0"], message: msg }, { type: "INVALID", path: ["recent1"], message: msg }] }
+    : { data: base }));
+  const r = await github.pullRequests({ login: "ann", watch }, io);
+  assert.equal(io.sent.length, 2);
+  assert.equal(r.recentError, `Couldn't search ${watch.join(", ")}: ${msg}`);
+});
+
 test("a missing repo beside a failed search nulls the answer: both show, and Mine and Needs my review stay", async () => {
   const watch = Array.from({ length: 12 }, (_, i) => `some-organisation-name/repository-${i}`);
   const chunks = recentChunks("ann", watch, "2026-11-30");
