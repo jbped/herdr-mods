@@ -6,8 +6,8 @@
 // new or changed since the user last selected it, and the Evidence pane shows what changed. t sends an
 // agent one line about the Item: its Code and path, and what the user typed, never the row's content.
 // / searches the Codes, sentences and Evidence links of the scope. ? lists every key.
-// The vault is shared state "command-centr.vault", else Vaultr's "vaultr.vault". Every copy opens
-// without props.
+// The vault is roots.json's Fallback root (in the app folder), else shared state "command-centr.vault",
+// else Vaultr's "vaultr.vault". Every copy opens without props.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, VirtualListScrollHandle, Scrollbar, v_virtual_list, TextView, InputState, Input } from "gpui-base";
 import {
@@ -26,6 +26,7 @@ import { classify, makeIndex, locate, section, toMarkdown, parseLink, blocks, bl
 import { toggle, toggleable, localDate, addItem, supersede, supersedable, supersedeChoices } from "./actions.js";
 import { line, targetPath, defaultTarget, targetGroups } from "./talk.js";
 import { windowsHere, opener, driveForm } from "./platform.js";
+import { parseRoots } from "./roots.js";
 
 const VAULT = "command-centr.vault";
 const VAULTR_VAULT = "vaultr.vault";
@@ -112,6 +113,25 @@ const wslMode = () => win()?.platform === "windows" && !windowsHere(win()?.platf
 const readable = (p) => (p && wslMode() ? driveForm(p) : p);
 const configured = () => readable(clean(shared(VAULT)) ?? clean(shared(VAULTR_VAULT)));
 
+// roots.json in the app folder names the Fallback root, whose vault this reads (#94). Once the file
+// exists the vault settings are not read. -> { file, vault, banner }: file false with no roots.json,
+// vault null when it gives none (a file that does not parse keeps the vault read before it), banner
+// the problem to show. With no single fallback the first Root laid out by repo stands in, read only.
+async function fallbackRoot() {
+  const path = `${slash(appHome()).replace(/\/+$/, "")}/roots.json`;
+  let there = false;
+  try { there = await fs.exists(path); } catch { there = false; }
+  if (!there) return { file: false, vault: null, banner: null };
+  let r;
+  try { r = parseRoots(await readTextFile(path)); }
+  catch (e) { return { file: true, vault: null, banner: { text: `Cannot read ${path}: ${e?.message ?? e}`, color: "blocked" } }; }
+  if (!r.ok) return { file: true, vault: null, banner: { text: `roots.json is not valid (line ${r.error.line}, column ${r.error.column}): ${r.error.message}. Fix ${path}.`, color: "blocked" } };
+  const root = r.fallback ?? r.roots.find((x) => x.layout === "repo");
+  const banner = r.fallback ? null
+    : { text: `roots.json has ${r.problem}, so the skill can't log outside a home. Fix ${path}.`, color: "blocked" };
+  return { file: true, vault: root ? readable(clean(root.vault)) : null, banner };
+}
+
 // The keymap is the app's, so bind once per module load. Escape inside Command Centr steps back
 // a layer instead of letting Herdr close the dialog. Tab moves between the list and the Evidence,
 // and never reaches on_key_down. A context is one word: "Command Centr" does not parse.
@@ -182,20 +202,43 @@ export default class CommandCentr extends View {
     this.search.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.search.on("submit", (_e, cx) => this.searchEnter(cx));
     this.reset(null);
+    this.roots = null;      // roots.json's answer, once read: { file, vault, banner }
+    this.rootsVault = null; // the last vault roots.json gave
     bindEscape(cx);
     if (checking()) return;
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "focus") this.focusHome();
-        else if (c === "reload") this.start(this.vault, cx, { keep: true });
+        else if (c === "reload") this.reload(cx);
         else if (c === "vault") this.chooseVault(cx);
         cx.notify();
       }
     });
     this.focusHome();
     if (props()?.overlay) cx.timer.after(600, () => this.focusHome());
-    this.start(configured(), cx);
+    this.loading = true; // until roots.json says which vault
+    this.reload(cx, false);
+  }
+
+  // The vault to read: roots.json's Fallback root, else the vault settings.
+  configured() {
+    if (this.roots?.file) return this.roots.vault ?? this.rootsVault ?? null;
+    return configured();
+  }
+
+  // Reads roots.json, then the vault again. keep: keep the scope, filters and cursor.
+  reload(cx, keep = true) {
+    cx.spawn(async (cx) => {
+      const roots = await fallbackRoot();
+      if (roots.vault) this.rootsVault = roots.vault; // the last good one, for a file that stops parsing
+      this.roots = roots;
+      const vault = this.configured();
+      if (keep || vault !== this.vault) this.start(vault, cx, { keep });
+      else if (!vault) this.loading = false;
+      if (roots.banner) this.banner = roots.banner;
+      cx.notify();
+    });
   }
 
   reset(vault) {
@@ -392,6 +435,11 @@ export default class CommandCentr extends View {
   }
 
   chooseVault(cx) {
+    if (this.roots?.file) {
+      this.banner = { text: `Your vault is the fallback Root in roots.json (${slash(appHome())}/roots.json). Change it there.`, color: "working" };
+      cx.notify();
+      return;
+    }
     cx.spawn(async (cx) => {
       const dir = clean(await pickFolder({ prompt: "Use this vault" }));
       if (!dir) return;
@@ -1002,7 +1050,7 @@ export default class CommandCentr extends View {
     else if (name === "page") this.evPage(1, cx);
     else if (name === "filter") this.state = cycleStatus(this.state);
     else if (name === "unseen") this.state = toggleUnseen(this.state);
-    else if (name === "reload") this.start(this.vault, cx, { keep: true });
+    else if (name === "reload") this.reload(cx);
     else if (name === "pane") { this.toPane(cx); return; }
     else if (name === "back") { this.toList(cx); return; }
     else if (name === "open") this.open(cx);
@@ -1559,8 +1607,8 @@ export default class CommandCentr extends View {
 
   render(cx) {
     const t = theme();
-    // Another copy chose a vault.
-    if (!checking() && configured() !== this.vault) this.start(configured(), cx);
+    // Another copy chose a vault (the settings, when there is no roots.json).
+    if (!checking() && this.roots && this.configured() !== this.vault) this.start(this.configured(), cx);
     if (this.polling && !this.poll && win()?.visible) this.resumePoll(cx);
     // The Vaultr this copy opened has closed: take the keyboard back (TF1).
     if (this.vaultrOpen != null && vaultrClosed() !== this.vaultrOpen) {

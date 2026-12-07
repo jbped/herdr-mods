@@ -847,7 +847,7 @@ test("roots 10: roots prints every Root and the pick with its step; find --json 
   assert.ok(lines.includes(`home-a  flat               ${join(dir, "home-a", "docs")}`), r.out);
   assert.ok(lines.includes(`        covers  ${join(dir, "repo-b")}`));
   assert.ok(lines.some((l) => /^warning: .*repo-b is listed by home-a and home-b$/.test(l)));
-  assert.equal(lines.at(-1), `here (no ticket: steps 3 needs one): home-a, step 2: covers ${join(dir, "repo-a")}`);
+  assert.equal(lines.at(-1), `here (no ticket: step 3 needs one): home-a, step 2: covers ${join(dir, "repo-a")}`);
   assert.match(withRoots(dir, join(dir, "repo-b"), "roots").out, /here .*: a tie at step 2 between home-a and home-b/);
   assert.match(withRoots(dir, join(dir, "wt-a"), "roots").out, /here for ticket 51236: home-a, step 2/);
   const j = JSON.parse(withRoots(dir, join(dir, "repo-a"), "--json", "roots").out);

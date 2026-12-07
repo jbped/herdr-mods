@@ -710,7 +710,7 @@ function roots(ctx, o, cwd) {
   for (const e of ctx.errors) lines.push(`skipped Root ${e.index + 1}${e.name ? ` (${e.name})` : ""}: ${e.message}`);
   for (const w of ctx.warnings) lines.push(`warning: ${w}`);
   if (ctx.problem) lines.push(`problem: ${ctx.problem}`);
-  const forTicket = ticket ? ` for ticket ${ticket}` : " (no ticket: steps 3 needs one)";
+  const forTicket = ticket ? ` for ticket ${ticket}` : " (no ticket: step 3 needs one)";
   if (pick.kind === "root") lines.push(`here${forTicket}: ${pick.root.name}, ${stepText(pick)}${pick.note ? ` (note: ${pick.note})` : ""}`);
   else if (pick.kind === "tie") lines.push(`here${forTicket}: a tie at step ${pick.step} between ${pick.candidates.map((r) => r.name).join(" and ")}: ask the person, then pass --root <name>`);
   else if (pick.kind === "elsewhere") lines.push(`here${forTicket}: ${pick.root.name} (step ${pick.step}: ${pick.why}), but the ticket lives in ${pick.others.map((r) => r.name).join(", ")}: ask the person, then pass --root <name>`);
