@@ -20,13 +20,14 @@ import { parse, registerPlace, keepGood, nextCode } from "./register.js";
 import {
   spaceTicket, spaceNames, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, isFiltered, filtered,
   view, cursorStart, stepTicket, headerCount, toggleUnseen, setQuery, clearSearch, isSearched, TYPE_NAMES,
+  spaceRoot, setRoots, shownRegisters,
 } from "./scope.js";
 import { makeSeen } from "./seen.js";
 import { classify, makeIndex, locate, section, toMarkdown, parseLink, blocks, blockedLink } from "./evidence.js";
 import { toggle, toggleable, localDate, addItem, supersede, supersedable, supersedeChoices } from "./actions.js";
 import { line, targetPath, defaultTarget, targetGroups } from "./talk.js";
 import { windowsHere, opener, driveForm } from "./platform.js";
-import { parseRoots, pathKey, within, below, isAbsolute, registerIn, vaultOf, vaultGroups, planWalk } from "./roots.js";
+import { parseRoots, pathKey, within, below, isAbsolute, registerIn, vaultOf, vaultGroups, planWalk, parentOf } from "./roots.js";
 
 const VAULT = "command-centr.vault";
 const VAULTR_VAULT = "vaultr.vault";
@@ -70,6 +71,8 @@ const PICK_ROW = 31;
 const PICK_MAX = 6;         // choices shown before the list scrolls
 const CHANGE_LABEL_W = 56; // the change box's field names
 const LONG = 25;            // words: a longer sentence turns the count t.working
+const VIEW_LABEL_W = 120;   // the view control's Focused segment, truncated past this (E10)
+const GIT_WAIT = 5000;      // ms: git rev-parse for a space folder's main checkout
 
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const STATUS_LABEL = { all: "All", open: "Open", settled: "Settled", superseded: "Superseded" };
@@ -85,7 +88,7 @@ const KEYS = [
   [["List", [["j / k", "down / up"], ["g / G", "first / last"], ["home / end", "first / last"], ["pageup/down", "10 rows"], ["ctrl-d / ctrl-u", "half a page"], ["[ / ]", "previous / next ticket"], ["enter / tab", "read the Evidence"]]],
    ["Evidence", [["j / k", "scroll"], ["(shift-)space", "page down (up)"], ["g / G", "top / bottom"], ["tab", "back to the list"]]]],
   [["Item", [["s", "settle or reopen"], ["x", "supersede"], ["n", "new Item"], ["t", "talk to an agent"], ["o", "open the Evidence"], ["m", "mark seen"], ["M", "mark all shown seen"]]],
-   ["Show", [["/", "search Code, sentence, Evidence"], ["a", "this or all tickets"], ["f", "Status filter"], ["shift-q r o d f", "show or hide a type"], ["u", "unseen only"]]]],
+   ["Show", [["/", "search Code, sentence, Evidence"], ["1 / 2", "this Root / every Root"], ["a", "this or all tickets"], ["f", "Status filter"], ["shift-q r o d f", "show or hide a type"], ["u", "unseen only"]]]],
   [["Search field", [["enter", "first match, to the list"], ["tab", "to the list"], ["esc", "clear, then to the list"]]],
    ["Asks", [["enter", "next, save or send"], ["d q o f r", "pick the type (n)"], ["j / k", "pick a choice"], ["tab", "pick the agent (t)"], ["esc", "back a step, then close"]]],
    ["Esc steps back", [["1", "close the menu or ask"], ["2", "leave the Evidence"], ["3", "clear the search"], ["4", "clear the filters"], ["5", "close Command Centr"]]]],
@@ -238,6 +241,12 @@ export default class CommandCentr extends View {
     this.dismissed = null;   // the text of a missing-docs banner the user closed
     this.restore = null;     // { root, ticket, code } of the selection, while a roots.json change re-walks
     this.settingVault = undefined; // the vault setting read, while there is no roots.json
+    // The view (#96): the focused space's Home root (null: none, so the Focused view is the Fallback root's),
+    // and the main checkout of each local folder, from git: pathKey(folder) -> folder | null.
+    this.spaceHome = null;
+    this.commonTops = new Map();
+    this.asking = new Set();
+    this.scopeRootsOf = null; // [rootList, fallbackName, the Roots with the fallback marked]
     this.loading = true;
     bindEscape(cx);
     if (checking()) return;
@@ -276,7 +285,7 @@ export default class CommandCentr extends View {
     const plan = planWalk(this.groups, next);
     const walk = full ? [...plan.walk, ...plan.keep] : plan.walk;
     // r and a new vault start over as before: the notes are read again and the last banner goes.
-    if (full) { this.gen++; this.cache.clear(); this.banner = null; this.dismissed = null; }
+    if (full) { this.gen++; this.cache.clear(); this.commonTops.clear(); this.banner = null; this.dismissed = null; }
     if (fresh) { this.state = null; this.sel = null; this.ticket = undefined; }
     // A re-walked Register is a new row: the selection comes back by { root, ticket, code }.
     const row = this.v?.items.find((r) => r.key === this.sel);
@@ -593,15 +602,76 @@ export default class CommandCentr extends View {
     });
   }
 
-  // The focused space's focus { ticket, repo }, when a Register has it.
-  focusedTicket() {
+  // The Roots as scope reads them: the Fallback root, or the stand-in one, marked fallback.
+  scopeRoots() {
+    const c = this.scopeRootsOf;
+    if (c && c[0] === this.rootList && c[1] === this.fallbackName) return c[2];
+    const roots = this.rootList.map((r) => ({ ...r, fallback: r.name === this.fallbackName }));
+    this.scopeRootsOf = [this.rootList, this.fallbackName, roots];
+    return roots;
+  }
+
+  // A space and the live folders of its panes.
+  spaceCwds(space) {
+    const tabs = new Set((space?.tabs ?? []).map((t) => t.id));
+    return panes().filter((p) => tabs.has(p.tab) && p.cwd).map((p) => p.cwd);
+  }
+
+  // Asks git, once per folder, for the main checkout of each local folder of a space, so a worktree
+  // placed outside its repo maps to the Root that covers the repo. Until it answers, prefix matching
+  // alone decides; the answer re-renders. Only with two or more Roots, and never for another Machine's
+  // space: those map to the Fallback root.
+  learnTops(space, cwds, cx) {
+    if (checking() || !space || space.machine || this.rootList.length < 2) return;
+    for (const folder of [space.folder, ...cwds]) {
+      const key = folder && pathKey(folder);
+      if (!key || this.commonTops.has(key) || this.asking.has(key)) continue;
+      this.asking.add(key);
+      cx.spawn(async (cx) => {
+        let top = null;
+        try {
+          const r = await exec("git", ["-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"], { on: space.machine, timeout: GIT_WAIT });
+          const dir = r?.code === 0 ? r.stdout.trim() : "";
+          if (dir) top = parentOf(dir);
+        } catch { top = null; }
+        this.asking.delete(key);
+        this.commonTops.set(key, top);
+        cx.notify();
+      });
+    }
+  }
+
+  // The focused space, and its focus { root, ticket, repo } when a Register has it, and its Home root's
+  // name (null when it is in none, or the Root it is in is the fallback).
+  focusNow(cx) {
     const f = focused();
     const list = spaces();
     const space = list.find((s) => s.id === f?.space) ?? list.find((s) => s.active);
-    if (!space) return null;
-    const tabs = new Set(space.tabs.map((t) => t.id));
-    const cwds = panes().filter((p) => tabs.has(p.tab) && p.cwd).map((p) => p.cwd);
-    return spaceTicket(space, cwds, [...this.registers.values()]);
+    if (!space) return { ticket: null, home: null };
+    const cwds = this.spaceCwds(space);
+    const roots = this.rootList.length > 1 ? this.scopeRoots() : [];
+    this.learnTops(space, cwds, cx);
+    const at = spaceRoot(space, cwds, roots, this.commonTops);
+    return {
+      ticket: spaceTicket(space, cwds, [...this.registers.values()], roots, this.commonTops),
+      home: at && at.root.name !== this.fallbackName ? at.root.name : null,
+    };
+  }
+
+  // The Focused view's Root: the space's Home root, else the Fallback root.
+  focusedRoot() { return this.spaceHome ?? this.fallbackName; }
+
+  // What view and headerCount need about the Roots.
+  rootsView() {
+    return { roots: this.rootList.length, missing: this.missingRoots().length, focused: this.focusedRoot() };
+  }
+
+  // 1 and 2: the Focused or the Global view. Nothing with one Root.
+  setView(which, cx) {
+    if (!this.state || this.rootList.length < 2) return;
+    this.state = setRoots(this.state, which);
+    this.focusHome();
+    cx.notify();
   }
 
   // The first Register of This ticket that passes ok, in the order This ticket lists them (repo name), or
@@ -943,11 +1013,11 @@ export default class CommandCentr extends View {
   // against every Register, takes reg (as This ticket).
   talkAgents(reg) {
     const list = spaces(), all = panes(), regs = [...this.registers.values()];
+    const roots = this.rootList.length > 1 ? this.scopeRoots() : [];
     return agents().map((a) => {
       const space = list.find((s) => s.id === a.space);
-      const tabs = new Set((space?.tabs ?? []).map((t) => t.id));
-      const cwds = all.filter((p) => tabs.has(p.tab) && p.cwd).map((p) => p.cwd);
-      return { ...a, ticket: spaceNames(space, cwds, regs, reg) ? reg.ticket : null, cwd: all.find((p) => p.pane === a.pane)?.cwd ?? null, here: !space?.machine };
+      const cwds = this.spaceCwds(space);
+      return { ...a, ticket: spaceNames(space, cwds, regs, reg, roots, this.commonTops) ? reg.ticket : null, cwd: all.find((p) => p.pane === a.pane)?.cwd ?? null, here: !space?.machine };
     });
   }
 
@@ -1304,6 +1374,7 @@ export default class CommandCentr extends View {
     else if (k === "pageup") this.move(-PAGE, cx);
     else if (k === "]") this.select(stepTicket(this.v, this.sel, 1), cx);
     else if (k === "[") this.select(stepTicket(this.v, this.sel, -1), cx, { up: true });
+    else if ((k === "1" || k === "2") && !shifted && this.rootList.length > 1) this.setView(k === "1" ? "focused" : "all", cx);
     else if (lower === "a") this.act("scope", cx);
     else if (lower === "f") this.act("filter", cx);
     else if (lower === "u" && !shifted) this.act("unseen", cx);
@@ -1338,7 +1409,7 @@ export default class CommandCentr extends View {
   header(t) {
     const s = this.ready() ? this.state : null;
     const regs = [...this.registers.values()];
-    const count = s ? headerCount(regs, s, this.ticket, (r, i) => this.unseen(r, i)) : { open: 0, unseen: 0 };
+    const count = s ? headerCount(regs, s, this.ticket, (r, i) => this.unseen(r, i), this.rootsView()) : { open: 0, unseen: 0 };
     const mine = this.mine();
     // A Home root's Register is named by its Root, the Fallback root's by its repo, as before (E1).
     const home = mine && this.rootList.length > 1 && mine.root !== this.fallbackName;
@@ -1352,6 +1423,7 @@ export default class CommandCentr extends View {
     const narrow = this.narrow();
     const top = (el) => el
       .child(div().flex_none().text_size(13).font_semibold().child("Command Centr"))
+      .when(Boolean(s) && this.rootList.length > 1, (el) => el.child(this.viewControl(s, t)))
       .when(Boolean(s), (el) => el.child(this.chip("cc-scope", scopeLabel, t, {
         on: (_e, cx) => this.act("scope", cx),
         tip: this.ticket ? "This ticket or all tickets (a)" : "This space names no ticket.",
@@ -1381,6 +1453,25 @@ export default class CommandCentr extends View {
         .when(Boolean(s), (el) => el.child(chips(h_flex().flex_wrap().gap(GAP).items_center())));
     }
     return chips(top(h_flex().flex_none().h(HEAD_H).px(12).gap(GAP).items_center().border_b(1).border_color(t.border)));
+  }
+
+  // E10: the Focused view's Root and "All roots", as in-mod tabs (patterns 2.12). Only with two or more
+  // Roots.
+  viewControl(s, t) {
+    const name = this.focusedRoot() ?? "fallback";
+    const seg = (id, label, which, tip, w = null) => {
+      const on = s.roots === which;
+      return div().id(id).flex_none().h(22).px(8).rounded(5).text_size(11).cursor_pointer()
+        .bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted)
+        .when(!on, (el) => el.hover((st) => st.bg(t.hover).text_color(t.foreground)))
+        .on_click((_e, cx) => this.setView(which, cx))
+        .tooltip(tip)
+        .child(h_flex().h_full().items_center().child(w ? div().max_w(w).truncate().child(label) : label));
+    };
+    const fallback = this.spaceHome ? "" : "\nThis space is in no home repo, so this is your fallback Root";
+    return h_flex().flex_none().gap(3)
+      .child(seg("cc-view-focused", name, "focused", `${name}: the focused space's Root (1)${fallback}`, VIEW_LABEL_W))
+      .child(seg("cc-view-all", "All roots", "all", "Every Root (2)"));
   }
 
   // One banner at a time: a read or write problem, then roots.json's, then the missing docs folders.
@@ -1799,8 +1890,11 @@ export default class CommandCentr extends View {
     const n = this.rootList.length;
     const one = n === 1 ? this.rootList[0] : null;
     const missing = this.missingRoots().length;
-    const regs = `${this.registers.size} ${this.registers.size === 1 ? "register" : "registers"}`;
-    const label = n > 1 ? `${n} roots · ${regs}${missing ? ` · ${missing} missing` : ""}` : `${one ? base(one.vault) : "no vault"} · ${regs}`;
+    const focusedView = n > 1 && this.state?.roots === "focused";
+    const shown = focusedView ? shownRegisters([...this.registers.values()], this.state, this.rootsView()).length : this.registers.size;
+    const regs = `${shown} ${shown === 1 ? "register" : "registers"}`;
+    const label = focusedView ? `${this.focusedRoot()} · ${regs}`
+      : n > 1 ? `${n} roots · ${regs}${missing ? ` · ${missing} missing` : ""}` : `${one ? base(one.vault) : "no vault"} · ${regs}`;
     const tip = n > 1 ? `${this.rootList.map((r) => `${r.name}: ${r.docs}`).join("\n")}\nListed in ${rootsPath()} (v)`
       : one ? `${one.vault}\nChoose another vault (v)` : "Choose the vault (v)";
     const live = this.ready();
@@ -1810,7 +1904,7 @@ export default class CommandCentr extends View {
       .bg(t.raised).border_t(1).border_color(t.border).text_size(11)
       .children(KEYS.map((col) => v_flex().flex_1().min_w(0).gap(8).children(col.map(([group, rows]) => v_flex().gap(1)
         .child(div().text_color(t.dim).pb(1).child(group))
-        .children(rows.map(key))))));
+        .children(rows.filter(([k]) => k !== "1 / 2" || n > 1).map(key))))));
     return v_flex().flex_none()
       .when(this.help, (el) => el.child(help))
       // Narrow: the legend wraps onto more lines instead of running into the vault label (patterns 2.11).
@@ -1847,18 +1941,21 @@ export default class CommandCentr extends View {
     // The cursor moved since the last render: the Item it left is seen.
     this.leave();
     // The focused space decides the scope while nothing is chosen, and again when it changes.
+    // Its Root decides the view the same way: Focused when it is in a Home root, else Global.
     if (!this.loading) {
-      const ticket = this.focusedTicket();
-      if (!sameFocus(ticket, this.ticket) || !this.state) {
+      const { ticket, home } = this.focusNow(cx);
+      // Talk groups agents by their space's Root: their folders' main checkouts are asked for ahead.
+      if (this.rootList.length > 1) for (const sp of new Set(agents().map((x) => x.space))) { const space = spaces().find((x) => x.id === sp); if (space) this.learnTops(space, this.spaceCwds(space), cx); }
+      if (!sameFocus(ticket, this.ticket) || home !== this.spaceHome || !this.state) {
         this.ticket = ticket;
-        this.state = initialState(ticket);
+        this.spaceHome = home;
+        this.state = initialState(ticket, home ? "focused" : "all");
         this.sel = null;
         // A new scope starts with no search: the field empties after this render.
         if (this.search.value()) cx.spawn(async (cx) => { this.syncSearch(); cx.notify(); });
       }
     }
-    const roots = { roots: this.rootList.length, missing: this.missingRoots().length };
-    this.v = this.state ? view(regs, this.state, this.ticket, this.folded, (r, i) => this.unseen(r, i), roots) : { rows: [], items: [], total: 0, empty: null, blank: false };
+    this.v = this.state ? view(regs, this.state, this.ticket, this.folded, (r, i) => this.unseen(r, i), this.rootsView()) : { rows: [], items: [], total: 0, empty: null, blank: false };
     if (!this.v.items.some((r) => r.key === this.sel)) {
       // A Register a roots.json change walked again: the same Item by { root, ticket, code }. A settled
       // Item the filter now hides: its neighbour. Otherwise the cursor start.
