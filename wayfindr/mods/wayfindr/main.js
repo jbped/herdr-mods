@@ -343,7 +343,8 @@ export default class Wayfindr extends View {
     this.help = false; // the "?" list is shown
     this.typed = ""; // letters typed toward a Pull Request row's hint
     this.prCursor = null; // the selected Pull Request row's key (D6)
-    // The scroll areas the cursor keys move through, one ScrollHandle per area id, made when first drawn. A key
+    // The scroll areas the cursor keys move through, one ScrollHandle per area id, made by the first reveal() of the
+    // area (a handler), except wf-prs, made just below. A key
     // that moves a cursor calls reveal() for its area, so the row under it comes on screen (scroll_to_item works
     // on direct children only: the Pull Request list, the file rail and the Findings draw their rows flat).
     this.scrolls = new Map();
@@ -442,7 +443,7 @@ export default class Wayfindr extends View {
     this.renaming = null; // { name, input }: the Profile being renamed
     this.signInToasted = new Set(); // account ids already toasted for sign-in this session
     this.lastBackground = null;
-    this.pendingView = null; // { view, boardId, until }: where the last toast's click lands
+    this.pendingView = null; // { view, boardId, prs, until }: where the last toast's click lands; prs: the toasted keys (#102)
     // Tasks (#55). taskList: every Task read from its file or derived since (null until the files are read);
     // taskText: key -> the file's text last read or written, for writeTextFile's compare.
     this.taskList = null;
@@ -771,8 +772,9 @@ export default class Wayfindr extends View {
   }
 
   // Brings the scroll area's direct child at `index` on screen at the next draw, with the smallest scroll. No-op
-  // below 0. Called from key handlers only: a ScrollHandle cannot be made during a draw, so the area's handle is
-  // made here on the first move and the draws after attach it (`.when(this.scrolls.has(id), …)`).
+  // below 0. Called from handlers only: a ScrollHandle cannot be made during a draw, so an area's handle is made
+  // here on its first move (wf-prs's in init) and the draws after attach it (`.when(this.scrolls.has(id), …)`). The
+  // list's draw also scrolls wf-prs itself, for a landing (prReveal), through the handle init made.
   reveal(id, index) {
     if (typeof index !== "number" || index < 0) return;
     let h = this.scrolls.get(id);
@@ -863,7 +865,7 @@ export default class Wayfindr extends View {
     this.statusLists = {};
     this.signIn = null; // account id -> { ok } | { ok: false, reason, command }; null until checked
     this.lastRefresh = null;
-    this.pendingView = null; // signInToasted and lastBackground stay
+    this.pendingView = null; this.prLand = null; this.prReveal = null; // signInToasted and lastBackground stay
     if (this.selected) this.fetchTicketLater = true;
     if (this.selectedPr) this.fetchPrLater = true;
     cx.spawn(async (cx) => {
@@ -1505,6 +1507,7 @@ export default class Wayfindr extends View {
   // The view's data, when it has none yet, only a cached copy, or one older than a minute.
   showView(key, cx) {
     this.view = key; save(VIEW_KEY, key);
+    this.prLand = null; // a view switch drops a pending landing (T2 RF3); watch() sets it after its own switch
     if (!this.profile) return;
     const e = key === "prs" ? this.prs : this.board && this.boards[this.board.id];
     const stale = !e || e.status === "cached" || (e.status !== "loading" && due(e.tried, Date.now(), { showing: true }));
@@ -1956,17 +1959,20 @@ export default class Wayfindr extends View {
   }
 
   // A toast's click (#102): the cursor goes to the first toasted Pull Request still listed, in list order. Tried at
-  // each draw of the list until one is listed or the click's 2 minutes pass. The landed key, for the draw to reveal.
+  // the list's first draw only, landed or not (T2 RF3); a view switch or a cursor key before then drops it. The landed
+  // key, for the draw to reveal.
   landPr(rows) {
     const land = this.prLand;
-    if (!land) return null;
-    if (land.until <= Date.now()) { this.prLand = null; return null; }
+    this.prLand = null;
+    if (!land || land.until <= Date.now()) return null;
     const hit = rows.find((r) => land.keys.includes(r.pr.key));
     if (!hit) return null;
-    this.prLand = null;
     this.prCursor = hit.pr.key;
     return hit.pr.key;
   }
+
+  // A key of the person's own moved the list's cursor: a pending landing or reveal must not move it back.
+  ownPrMove() { this.prLand = null; this.prReveal = null; }
 
   // The Pull Request list's rows in draw order (D6): Mine, then Needs my review, then Recent (#101), each by Account then repo, as
   // prsView draws them. Each with its letter (D7): [{ account, pr, hint }].
@@ -2117,7 +2123,7 @@ export default class Wayfindr extends View {
       const state = { at: Math.max(0, rows.findIndex((r) => r.pr.key === this.prCursor)), typed: this.typed };
       const nav = navigateByLetter(state, e, rows);
       this.typed = state.typed;
-      if (nav === "hit") { const r = rows[state.at]; this.prCursor = r.pr.key; this.openPr(r.account, r.pr, cx); }
+      if (nav === "hit") { const r = rows[state.at]; this.ownPrMove(); this.prCursor = r.pr.key; this.openPr(r.account, r.pr, cx); }
       if (nav === "hit" || nav === "done") { cx.stop_propagation(); cx.notify(); return; }
     }
     this.typed = "";
@@ -2265,6 +2271,7 @@ export default class Wayfindr extends View {
       if (nav && rows.length) {
         const i = action === "first" ? 0 : action === "last" ? rows.length - 1
           : action === "next" ? Math.min(rows.length - 1, at + 1) : action === "prev" ? Math.max(0, at - 1) : Math.max(0, at);
+        this.ownPrMove();
         this.prCursor = rows[i].pr.key;
         this.reveal("wf-prs", this.prRowAt.get(this.prCursor));
         if (action === "open") this.openPr(rows[i].account, rows[i].pr, cx);
