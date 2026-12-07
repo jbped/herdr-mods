@@ -5,8 +5,9 @@ import { parse } from "../mods/command-centr/register.js";
 import {
   ticketIn, spaceTicket, spaceNames, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, filtered,
   view, cursorStart, stepTicket, headerCount, toggleUnseen, isFiltered,
-  matches, setQuery, clearSearch, isSearched,
+  matches, setQuery, clearSearch, isSearched, spaceRoot, setRoots,
 } from "../mods/command-centr/scope.js";
+import { parseRoots, pathKey } from "../mods/command-centr/roots.js";
 
 const fixture = readFileSync(new URL("./fixture/vault/sample-repo/51234-sample-duplicate-check/decisions.md", import.meta.url), "utf8");
 const A = parse(fixture, "C:/vault/sample-repo/51234-sample-duplicate-check/decisions.md");
@@ -444,4 +445,121 @@ test("18 Global: when every Root is missing the list says so, and an empty set o
   assert.equal(some.empty, "No decisions.md in any Root yet. Agents create one with the decision skill.");
   assert.equal(some.blank, false);
   assert.equal(view([], initialState(null), null).empty, "No decisions.md in the vault yet. Agents create one with the decision skill.");
+});
+
+// --- 16 to 18 (#96): the space's Root, Focused and Global. The roots fixture, read in place of a temp
+// copy at C:/fx: a pure test needs no git, so the worktree's main checkout comes in commonTops. ---
+const FX = "C:/fx";
+const fxRoots = (text = readFileSync(new URL("./fixture/roots/roots.json", import.meta.url), "utf8")) =>
+  parseRoots(text.replaceAll("__DIR__", FX)).roots;
+const ROOTS16 = fxRoots();
+const fxReg = (rel, root, layout = "flat") => ({ ...parse(readFileSync(new URL(`./fixture/roots/${rel}`, import.meta.url), "utf8"), `${FX}/${rel}`, layout), root, layout });
+const REGS16 = [
+  fxReg("home-a/docs/51236-flat-ticket/decisions.md", "home-a"),
+  fxReg("home-a/docs/12-other-short/decisions.md", "home-a"),
+  fxReg("home-b/docs/51237-b-ticket/decisions.md", "home-b"),
+  fxReg("vault/docs/sample-repo/12-short-id/decisions.md", "vault", "repo"),
+  { ...parse(fixture, `${FX}/vault/docs/sample-repo/51234-sample-duplicate-check/decisions.md`), root: "vault", layout: "repo" },
+];
+// The worktree of repo-a placed outside it, as the fixture's setup makes it.
+const TOPS = new Map([[pathKey(`${FX}/wt-a`), `${FX}/repo-a`]]);
+
+test("16: a space in repo-a's outside worktree on 51236-x focuses home-a's 51236", () => {
+  const space = { branch: "51236-x", folder: `${FX}/wt-a` };
+  assert.deepEqual(spaceTicket(space, [], REGS16, ROOTS16, TOPS), { root: "home-a", ticket: "51236", repo: "repo-a" });
+  assert.equal(spaceRoot(space, [], ROOTS16, TOPS).root.name, "home-a");
+  assert.equal(spaceRoot(space, [], ROOTS16, TOPS).step, 2);
+  // Until git answers, prefix matching alone decides: the outside worktree is in no Root.
+  assert.equal(spaceRoot(space, [], ROOTS16), null);
+});
+
+test("16: a space in repo-c on 51236-x focuses home-a's 51236 through step 3", () => {
+  const space = { branch: "51236-x", folder: `${FX}/repo-c` };
+  assert.equal(spaceRoot(space, [], ROOTS16).root.name, "home-b");
+  assert.deepEqual(spaceTicket(space, [], REGS16, ROOTS16), { root: "home-a", ticket: "51236", repo: "repo-a" });
+});
+
+test("16: a space in no repo on 51234-x focuses the vault's 51234", () => {
+  const space = { branch: "51234-x", folder: "C:/scratch" };
+  assert.equal(spaceRoot(space, [], ROOTS16), null);
+  assert.deepEqual(spaceTicket(space, [], REGS16, ROOTS16), { root: "vault", ticket: "51234", repo: "sample-repo" });
+});
+
+test("16: a space on another Machine maps to the Fallback root", () => {
+  const space = { branch: "51236-x", folder: `${FX}/repo-a`, machine: "box" };
+  assert.equal(spaceRoot(space, [], ROOTS16), null);
+  // 51236 is a long id in one Home root: step 3 still finds it.
+  assert.deepEqual(spaceTicket(space, [], REGS16, ROOTS16), { root: "home-a", ticket: "51236", repo: "repo-a" });
+});
+
+test("16: a repo two Home roots cover is in no Root, and step 3 never takes a short id", () => {
+  const space = { branch: "12-x", folder: `${FX}/repo-b` };
+  assert.equal(spaceRoot(space, [], ROOTS16), null);
+  assert.equal(spaceTicket(space, [], REGS16, ROOTS16), null);
+});
+
+test("16: a long id in two Home roots is not step 3's; the Fallback root's comes next", () => {
+  const twice = [...REGS16, { ...REGS16[0], root: "home-b", path: `${FX}/home-b/docs/51236-x/decisions.md` }];
+  assert.equal(spaceTicket({ branch: "51236-x", folder: "C:/scratch" }, [], twice, ROOTS16), null);
+});
+
+test("16: a flat Register with no repo: takes a short id as the one folder with it", () => {
+  const bare = { ...REGS16[1], repo: null };
+  const space = { branch: "12-x", folder: `${FX}/repo-a` };
+  assert.deepEqual(spaceTicket(space, [], [bare], ROOTS16), { root: "home-a", ticket: "12", repo: null });
+  assert.equal(spaceTicket(space, [], [bare, { ...bare, path: "C:/fx/home-a/docs/12-two/decisions.md" }], ROOTS16), null);
+});
+
+test("16: with one Root the focus is as before, with no Root", () => {
+  const one = fxRoots().filter((r) => r.name === "vault");
+  assert.deepEqual(spaceTicket({ branch: "51234-x", folder: "C:/scratch" }, [], REGS16, one), { ticket: "51234", repo: "sample-repo" });
+});
+
+// Talk's "In <ticket> spaces": each space groups with its own Root's 12. home-b covers repo-c alone here,
+// so repo-b maps to home-a.
+test("17: two Registers with id 12 in two Roots: each space groups only with its Root's", () => {
+  const roots = fxRoots().map((r) => (r.name === "home-b" ? { ...r, repos: [`${FX}/repo-c`] } : r));
+  const [home12, vault12] = [REGS16[1], REGS16[3]];
+  const inB = { branch: "12-x", folder: `${FX}/repo-b` };
+  const inSample = { branch: "12-x", folder: "C:/dev/sample-repo" };
+  assert.equal(spaceNames(inB, [], REGS16, home12, roots), true);
+  assert.equal(spaceNames(inB, [], REGS16, vault12, roots), false);
+  assert.equal(spaceNames(inSample, [], REGS16, vault12, roots), true);
+  assert.equal(spaceNames(inSample, [], REGS16, home12, roots), false);
+});
+
+const ticketsOf = (v) => v.rows.filter((r) => r.kind === "ticket").map((r) => `${r.ticket} ${r.chip}`);
+
+test("18: Focused lists the focused Root's Registers alone, with no chip; Global every Root with chips", () => {
+  const s0 = initialState(null, "focused");
+  const s = { ...s0, status: { ...s0.status, all: "all" } };
+  const opts = { roots: 3, focused: "home-a" };
+  assert.deepEqual(ticketsOf(view(REGS16, s, null, new Set(), undefined, opts)), ["51236 null", "12 null"]);
+  assert.deepEqual(ticketsOf(view(REGS16, setRoots(s, "all"), null, new Set(), undefined, opts)),
+    ["51237 home-b", "51236 home-a", "51234 vault", "12 home-a", "12 vault"]);
+  // With one Root the view is Global whatever the state says.
+  assert.equal(view(REGS16, s, null, new Set(), undefined, { roots: 1, focused: "home-a" }).items.length > 2, true);
+  assert.equal(headerCount(REGS16, s, null, undefined, opts).open, view(REGS16, s, null, new Set(), undefined, opts).items.filter((r) => r.item.status === "open").length);
+  assert.equal(headerCount(REGS16, s, null, undefined, opts).open, 1);
+});
+
+test("18: Focused This ticket says where the space's ticket lives when it is in another Root", () => {
+  const focus = { root: "home-a", ticket: "51236", repo: "repo-a" };
+  const s = initialState(focus, "focused");
+  assert.equal(view(REGS16, s, focus, new Set(), undefined, { roots: 3, focused: "home-b" }).empty, "51236 lives in home-a. Press 2 to see every Root.");
+  assert.equal(view(REGS16, s, focus, new Set(), undefined, { roots: 3, focused: "home-a" }).empty, null);
+  assert.equal(view(REGS16, setRoots(s, "all"), focus, new Set(), undefined, { roots: 3, focused: "home-b" }).empty, null);
+});
+
+test("18: a Focused Root with no Register says so", () => {
+  const v = view(REGS16, initialState(null, "focused"), null, new Set(), undefined, { roots: 4, focused: "home-c" });
+  assert.equal(v.empty, "No decisions.md in home-c yet. Agents create one with the decision skill. Press 2 to see every Root.");
+});
+
+test("18: the view state starts Global unless told, and setRoots switches it", () => {
+  assert.equal(initialState(null).roots, "all");
+  assert.equal(initialState(null, "focused").roots, "focused");
+  const s = initialState(null);
+  assert.equal(setRoots(s, "all"), s);
+  assert.equal(setRoots(s, "focused").roots, "focused");
 });

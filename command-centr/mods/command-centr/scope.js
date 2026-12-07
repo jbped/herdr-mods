@@ -1,6 +1,7 @@
 // What Command Centr lists: the ticket a space names, the scope and filters, the order, the header
 // count and where the cursor starts. Pure, so node can test it.
 import { LETTERS, ticketOf, pathTickets, branchTickets } from "./register.js";
+import { placeRoot, pathKey } from "./roots.js";
 
 export const STATUSES = ["all", "open", "settled", "superseded"];
 export const TYPE_NAMES = { Q: "Questions", R: "Risks", O: "Options", D: "Decisions", F: "Findings" };
@@ -10,32 +11,83 @@ export const ticketIn = ticketOf;
 
 const segments = (p) => (p ? String(p).replace(/\\/g, "/").split("/").filter(Boolean) : []);
 
-// space: { branch, folder }. paneCwds: the live folders of the space's panes. registers: { ticket, repo }
-// of every Register. -> the focus { ticket, repo }, or null.
+// The repo a Register counts for: its repo folder, or a flat Register's front matter repo:.
+// Short ids: an id of 1 to 3 digits.
+const short = (id) => id.length < 4;
+
+// The space's Root by D8 (#96): steps 1 and 2 of the Root order over the space's folder, then its pane
+// folders, in order. commonTops: Map pathKey(folder) -> the folder above its git common dir (the main
+// checkout), for a worktree placed outside its repo; a folder not in it is matched by prefix alone.
+// A space on another Machine has none: Roots list this computer's paths. A tie at a step picks none.
+// -> { root, step } | null
+export function spaceRoot(space, paneCwds, roots, commonTops = new Map()) {
+  if (!space || space.machine || !roots?.length) return null;
+  for (const cwd of [space.folder, ...(paneCwds ?? [])].filter(Boolean)) {
+    const at = placeRoot({ cwd, commonTop: commonTops.get(pathKey(cwd)) ?? null }, roots);
+    if (at?.kind === "root") return { root: at.root, step: at.step };
+    if (at) return null;
+  }
+  return null;
+}
+
+// space: { branch, folder, machine }. paneCwds: the live folders of the space's panes. registers: the
+// { root, ticket, repo, layout } of every Register. roots: every Root, the Fallback root marked fallback.
+// commonTops: as spaceRoot. -> the focus { root, ticket, repo }, or null; with fewer than two Roots,
+// { ticket, repo }.
 // The candidates are every ticket id in the branch's "/" segments, then the folder's, then the pane
-// folders', in order. A candidate matches a Register by id and repo. The space's repos: for each of its
-// folder and pane folders, the deepest segment named like any Register's repo folder, so a parent folder
-// named like a repo folder does not count. An id of 1 to 3 digits matches only with its repo. An id of 4
-// to 6 digits matches its one Register, and with several the repo breaks the tie. With none, the focus
-// has repo null and This ticket shows them all.
-export function spaceTicket(space, paneCwds, registers) {
+// folders', in order. The space's repos: for each of its folder and pane folders, the deepest segment
+// named like any Register's repo, and with two or more Roots the name of its main checkout. An id of 1 to 3 digits matches only
+// with its repo. An id of 4 to 6 digits matches its one Register, and with several the repo breaks the
+// tie. With none, the focus has repo null and This ticket shows them all.
+// With two or more Roots each id is looked for in the space's Root (D8), else in the one other Home root
+// that holds it (long ids only), else in the Fallback root. A flat Register with no repo: matches a short
+// id when it is the one Register with that id in its Root.
+export function spaceTicket(space, paneCwds, registers, roots = [], commonTops = new Map()) {
   if (!space) return null;
   const folders = [space.folder, ...(paneCwds ?? [])];
-  const known = new Set(registers.map((r) => r.repo));
+  const known = new Set(registers.map((r) => r.repo).filter(Boolean));
   const repos = new Set(folders.map((f) => segments(f).reverse().find((s) => known.has(s))).filter(Boolean));
+  // With one Root the space's repos are as before; the main checkout's name counts only with Roots.
+  for (const f of roots.length < 2 ? [] : folders) {
+    const top = f && commonTops.get(pathKey(f));
+    if (top) repos.add(segments(top).at(-1));
+  }
   const ids = [...branchTickets(space.branch), ...folders.flatMap(pathTickets)];
-  for (const id of ids) {
-    const regs = registers.filter((r) => r.ticket === id);
+  // Today's rule within one set of Registers: -> { ticket, repo } or null.
+  const match = (id, regs, flat) => {
     const mine = regs.map((r) => r.repo).filter((repo) => repos.has(repo)).sort();
     if (mine.length) return { ticket: id, repo: mine[0] };
-    if (id.length < 4 || !regs.length) continue;
+    if (short(id)) return flat && regs.length === 1 && regs[0].repo == null ? { ticket: id, repo: null } : null;
+    if (!regs.length) return null;
     return { ticket: id, repo: regs.length === 1 ? regs[0].repo : null };
+  };
+  if (roots.length < 2) {
+    for (const id of ids) {
+      const hit = match(id, registers.filter((r) => r.ticket === id), false);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const own = spaceRoot(space, paneCwds, roots, commonTops)?.root ?? null;
+  const fallback = roots.find((r) => r.fallback) ?? null;
+  const homes = roots.filter((r) => r !== fallback && r !== own);
+  const of = (root, id) => registers.filter((r) => r.root === root.name && r.ticket === id);
+  const inRoot = (root, id) => { const hit = match(id, of(root, id), root.layout === "flat"); return hit && { root: root.name, ...hit }; };
+  for (const id of ids) {
+    const hit = (own && inRoot(own, id)) || (() => {
+      if (short(id)) return null;
+      const holders = homes.filter((r) => of(r, id).length);
+      return holders.length === 1 ? inRoot(holders[0], id) : null;
+    })() || (fallback && fallback !== own && inRoot(fallback, id));
+    if (hit) return hit;
   }
   return null;
 }
 
 // True when the space's focus, against every Register, takes Register reg: Talk's "In <ticket> spaces".
-export const spaceNames = (space, paneCwds, registers, reg) => inFocus(reg, spaceTicket(space, paneCwds, registers));
+// roots and commonTops: as spaceTicket.
+export const spaceNames = (space, paneCwds, registers, reg, roots = [], commonTops = new Map()) =>
+  inFocus(reg, spaceTicket(space, paneCwds, registers, roots, commonTops));
 
 // True when Register r is in the focus { root, ticket, repo }. A null repo takes every repo, and a
 // focus with no root every Root.
@@ -46,13 +98,14 @@ export const inFocus = (r, focus) => Boolean(focus) && r.ticket === focus.ticket
 export const sameFocus = (a, b) => (a ?? null) === (b ?? null)
   || (Boolean(a) && Boolean(b) && a.ticket === b.ticket && a.repo === b.repo && (a.root ?? null) === (b.root ?? null));
 
-// state: { scope: "ticket" | "all", status: { ticket, all }, unseen: { ticket, all },
-// query: { ticket, all }, hidden: letters }. Immutable.
+// state: { scope: "ticket" | "all", roots: "focused" | "all", status: { ticket, all }, unseen: { ticket, all },
+// query: { ticket, all }, hidden: letters }. Immutable. roots: the Focused view (the space's Root) or the
+// Global view (every Root); it counts only with two or more Roots.
 // Each scope's default Status: This ticket shows all, All tickets shows open Items.
 const DEFAULT_STATUS = { ticket: "all", all: "open" };
 
-export function initialState(ticket) {
-  return { scope: ticket ? "ticket" : "all", status: { ...DEFAULT_STATUS }, unseen: { ticket: false, all: false }, query: { ticket: "", all: "" }, hidden: [] };
+export function initialState(ticket, roots = "all") {
+  return { scope: ticket ? "ticket" : "all", roots, status: { ...DEFAULT_STATUS }, unseen: { ticket: false, all: false }, query: { ticket: "", all: "" }, hidden: [] };
 }
 
 // The filters of the shown scope.
@@ -89,6 +142,16 @@ export function toggleScope(s, ticket) {
   return { ...s, scope: s.scope === "ticket" ? "all" : "ticket" };
 }
 
+// 1 and 2: the Focused or the Global view.
+export const setRoots = (s, roots) => (s.roots === roots ? s : { ...s, roots });
+
+// The Registers a view lists: with two or more Roots in the Focused view, the focused Root's only.
+// opts: { roots: how many Roots, focused: the Focused view's Root name }.
+export function shownRegisters(registers, s, { roots = 1, focused = null } = {}) {
+  const only = roots > 1 && s.roots === "focused" ? focused : null;
+  return only ? registers.filter((r) => r.root === only) : registers;
+}
+
 export function toggleType(s, letter) {
   const hidden = s.hidden.includes(letter) ? s.hidden.filter((l) => l !== letter) : [...s.hidden, letter];
   return { ...s, hidden };
@@ -115,9 +178,10 @@ const never = () => false;
 
 // Open Items in scope, and open Q and R Items that are unseen, whatever the filters.
 // ticket: the focus { ticket, repo }, or null. isUnseen(reg, item) -> true when the Item is new or changed since the user last looked.
-export function headerCount(registers, s, ticket, isUnseen = never) {
+// opts: as shownRegisters.
+export function headerCount(registers, s, ticket, isUnseen = never, opts = {}) {
   let open = 0, unseen = 0;
-  for (const r of readable(inScope(registers, s, ticket))) {
+  for (const r of readable(inScope(shownRegisters(registers, s, opts), s, ticket))) {
     open += openCount(r);
     unseen += r.items.filter((i) => i.ok && i.status === "open" && (i.letter === "Q" || i.letter === "R") && isUnseen(r, i)).length;
   }
@@ -137,7 +201,9 @@ function listWords(words) {
 // registers: parsed Registers (and { path, error } for one that could not be read), each with the name of
 // its Root in root. ticket: the focus { root, ticket, repo } from spaceTicket, or null. folded: the paths
 // of folded ticket headings (All tickets only). roots: how many Roots there are; missing: how many of them
-// cannot be read. -> { rows, items, total, empty, blank }
+// cannot be read; focused: the Focused view's Root name, used when s.roots is "focused" and there are two
+// or more Roots: the list holds that Root's Registers alone, with no chip.
+// -> { rows, items, total, empty, blank }
 // rows: { kind: "ticket", key, reg, ticket, open, problem, chip } | { kind: "type", key, letter, label }
 //     | { kind: "item", key, reg, item, group }. items: the item rows alone, in order. chip: the Root's
 // name on the heading, with two or more Roots, else null.
@@ -145,11 +211,13 @@ function listWords(words) {
 // line takes the whole list. isUnseen(reg, item): as headerCount.
 // A Register that cannot be read shows its ticket heading with the problem in either scope, whatever
 // the filters, and no Items.
-export function view(registers, s, ticket, folded = new Set(), isUnseen = never, { roots = 1, missing = 0 } = {}) {
+export function view(registers, s, ticket, folded = new Set(), isUnseen = never, { roots = 1, missing = 0, focused = null } = {}) {
   const { status, unseen, query, hidden } = filtered(s);
   const all = s.scope === "all" || !ticket;
-  const regs = [...inScope(registers, s, ticket)].sort(byTicket);
-  const chip = (reg) => (roots > 1 ? reg.root ?? null : null);
+  const only = roots > 1 && s.roots === "focused" ? focused : null;
+  const shown = shownRegisters(registers, s, { roots, focused });
+  const regs = [...inScope(shown, s, ticket)].sort(byTicket);
+  const chip = (reg) => (roots > 1 && !only ? reg.root ?? null : null);
   const shows = (reg) => (i) => !hidden.includes(i.letter) && (!i.ok || status === "all" || i.status === status)
     && (!unseen || isUnseen(reg, i)) && matches(i, query);
   const rows = [], items = [];
@@ -188,7 +256,9 @@ export function view(registers, s, ticket, folded = new Set(), isUnseen = never,
   const problems = rows.some((r) => r.problem);
   if (!items.length && rows.every((r) => r.problem) && !(problems && total === 0)) {
     if (blank) empty = "None of your Roots can be read. Check their docs folders in roots.json.";
+    else if (only && !shown.length) empty = `No decisions.md in ${only} yet. Agents create one with the decision skill. Press 2 to see every Root.`;
     else if (!registers.length) empty = `No decisions.md in ${roots > 1 ? "any Root" : "the vault"} yet. Agents create one with the decision skill.`;
+    else if (!all && total === 0 && only && ticket.root && ticket.root !== only) empty = `${ticket.ticket} lives in ${ticket.root}. Press 2 to see every Root.`;
     else if (!all && total === 0) empty = `No Items in ${ticket.ticket} yet.`;
     else if (words(query).length) empty = `Nothing matches "${query.trim()}". Press Escape to clear.`;
     else if (unseen) empty = "Nothing unseen. Press u to show all.";
