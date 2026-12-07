@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { reviewWaiting, nextWaiting, reviewShare, reviewLabel, REVIEW_KEY } from "../mods/wayfindr/review.js";
+import { reviewWaiting, nextWaiting, reviewShare, reviewLabel, sharedCount, REVIEW_KEY } from "../mods/wayfindr/review.js";
 
 const pr = (key, head) => ({ key, head, id: `#${key}`, title: key, repo: "o/r" });
 const list = (account, needsReview, extra = {}) => ({ account, mine: [], needsReview, recent: [], ...extra });
@@ -99,4 +99,17 @@ test("reviewLabel: the count, 99+ over 99", () => {
   assert.equal(reviewLabel(1), "1");
   assert.equal(reviewLabel(99), "99");
   assert.equal(reviewLabel(100), "99+");
+});
+
+test("sharedCount (R5): no count before the first sign-in check lands, so a fresh keeper skips its write", () => {
+  const lists = [{ account: "sue", needsReview: [{ key: "a" }, { key: "b" }] }, { account: "ann", needsReview: [{ key: "c" }] }];
+  const w = reviewWaiting(lists, {}, { hidden: (id) => null?.[id]?.ok === false }); // no sign-in map yet: sue counts
+  assert.equal(w.count, 3);
+  assert.equal(sharedCount(w, null), null);
+  const prev = reviewShare(null, { profile: "work", count: 1, now: 0, minutes: 5 });
+  assert.equal(reviewShare(prev, { profile: "work", count: sharedCount(w, null), now: 10, minutes: 5 }), null); // the 1 stays
+  const signIn = { sue: { ok: false }, ann: { ok: true } };
+  assert.equal(sharedCount(reviewWaiting(lists, {}, { hidden: (id) => signIn[id]?.ok === false }), signIn), 1);
+  assert.equal(sharedCount(null, signIn), null);
+  assert.equal(sharedCount({ count: 0, keys: [] }, {}), 0);
 });

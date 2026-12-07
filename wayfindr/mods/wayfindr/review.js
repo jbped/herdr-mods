@@ -62,5 +62,12 @@ export function reviewShare(prev, { profile, count, now, minutes }) {
   return { profile, count, at: now, until: now + 2 * minutes * 60000 + 60000 };
 }
 
+/**
+ * The count the lease holder shares: null (no count known, see reviewShare) until the first sign-in check has landed,
+ * since before it a signed-out Account's rows would count (R5).
+ * @param {{ count: number } | null} waiting reviewWaiting's answer @param {object | null} signIn the sign-in states
+ */
+export const sharedCount = (waiting, signIn) => (signIn ? waiting?.count ?? null : null);
+
 /** The count as the chip shows it. */
 export const reviewLabel = (n) => (n > 99 ? "99+" : String(n));

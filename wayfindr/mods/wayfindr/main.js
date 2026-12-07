@@ -26,7 +26,7 @@ import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, r
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, due, POLL_MS, cachedOpened, withOpened, prunedOpened, withPaneOpened, mergeOpened } from "./cache.js";
 import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys, listedPrs } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
-import { reviewWaiting, nextWaiting, reviewShare, reviewLabel, REVIEW_KEY } from "./review.js";
+import { reviewWaiting, nextWaiting, reviewShare, reviewLabel, sharedCount, REVIEW_KEY } from "./review.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, cardLines, replyPlan, answerTask, needsYou, orderForInbox,
   resolveTask, spaceForCwd, spaceFolders, addFolders, pathKey, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
   orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard, tourFor, tourTab, TOURIST_INSTALL, reviewerTab, openReviewerTabs, reviewerPrompt, recordReviewRun,
@@ -1466,12 +1466,12 @@ export default class Wayfindr extends View {
   }
 
   // wayfindr.review (#103): written by the copy doing the model work only, skipped when nothing changed lately. With
-  // no list known, a count of 0 for a new Profile (T3 RF6).
+  // no list known, or before the first sign-in check lands (R5), a count of 0 for a new Profile and nothing for the same.
   publishReview() {
     if (!this.holdsWork() || checking()) return;
     const p = this.profile, w = this.reviewNow();
     if (!p) return;
-    const v = reviewShare(shared(REVIEW_KEY), { profile: p.name, count: w?.count ?? null, now: Date.now(), minutes: p.notifications.minutes });
+    const v = reviewShare(shared(REVIEW_KEY), { profile: p.name, count: sharedCount(w, this.signIn), now: Date.now(), minutes: p.notifications.minutes });
     if (v) setShared(REVIEW_KEY, v);
   }
 
@@ -1484,16 +1484,19 @@ export default class Wayfindr extends View {
   }
 
   // `n`, the chip and the palette (#103): in the overlay, the next counted Pull Request's detail; in the list, the
-  // cursor to the next counted row after it, wrapping; elsewhere the list, its cursor on the first counted row.
+  // cursor to the next counted row after it, wrapping; elsewhere the list, its cursor on the first counted row. With no
+  // counted row drawn (every Account failed, the chip on the last whole list's count) the list still shows, with its
+  // errors, except from the list or the overlay (R10).
   nextReview(layer, cx) {
     const rows = this.prListRows(), w = this.reviewNow();
     const from = layer === "prs" ? this.prCursor : layer === "pr" ? this.selectedPr?.pr.key ?? null : null;
     const key = nextWaiting(rows.map((r) => r.pr.key), w?.keys ?? [], from);
     const row = key ? rows.find((r) => r.pr.key === key) : null;
-    if (!row) return;
+    if (!row && (layer === "prs" || layer === "pr")) return;
     if (layer === "pr") { this.openPr(row.account, row.pr, cx); return; }
     if (layer !== "prs") this.closePr();
     if (this.view !== "prs") this.showView("prs", cx);
+    if (!row) return;
     this.prCursor = key; this.prReveal = { key, draws: 2 };
   }
 
@@ -1556,6 +1559,7 @@ export default class Wayfindr extends View {
       const states = await signInStates(profile, io);
       if (this.profile?.name !== profile.name) return; // a reload replaced the Profile meanwhile
       this.signIn = states;
+      this.publishReview(); // the count waits for the first sign-in states (R5)
       if (toast) {
         for (const [id, st] of Object.entries(states ?? {})) {
           if (st?.ok !== false || this.signInToasted.has(id)) continue;
@@ -1983,10 +1987,11 @@ export default class Wayfindr extends View {
   }
 
   // A toast's click (#102): the cursor goes to the first toasted Pull Request still listed, in list order. Tried at
-  // the list's first draw only, landed or not (T2 RF3); a view switch or a cursor key before then drops it. The landed
-  // key, for the draw to reveal.
+  // the list's first draw that has data, landed or not (R9: a draw before the cache read keeps it); a view switch or a
+  // cursor key before then drops it. The landed key, for the draw to reveal.
   landPr(rows) {
     const land = this.prLand;
+    if (land && land.until > Date.now() && !this.prs?.data) return null;
     this.prLand = null;
     if (!land || land.until <= Date.now()) return null;
     const hit = rows.find((r) => land.keys.includes(r.pr.key));
