@@ -439,7 +439,7 @@ test("18 Global: a focus with a Root takes only that Root's Register; one withou
 
 test("18 Global: when every Root is missing the list says so, and an empty set of Roots says no Register", () => {
   const all = view([], initialState(null), null, new Set(), undefined, { roots: 3, missing: 3 });
-  assert.equal(all.empty, "None of your Roots can be read. Check their docs folders in roots.json.");
+  assert.equal(all.empty, "None of your Roots can be read. Press , to check them.");
   assert.equal(all.blank, true);
   const some = view([], initialState(null), null, new Set(), undefined, { roots: 3, missing: 1 });
   assert.equal(some.empty, "No decisions.md in any Root yet. Agents create one with the decision skill.");

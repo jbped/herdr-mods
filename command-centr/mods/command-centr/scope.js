@@ -255,7 +255,7 @@ export function view(registers, s, ticket, folded = new Set(), isUnseen = never,
   const blank = roots > 1 && missing >= roots;
   const problems = rows.some((r) => r.problem);
   if (!items.length && rows.every((r) => r.problem) && !(problems && total === 0)) {
-    if (blank) empty = "None of your Roots can be read. Check their docs folders in roots.json.";
+    if (blank) empty = "None of your Roots can be read. Press , to check them.";
     else if (only && !shown.length) empty = `No decisions.md in ${only} yet. Agents create one with the decision skill. Press 2 to see every Root.`;
     else if (!registers.length) empty = `No decisions.md in ${roots > 1 ? "any Root" : "the vault"} yet. Agents create one with the decision skill.`;
     else if (!all && total === 0 && only && ticket.root && ticket.root !== only) empty = `${ticket.ticket} lives in ${ticket.root}. Press 2 to see every Root.`;

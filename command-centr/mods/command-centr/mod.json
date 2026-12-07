@@ -8,6 +8,6 @@
     { "title": "Command Centr: Open in a tab", "command": "tab.new", "args": { "name": "Command Centr", "mod": "command-centr" }, "about": "See the Items of your tickets' Registers in a tab of this space" },
     { "title": "Command Centr: Open beside this pane", "command": "pane.split", "args": { "direction": "right", "mod": "command-centr" }, "about": "See the Items of your tickets' Registers beside the focused pane" },
     { "title": "Command Centr: Reload", "command": "command-centr.reload", "about": "Read the vault's Registers again" },
-    { "title": "Command Centr: Choose vault", "command": "command-centr.vault", "about": "Choose the Obsidian vault folder Command Centr reads" }
+    { "title": "Command Centr: Roots", "command": "command-centr.roots", "about": "Add, rename or remove the folders Command Centr reads Registers from (roots.json)", "words": "vault home repo docs settings" }
   ]
 }

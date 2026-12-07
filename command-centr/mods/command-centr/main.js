@@ -7,11 +7,12 @@
 // agent one line about the Item: its Code and path, and what the user typed, never the row's content.
 // / searches the Codes, sentences and Evidence links of the scope. ? lists every key.
 // It reads every Root listed in roots.json (in the app folder), else one Root from shared state
-// "command-centr.vault", else Vaultr's "vaultr.vault". Every copy opens without props.
+// "command-centr.vault", else Vaultr's "vaultr.vault". , opens the Roots screen, which adds, renames
+// and removes Roots and writes roots.json. Every copy opens without props.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, VirtualListScrollHandle, Scrollbar, v_virtual_list, TextView, InputState, Input } from "gpui-base";
 import {
-  props, theme, checking, nextCommand, shared, setShared, pickFolder, closeOverlay, watchFolder,
+  props, theme, checking, nextCommand, shared, pickFolder, closeOverlay, watchFolder,
   readTextFile, writeTextFile, spaces, panes, focused, window as win, openOverlay, appHome, exec, settings,
   agents, hc,
 } from "herdr";
@@ -27,7 +28,10 @@ import { classify, makeIndex, locate, section, toMarkdown, parseLink, blocks, bl
 import { toggle, toggleable, localDate, addItem, supersede, supersedable, supersedeChoices } from "./actions.js";
 import { line, targetPath, defaultTarget, targetGroups } from "./talk.js";
 import { windowsHere, opener, driveForm } from "./platform.js";
-import { parseRoots, pathKey, within, below, isAbsolute, registerIn, vaultOf, vaultGroups, planWalk, parentOf } from "./roots.js";
+import {
+  parseRoots, pathKey, within, below, isAbsolute, registerIn, vaultOf, vaultGroups, planWalk, parentOf, localPath,
+  firstRoots, addRoot, removeRoot, renameRoot, setRootField, setFallback, addRepo, removeRepo, detectLayout, writeRoots,
+} from "./roots.js";
 
 const VAULT = "command-centr.vault";
 const VAULTR_VAULT = "vaultr.vault";
@@ -73,6 +77,9 @@ const CHANGE_LABEL_W = 56; // the change box's field names
 const LONG = 25;            // words: a longer sentence turns the count t.working
 const VIEW_LABEL_W = 120;   // the view control's Focused segment, truncated past this (E10)
 const GIT_WAIT = 5000;      // ms: git rev-parse for a space folder's main checkout
+const ROOTS_MIN = 300;      // the Roots screen's list (E11)
+const FIELD_LABEL_W = 72;   // the Roots screen's field labels
+const BTN_H = 26;           // buttons in the Roots screen's detail (patterns 8.16)
 
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const STATUS_LABEL = { all: "All", open: "Open", settled: "Settled", superseded: "Superseded" };
@@ -81,7 +88,9 @@ const ONE = { D: "Decision", Q: "Question", O: "Option", F: "Finding", R: "Risk"
 const ASK_TYPES = ["D", "Q", "O", "F", "R"]; // the order of the type step's buttons
 // The legend: [key, what, action]. A click on a hint runs its action, as its key does. CORE is the
 // footer line (E8), PANE_CORE the line while the Evidence pane has the keyboard.
-const CORE = [["j/k", "move", "down"], ["/", "search", "search"], ["s", "settle", "settle"], ["x", "supersede", "supersede"], ["n", "new", "new"], ["t", "talk", "talk"], ["o", "open", "open"], ["a", "scope", "scope"], ["f", "filter", "filter"], ["?", "keys", "help"]];
+const CORE = [["j/k", "move", "down"], ["/", "search", "search"], ["s", "settle", "settle"], ["x", "supersede", "supersede"], ["n", "new", "new"], ["t", "talk", "talk"], ["o", "open", "open"], ["a", "scope", "scope"], ["f", "filter", "filter"], [",", "roots", "roots"], ["?", "keys", "help"]];
+// The Roots screen's line (E11). Its actions are the key they name.
+const ROOTS_CORE = [["j/k", "move", "rk:j"], ["enter", "edit", "rk:enter"], ["n", "new", "rk:n"], ["x", "remove", "rk:x"], ["f2", "rename", "rk:f2"], ["p", "fallback", "rk:p"], ["o", "open file", "rk:o"], ["esc", "back", "rk:escape"], ["?", "keys", "help"]];
 const PANE_CORE = [["j/k", "scroll", "scroll"], ["space", "page", "page"], ["tab", "back", "back"], ["s", "settle", "settle"], ["x", "supersede", "supersede"], ["n", "new", "new"], ["t", "talk", "talk"], ["o", "open", "open"], ["?", "keys", "help"]];
 // The list "?" shows in place of the footer line: every key and mouse action, in four columns of groups.
 const KEYS = [
@@ -92,9 +101,17 @@ const KEYS = [
   [["Search field", [["enter", "first match, to the list"], ["tab", "to the list"], ["esc", "clear, then to the list"]]],
    ["Asks", [["enter", "next, save or send"], ["d q o f r", "pick the type (n)"], ["j / k", "pick a choice"], ["tab", "pick the agent (t)"], ["esc", "back a step, then close"]]],
    ["Esc steps back", [["1", "close the menu or ask"], ["2", "leave the Evidence"], ["3", "clear the search"], ["4", "clear the filters"], ["5", "close Command Centr"]]]],
-  [["Mouse", [["click row", "select it"], ["right-click row", "the row menu"], ["in the menu", "j / k, enter, s x t o m"], ["click chip", "toggle it"], ["click heading", "fold the ticket"], ["click hint", "what its key does"], ["click vault", "choose the vault"]]],
-   ["Other", [["r", "reload"], ["v", "choose the vault"], ["q", "close"], ["?", "hide this list"]]]],
+  [["Mouse", [["click row", "select it"], ["right-click row", "the row menu"], ["in the menu", "j / k, enter, s x t o m"], ["click chip", "toggle it"], ["click heading", "fold the ticket"], ["click hint", "what its key does"], ["click roots label", "the Roots screen"]]],
+   ["Other", [["r", "reload"], [",", "the Roots screen"], ["q", "close"], ["?", "hide this list"]]]],
 ];
+// The Roots screen's ? list.
+const ROOT_KEYS = [
+  [["Roots", [["j / k", "down / up"], ["g / G", "first / last"], ["enter / l", "the detail, or edit a field"], ["h / tab", "back to the list"]]]],
+  [["Change", [["n", "new Root, or new repo"], ["x", "remove"], ["f2", "rename"], ["p", "make it the fallback"]]]],
+  [["roots.json", [["o", "open it"], ["r", "read it again"]]], ["Other", [["?", "hide this list"], ["esc / q", "back to the Items"]]]],
+  [["Mouse", [["click Root", "select it"], ["click field", "edit it"], ["right-click Root", "its menu"], ["click button", "what its key does"]]]],
+];
+const LOCKED = "Fix roots.json first (o opens it).";
 
 const slash = (p) => String(p).replace(/\\/g, "/");
 const clean = (p) => (p ? slash(String(p).trim()).replace(/\/+$/, "") : null);
@@ -123,14 +140,20 @@ const rootsPath = () => `${slash(appHome()).replace(/\/+$/, "")}/${ROOTS}`;
 // drive form.
 const rootFolder = (p) => (win()?.platform === "windows" ? driveForm(clean(p)) : clean(p));
 const notGit = (p) => !p.includes("/.obsidian/") && !p.includes("/.git/");
+// A folder Herdr's fs can list: on Windows, WSL mode included, a drive or \\server path only.
+const listable = (p) => win()?.platform !== "windows" || /^[a-z]:/i.test(rootFolder(p) ?? "") || /^[\\/]{2}/.test(String(p));
+// A new Root's name: its home folder's name, lowercased, as a Root name may be.
+const defaultName = (docs) => base(slash(parentOf(docs))).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "home";
+const layoutWords = (layout) => (layout === "repo" ? "by repo" : "flat");
 // A watched path: Windows reports "\\?\C:\..." (patterns 9.5).
 const watched = (p) => slash(p).replace(/^\/\/\?\//, "");
 
 // The Roots to read (#93, #95): roots.json in the app folder, else one Root from the vault settings,
 // its docs <vault>/docs when that folder exists. Once roots.json exists the settings are not read.
-// -> { file, roots, fallback, banner }. roots: null when roots.json cannot be read or does not parse
-// (keep the last good Roots). fallback: the Fallback root's name, or with no single one the first Root
-// laid out by repo, for display only. banner: the file's problem.
+// -> { file, roots, fallback, banner, text, parsed, invalid }. roots: null when roots.json cannot be read
+// or does not parse (keep the last good Roots), and then invalid is true. fallback: the Fallback root's
+// name, or with no single one the first Root laid out by repo, for display only. banner: the file's
+// problem. text and parsed: the file as read and parseRoots' answer, for the Roots screen's writes.
 async function readRoots() {
   const path = rootsPath();
   let there = false;
@@ -142,17 +165,17 @@ async function readRoots() {
     try { if (await fs.exists(`${vault}/docs`)) docs = `${vault}/docs`; } catch {}
     return { file: false, roots: [{ name: "vault", docs, vault, layout: "repo", fallback: true, repos: [] }], fallback: "vault", banner: null };
   }
-  let r;
-  try { r = parseRoots((await readTextFile(path)) ?? ""); }
-  catch (e) { return { file: true, roots: null, banner: { text: `Cannot read ${path}: ${e?.message ?? e}. Using the last good Roots.`, color: "blocked" } }; }
+  let r, text;
+  try { text = (await readTextFile(path)) ?? ""; r = parseRoots(text); }
+  catch (e) { return { file: true, invalid: true, roots: null, banner: { text: `Cannot read ${path}: ${e?.message ?? e}. Using the last good Roots.`, color: "blocked" } }; }
   if (!r.ok) {
-    return { file: true, roots: null, banner: { text: `roots.json is not valid (line ${r.error.line}, column ${r.error.column}): ${r.error.message}. Using the last good Roots. Fix ${path}.`, color: "blocked" } };
+    return { file: true, invalid: true, roots: null, banner: { text: `roots.json is not valid (line ${r.error.line}, column ${r.error.column}): ${r.error.message}. Using the last good Roots. Press , then o to open it.`, color: "blocked" } };
   }
   const stand = r.fallback ?? r.roots.find((x) => x.layout === "repo") ?? null;
-  const banner = !r.fallback ? { text: `roots.json has ${r.problem}, so the skill can't log outside a home. Fix ${path}.`, color: "blocked" }
+  const banner = !r.fallback ? { text: `roots.json has ${r.problem}. The skill can't log outside a home. Press , to pick one.`, color: "blocked" }
     : r.newer ? { text: `roots.json is version ${r.version}; this Command Centr reads version 1 fields only.`, color: "working" } : null;
   const roots = r.roots.map((x) => ({ ...x, docs: rootFolder(x.docs), vault: rootFolder(x.vault) }));
-  return { file: true, roots, fallback: stand?.name ?? null, banner };
+  return { file: true, roots, fallback: stand?.name ?? null, banner, text, parsed: r, invalid: false };
 }
 
 // The keymap is the app's, so bind once per module load. Escape inside Command Centr steps back
@@ -166,6 +189,8 @@ function bindEscape(cx) {
     cx.bind_keys([
       { keystroke: "escape", action: "command-centr::Escape", context: "CommandCentr" },
       { keystroke: "tab", action: "command-centr::Tab", context: "CommandCentr" },
+      // Herdr binds f2 to its tab rename: here it renames a Root (keys.md).
+      { keystroke: "f2", action: "command-centr::Rename", context: "CommandCentr" },
       // A field of the ask strip: Escape steps back instead of reaching Herdr, tab stays put.
       { keystroke: "escape", action: "command-centr::Escape", context: "CommandCentr > Input" },
       { keystroke: "tab", action: "command-centr::Tab", context: "CommandCentr > Input" },
@@ -217,6 +242,19 @@ export default class CommandCentr extends View {
     this.askTalk.on("change", (_e, cx) => { if (this.ask) this.ask.error = null; cx.notify(); });
     this.askTalk.on("submit", (_e, cx) => this.askNext(cx));
     this.talkScroll = ScrollHandle.new();
+    // The Roots screen (E11): rs.at the Root's place in roots.json, rs.side the list or the detail,
+    // rs.field the detail row. pending: what the shipped confirm asks before it is done.
+    this.rootsOpen = false;
+    this.rs = { at: 0, side: "list", field: 0 };
+    this.rootsGood = null;   // { text, parsed } of the last roots.json that parsed
+    this.rootsBusy = false;  // a write of roots.json is running
+    this.repoFound = new Map(); // pathKey(repo) -> true | false | null (asking)
+    this.pending = null;
+    this.rootsScroll = ScrollHandle.new();
+    this.detailScroll = ScrollHandle.new();
+    this.askName = InputState.new({ placeholder: "lowercase letters, digits and -" });
+    this.askName.on("change", (_e, cx) => { if (this.ask) this.ask.error = null; cx.notify(); });
+    this.askName.on("submit", (_e, cx) => this.askNext(cx));
     // The search field (E4). typing: it has the keyboard, so letters are its text.
     this.search = InputState.new({ placeholder: "Search Items" });
     this.typing = false;
@@ -255,7 +293,7 @@ export default class CommandCentr extends View {
         const c = await nextCommand();
         if (c === "focus") this.focusHome();
         else if (c === "reload") this.reload(cx);
-        else if (c === "vault") this.chooseVault(cx);
+        else if (c === "roots" || c === "vault") this.openRoots(cx);
         cx.notify();
       }
     });
@@ -273,7 +311,9 @@ export default class CommandCentr extends View {
       this.roots = got;
       this.settingVault = got.file ? undefined : configured();
       this.rootsBanner = got.banner;
-      if (got.roots) { this.rootList = got.roots; this.fallbackName = got.fallback; }
+      // A save's line gives way to a problem the file now has.
+      if (got.banner && this.banner?.roots) this.banner = null;
+      if (got.roots) { this.rootList = got.roots; this.fallbackName = got.fallback; this.rootsGood = got.file ? { text: got.text, parsed: got.parsed } : null; }
       this.apply(cx, full, fresh);
       cx.notify();
     });
@@ -388,8 +428,8 @@ export default class CommandCentr extends View {
     const n = this.rootList.length;
     let text = null;
     if (n > 1 && missing.length && missing.length < n) {
-      text = missing.length === 1 ? `${missing[0].name}: docs folder not found. Fix it in ${rootsPath()}.`
-        : `${missing.length} Roots' docs folders not found: ${missing.map((r) => r.name).join(", ")}. Fix them in ${rootsPath()}.`;
+      text = missing.length === 1 ? `${missing[0].name}: docs folder not found. Press , to fix it.`
+        : `${missing.length} Roots' docs folders not found: ${missing.map((r) => r.name).join(", ")}. Press , to fix them.`;
     }
     this.missingBanner = text && text !== this.dismissed ? { text, color: "working" } : null;
   }
@@ -584,22 +624,388 @@ export default class CommandCentr extends View {
     });
   }
 
-  chooseVault(cx) {
-    if (this.roots?.file) {
-      this.banner = { text: `Your Roots are listed in roots.json (${rootsPath()}). Change them there.`, color: "working" };
-      cx.notify();
-      return;
+  // --- The Roots screen (E11, #97): a layer under the header that lists roots.json's Roots and
+  // changes them. Every change is one guarded write of the whole file (patterns 3.11). ---
+
+  // , v, the footer's Root label and the palette's "Command Centr: Roots".
+  openRoots(cx) {
+    if (this.ask && this.ask.kind !== "name") this.ask = null;
+    this.rootsOpen = true;
+    this.help = false;
+    this.menu = null;
+    this.pane = false;
+    this.rs.side = "list";
+    this.focusHome();
+    cx.notify();
+  }
+
+  // escape or q: back to the Items, with their selection as it was.
+  closeRoots(cx) {
+    this.rootsOpen = false;
+    this.help = false;
+    this.pending = null;
+    if (this.ask?.kind === "name") this.ask = null;
+    if (this.menu && String(this.menu.key).startsWith("root:")) this.menu = null;
+    this.focusHome();
+    cx.notify();
+  }
+
+  // The Roots the screen lists, in file order: { index, name, root, error, raw, setting }. root: the Root
+  // as read, defaults filled in, or null when it is skipped with error. raw: its entry in the file. With
+  // no file, the one Root from the old vault setting (setting: true). An invalid file shows the last
+  // good copy, read-only.
+  screenEntries() {
+    if (!this.roots) return [];
+    if (!this.roots.file) return this.rootList.map((r, index) => ({ index, name: r.name, root: r, error: null, raw: r, setting: true }));
+    const good = this.rootsGood?.parsed;
+    if (!good) return [];
+    return good.data.roots.map((raw, index) => {
+      const root = good.roots.find((r) => r.index === index) ?? null;
+      const error = root ? null : good.errors.find((e) => e.index === index)?.message ?? "not read";
+      const name = typeof raw?.name === "string" && raw.name ? raw.name : `Root ${index + 1}`;
+      return { index, name, root, error, raw: raw && typeof raw === "object" ? raw : {}, setting: false };
+    });
+  }
+
+  selectedEntry() { return this.screenEntries()[this.rs.at] ?? null; }
+
+  // A Root's field as the screen shows it: as read, else as written.
+  field(e, key) { return e?.root?.[key] ?? e?.raw?.[key] ?? null; }
+
+  // ok, error (it does not read), missing (its docs folder is not there) or far (Herdr cannot list it).
+  entryState(e, missing) {
+    if (e.error) return "error";
+    if (!listable(e.root.docs)) return "far";
+    return missing.has(e.name) ? "missing" : "ok";
+  }
+
+  countIn(name) {
+    let n = 0;
+    for (const r of this.registers.values()) if (r.root === name && !r.error) n++;
+    return n;
+  }
+
+  // The detail's rows, top to bottom: the fields, then a flat Root's Covered repos.
+  detailRows(e) {
+    if (!e) return [];
+    const layout = this.field(e, "layout") ?? "flat";
+    const rows = ["name", "docs", "vault", "home", "layout", "fallback"].map((id) => ({ id }));
+    if (layout === "flat") {
+      const repos = Array.isArray(e.raw.repos) ? e.raw.repos : [];
+      repos.forEach((path, at) => rows.push({ id: "repo", at, path: String(path) }));
     }
+    return rows;
+  }
+
+  // Edits need a roots.json that parses, or none yet, and no write running. false: the footer says why.
+  editable(cx) {
+    if (!this.roots) return false;
+    if (this.roots.invalid) { this.note = LOCKED; cx.notify(); return false; }
+    if (this.rootsBusy) { this.note = "A save to roots.json is still running."; cx.notify(); return false; }
+    return true;
+  }
+
+  // One write of roots.json: change(data) on the file as the screen was built from it, written only if
+  // the file is still that text. With no file yet, the first save writes the old vault setting as the
+  // Fallback root plus the change (Q51). -> the change's error, or null once the write started.
+  // then: { note, select } on a save: the line to show, and the Root to select (its index).
+  saveRoots(change, key, cx, then = {}) {
+    if (!this.editable(cx)) return LOCKED;
+    const file = this.roots.file;
+    if (file && !this.rootsGood) return LOCKED;
+    const snapshot = file ? this.rootsGood.text : null;
+    const old = file ? null : this.rootList[0] ?? null;
+    const data = file ? this.rootsGood.parsed.data : firstRoots(old ? rootFolder(old.vault) : null, old ? rootFolder(old.docs) : null);
+    const got = change(data);
+    if (!got.ok) { this.note = got.error; cx.notify(); return got.error; }
+    this.rootsBusy = true;
+    cx.notify();
     cx.spawn(async (cx) => {
-      const dir = clean(await pickFolder({ prompt: "Use this vault" }));
-      if (!dir) return;
-      let ok = false;
-      try { ok = await fs.exists(readable(dir)); } catch { ok = false; }
-      if (!ok) { this.banner = { text: `Cannot read ${dir}. Command Centr reads folders in your home folder.`, color: "blocked" }; cx.notify(); return; }
-      this.focusHome();
-      setShared(VAULT, dir); // every copy sees it and starts over in render()
+      let r;
+      try { r = await writeRoots({ path: rootsPath(), snapshot, data: got.data, key, read: readTextFile, write: writeTextFile }); }
+      catch (e) { r = { kind: "failed", message: `Could not write roots.json: ${e?.message ?? e}` }; }
+      this.rootsBusy = false;
+      if (r.kind === "saved") {
+        const made = file ? null : `Created roots.json with ${old ? rootFolder(old.vault) : parseRoots(r.text).fallback?.name ?? "it"} as your fallback Root.`;
+        const text = [made, then.note].filter(Boolean).join(" ");
+        if (text) this.banner = { text, color: "done", roots: true };
+        else if (this.banner?.roots) this.banner = null;
+        if (then.select != null) { this.rs.at = then.select; this.rs.field = 0; }
+      } else this.banner = { text: r.message, color: "blocked", roots: true };
+      // Read again, by the watch too: the selection stays by its place in the file.
+      this.reload(cx, false);
       cx.notify();
     });
+    return null;
+  }
+
+  // The system's folder picker, as a folder Herdr's fs reads (drive form on Windows). null on cancel.
+  async pick(prompt, cx) {
+    let dir = null;
+    try { dir = await pickFolder({ prompt }); } catch (e) { this.note = `No folder picker: ${e?.message ?? e}`; cx.notify(); return null; }
+    return dir ? rootFolder(dir) : null;
+  }
+
+  // The decisions.md files below a folder, two folders deep at most, for its layout.
+  async registerFiles(dir) {
+    const out = [];
+    const read = async (rel, depth) => {
+      let list;
+      try { list = await fs.readdir(rel ? `${dir}/${rel}` : dir, { withFileTypes: true }); } catch { return; }
+      for (const e of list) {
+        if (e.name.startsWith(".") || e.name === "node_modules") continue;
+        const p = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) { if (depth < 2) await read(p, depth + 1); }
+        else if (e.name === REGISTER) out.push(p);
+      }
+    };
+    await read("", 0);
+    return out;
+  }
+
+  // n in the list: pick the docs folder, then name the Root. Its layout comes from what it holds.
+  addRootFlow(cx) {
+    if (!this.editable(cx)) return;
+    cx.spawn(async (cx) => {
+      const docs = await this.pick("Choose the docs folder", cx);
+      if (!docs) return;
+      const layout = detectLayout(await this.registerFiles(docs));
+      this.openName({ purpose: "add", docs, layout }, defaultName(docs), cx);
+      cx.notify();
+    });
+  }
+
+  // f2, enter on Name: the name prompt, prefilled.
+  renameSelected(cx) {
+    const e = this.selectedEntry();
+    if (!e || !this.editable(cx)) return;
+    this.openName({ purpose: "rename", index: e.index, from: e.name }, e.setting || e.root ? e.name : "", cx);
+  }
+
+  // The name prompt, in the ask strip's place (patterns 7.5).
+  openName(what, value, cx) {
+    this.askName.set_value(value);
+    this.ask = { kind: "name", step: "name", ...what, error: null, saving: false };
+    this.menu = null;
+    this.help = false;
+    this.note = null;
+    this.focusHome();
+    cx.notify();
+  }
+
+  saveName(cx) {
+    const a = this.ask;
+    const name = this.askName.value().trim();
+    const err = a.purpose === "add"
+      ? this.saveRoots((d) => addRoot(d, { name, docs: a.docs, layout: a.layout }), "n", cx,
+        { note: `Added ${name}, laid out ${layoutWords(a.layout)}.`, select: this.screenEntries().length })
+      : this.saveRoots((d) => renameRoot(d, a.index, name), "f2", cx, { note: name === a.from ? null : `Renamed ${a.from} to ${name}.` });
+    if (err) { a.error = err; this.note = null; cx.notify(); return; }
+    this.closeAsk(cx);
+  }
+
+  // enter on a field: Name renames, Docs, Vault and Home pick a folder, Layout switches, Fallback makes it so.
+  editField(e, row, cx) {
+    if (!e || !row) return;
+    if (row.id === "name") this.renameSelected(cx);
+    else if (row.id === "docs" || row.id === "vault" || row.id === "home") this.pickField(e, row.id, cx);
+    else if (row.id === "layout") this.toggleLayout(e, cx);
+    else if (row.id === "fallback") this.makeFallback(e, cx);
+  }
+
+  pickField(e, field, cx) {
+    if (!this.editable(cx)) return;
+    const prompt = field === "docs" ? "Choose the docs folder" : field === "vault" ? "Choose the Obsidian vault folder" : "Choose the home repo's folder";
+    cx.spawn(async (cx) => {
+      const dir = await this.pick(prompt, cx);
+      if (!dir) return;
+      this.saveRoots((d) => setRootField(d, e.index, field, dir), "enter", cx, { note: `${e.name}: ${field} is ${dir}.` });
+    });
+  }
+
+  // Layout: flat <-> by repo, after a confirm when the Root holds Registers, since they stop showing.
+  toggleLayout(e, cx) {
+    if (!this.editable(cx)) return;
+    const now = this.field(e, "layout") ?? "flat";
+    const to = now === "repo" ? "flat" : "repo";
+    const n = this.countIn(e.name);
+    if (!n) { this.saveRoots((d) => setRootField(d, e.index, "layout", to), "enter", cx, { note: `${e.name} is laid out ${layoutWords(to)}.` }); return; }
+    this.confirm({ kind: "layout", index: e.index, name: e.name, to },
+      `${e.name} holds ${n} ${n === 1 ? "Register" : "Registers"} laid out ${layoutWords(now)}. Switch to ${layoutWords(to)}?`,
+      "They will stop showing until they move.", cx);
+  }
+
+  // p: the selected Root becomes the one fallback.
+  makeFallback(e, cx) {
+    if (!e || !this.editable(cx)) return;
+    // The one fallback already. With two marked, p on either clears the other.
+    const single = !this.roots.file || !this.rootsGood?.parsed.problem;
+    if (this.field(e, "fallback") === true && single) { this.note = `${e.name} is the fallback already.`; cx.notify(); return; }
+    if (e.error) { this.note = `Fix ${e.name} first: ${e.error}.`; cx.notify(); return; }
+    this.saveRoots((d) => setFallback(d, e.index), "p", cx, { note: `${e.name} is your fallback Root.` });
+  }
+
+  // x on a Root: the shipped confirm first. The Fallback root stays.
+  askRemove(e, cx) {
+    if (!e || !this.editable(cx)) return;
+    if (this.field(e, "fallback") === true) { this.note = "Make another Root the fallback first."; cx.notify(); return; }
+    this.confirm({ kind: "remove", index: e.index, name: e.name }, `Remove the Root ${e.name}?`,
+      "Its folder and Registers stay on disk. Command Centr and the skill stop reading them.", cx);
+  }
+
+  // x on a repo: no ask, since one pick adds it back and nothing is deleted.
+  removeRepoAt(e, at, cx) {
+    const path = e.raw.repos?.[at];
+    const err = this.saveRoots((d) => removeRepo(d, e.index, at), "x", cx, { note: `${e.name} no longer covers ${path}.` });
+    if (!err) this.rs.field = Math.max(0, this.rs.field - (at === (e.raw.repos?.length ?? 1) - 1 ? 1 : 0));
+  }
+
+  // The confirm, in the ask strip's place with the shipped confirm's look (patterns 7.4, 8.12). The
+  // shipped confirm dialog is not used: closed by Cancel or Esc it tells Command Centr nothing, so the
+  // keyboard never came back to it.
+  confirm(pending, title, detail, cx) {
+    this.pending = pending;
+    this.ask = { kind: "confirm", step: "confirm", title, detail, error: null, saving: false };
+    this.menu = null;
+    this.help = false;
+    this.note = null;
+    this.focusHome();
+    cx.notify();
+  }
+
+  // y or enter on the confirm.
+  confirmed(cx) {
+    const p = this.pending;
+    this.pending = null;
+    if (this.ask?.kind === "confirm") this.closeAsk(cx);
+    if (!p) return;
+    const e = this.screenEntries()[p.index];
+    if (!e || e.name !== p.name) { this.note = "roots.json changed on disk. Your change was not saved. Press x again."; return; }
+    if (p.kind === "remove") {
+      this.saveRoots((d) => removeRoot(d, p.index), "x", cx, { note: `Removed ${p.name}. Its folder stays on disk.`, select: Math.max(0, p.index - 1) });
+    } else if (p.kind === "layout") {
+      this.saveRoots((d) => setRootField(d, p.index, "layout", p.to), "enter", cx, { note: `${p.name} is laid out ${layoutWords(p.to)}.` });
+    }
+  }
+
+  // n in the detail: pick a repo folder. A worktree is stored as its main checkout, so every worktree of
+  // the repo matches (D8).
+  addRepoFlow(e, cx) {
+    if (!e || !this.editable(cx)) return;
+    if ((this.field(e, "layout") ?? "flat") !== "flat") { this.note = "A Root laid out by repo covers no repos. Switch Layout to flat first."; cx.notify(); return; }
+    cx.spawn(async (cx) => {
+      const dir = await this.pick(`Choose a repo ${e.name} covers`, cx);
+      if (!dir) return;
+      const at = await this.mainCheckout(dir);
+      const note = at.worktree ? `Stored ${at.path}, the main checkout of the worktree you picked.`
+        : pathKey(at.path) !== pathKey(dir) ? `Stored ${at.path}, the top of the repo you picked.` : `${e.name} covers ${at.path}.`;
+      this.saveRoots((d) => addRepo(d, e.index, at.path), "n", cx, { note });
+      cx.notify();
+    });
+  }
+
+  // A folder's repo: { path: its main checkout, worktree } from git, or the folder itself when git
+  // cannot say. In WSL mode git is Linux's, so it reads the /mnt/<drive>/ form.
+  async mainCheckout(dir) {
+    const arg = wslMode() ? localPath(dir, "wsl") : dir;
+    try {
+      const r = await exec("git", ["-C", arg, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { timeout: GIT_WAIT });
+      const [top, common] = r?.code === 0 ? r.stdout.split(/\r?\n/).map((x) => x.trim()) : [];
+      if (!top || !common) return { path: dir, worktree: false };
+      const main = rootFolder(parentOf(common));
+      return { path: main, worktree: pathKey(main) !== pathKey(top) };
+    } catch { return { path: dir, worktree: false }; }
+  }
+
+  // o: roots.json in the system's default app.
+  openRootsFile(cx) {
+    const path = rootsPath();
+    cx.spawn(async (cx) => {
+      let ok = false;
+      try { ok = await fs.exists(path); } catch { ok = false; }
+      if (!ok) { this.note = "No roots.json yet. Your first change creates it."; cx.notify(); return; }
+      openExternal(win()?.platform === "windows" ? path.replace(/\//g, "\\") : path);
+    });
+  }
+
+  // Which Covered repos are gone, asked once per path while the screen shows (r asks again). A path
+  // Herdr cannot list is not asked.
+  checkRepos(cx) {
+    if (checking()) return;
+    for (const e of this.screenEntries()) {
+      for (const p of Array.isArray(e.raw.repos) ? e.raw.repos : []) {
+        if (typeof p !== "string" || !isAbsolute(p)) continue;
+        const k = pathKey(p);
+        if (this.repoFound.has(k) || !listable(p)) continue;
+        this.repoFound.set(k, null);
+        cx.spawn(async (cx) => {
+          let ok = true;
+          try { ok = await fs.exists(rootFolder(p)); } catch { ok = true; }
+          this.repoFound.set(k, ok);
+          cx.notify();
+        });
+      }
+    }
+  }
+
+  // Keys while the Roots screen shows and no prompt or menu is open. false: not a Roots key.
+  rootsKey(k, lower, shifted, cx) {
+    const list = this.screenEntries();
+    const e = list[this.rs.at] ?? null;
+    const detail = this.rs.side === "detail" && e;
+    const rows = this.detailRows(e);
+    const move = (by) => {
+      if (detail) { this.rs.field = Math.max(0, Math.min(rows.length - 1, this.rs.field + by)); return; }
+      this.rs.at = Math.max(0, Math.min(list.length - 1, this.rs.at + by));
+      this.rs.field = 0;
+      this.rootsScroll.scroll_to_item(this.rs.at);
+    };
+    if (k === "?" || (shifted && lower === "/")) this.help = !this.help;
+    else if (k === "escape" || (lower === "q" && !shifted)) this.closeRoots(cx);
+    else if (lower === "j" || k === "down") move(1);
+    else if (lower === "k" || k === "up") move(-1);
+    else if ((lower === "g" && shifted) || k === "end") move(Infinity);
+    else if (lower === "g" || k === "home") move(-Infinity);
+    else if (k === "enter" || k === "right" || (lower === "l" && !shifted)) {
+      if (!detail) { if (e) { this.rs.side = "detail"; this.rs.field = 0; } }
+      else if (k === "enter") this.editField(e, rows[this.rs.field], cx);
+    } else if (k === "left" || (lower === "h" && !shifted)) this.rs.side = "list";
+    else if (k === "f2") this.renameSelected(cx);
+    else if (lower === "n" && !shifted) { if (detail) this.addRepoFlow(e, cx); else this.addRootFlow(cx); }
+    else if (lower === "x" && !shifted) {
+      const row = detail ? rows[this.rs.field] : null;
+      if (row?.id === "repo") { if (this.editable(cx)) this.removeRepoAt(e, row.at, cx); }
+      else this.askRemove(e, cx);
+    } else if (lower === "p" && !shifted) this.makeFallback(e, cx);
+    else if (lower === "o" && !shifted) this.openRootsFile(cx);
+    else if (lower === "r" && !shifted) { this.repoFound.clear(); this.reload(cx); }
+    else return false;
+    return true;
+  }
+
+  // The own menu on a Root (patterns 8.13).
+  rootMenuItems(index) {
+    const e = this.screenEntries()[index];
+    if (!e) return [];
+    const lock = this.roots?.invalid ? LOCKED : null;
+    const fb = this.field(e, "fallback") === true;
+    return [
+      { id: "r-rename", label: "Rename", key: "f2", disabled: Boolean(lock), why: lock },
+      { id: "r-fallback", label: "Make fallback", key: "p", disabled: Boolean(lock) || (fb && (!this.roots.file || !this.rootsGood?.parsed.problem)), why: lock ?? "It is the fallback." },
+      { id: "r-remove", label: "Remove", key: "x", disabled: Boolean(lock) || fb, why: lock ?? "Make another Root the fallback first." },
+      { id: "r-open", label: "Open roots.json", key: "o" },
+    ];
+  }
+
+  openRootMenu(key, x, y, cx) {
+    const index = Number(String(key).slice(5));
+    this.rs.at = index;
+    this.rs.side = "list";
+    this.rs.field = 0;
+    const items = this.rootMenuItems(index);
+    this.menu = { key, x, y, at: Math.max(0, items.findIndex((i) => !i.disabled)) };
+    this.focusHome();
+    cx.notify();
   }
 
   // The Roots as scope reads them: the Fallback root, or the stand-in one, marked fallback.
@@ -830,6 +1236,7 @@ export default class CommandCentr extends View {
     if (step === "text") this.askText.focus();
     else if (step === "evidence") this.askEv.focus();
     else if (step === "talk" && !this.ask.list && !this.ask.saving) this.askTalk.focus();
+    else if (step === "name") this.askName.focus();
     else this.handle.focus();
   }
 
@@ -906,6 +1313,8 @@ export default class CommandCentr extends View {
   askNext(cx) {
     const a = this.ask;
     if (!a || a.saving) return;
+    if (a.kind === "name") { this.saveName(cx); return; }
+    if (a.kind === "confirm") { this.confirmed(cx); return; }
     if (a.step === "talk") { if (a.list) this.pickTarget(this.talkChoices()[a.at], cx); else this.sendTalk(cx); return; }
     if (a.step === "type") { if (a.letter) this.askStep("text", cx); else { a.error = "Press d, q, o, f or r."; cx.notify(); } }
     else if (a.step === "pick") {
@@ -923,6 +1332,7 @@ export default class CommandCentr extends View {
   askBack(cx) {
     const a = this.ask;
     if (a.saving) return;
+    if (a.kind === "name" || a.kind === "confirm") { this.pending = null; this.closeAsk(cx); return; }
     if (a.step === "talk" && a.list && a.target) { a.list = false; this.focusHome(); cx.notify(); return; }
     if (a.step === "evidence") this.askStep("text", cx);
     else if (a.step === "text") this.askStep(a.kind === "new" ? "type" : "pick", cx);
@@ -933,6 +1343,12 @@ export default class CommandCentr extends View {
   askKey(k, lower, cx) {
     const a = this.ask;
     if (a.saving) return;
+    if (a.kind === "confirm") {
+      if (k === "enter" || lower === "y") this.confirmed(cx);
+      else if (lower === "n") { this.pending = null; this.closeAsk(cx); }
+      cx.notify();
+      return;
+    }
     if (a.step === "talk") {
       const n = this.talkChoices().length;
       if (lower === "j" || k === "down") a.at = Math.min(n - 1, a.at + 1);
@@ -1110,6 +1526,7 @@ export default class CommandCentr extends View {
 
   // The row menu's items for an item row.
   menuItems(key) {
+    if (String(key).startsWith("root:")) return this.rootMenuItems(Number(String(key).slice(5)));
     const row = this.v?.items.find((r) => r.key === key);
     if (!row) return [];
     const can = toggleable(row.item);
@@ -1142,6 +1559,16 @@ export default class CommandCentr extends View {
     if (!item || item.disabled) return;
     const key = this.menu?.key;
     this.menu = null;
+    if (item.id.startsWith("r-")) {
+      const e = this.selectedEntry();
+      if (item.id === "r-rename") this.renameSelected(cx);
+      else if (item.id === "r-fallback") this.makeFallback(e, cx);
+      else if (item.id === "r-remove") this.askRemove(e, cx);
+      else if (item.id === "r-open") this.openRootsFile(cx);
+      if (!this.ask) this.focusHome();
+      cx.notify();
+      return;
+    }
     if (item.id === "settle") this.settle(cx, key);
     else if (item.id === "supersede") { this.openSupersede(cx, key); return; }
     else if (item.id === "talk") { this.openTalk(cx, key); return; }
@@ -1295,7 +1722,16 @@ export default class CommandCentr extends View {
 
   act(name, cx) {
     if (name === "help") { this.help = !this.help; this.focusHome(); cx.notify(); return; }
-    if (name === "vault") { this.chooseVault(cx); return; }
+    if (name === "roots") { this.openRoots(cx); return; }
+    // The Roots screen's hints: the key each names.
+    if (name.startsWith("rk:")) {
+      const k = name.slice(3);
+      if (k === "escape") { this.closeRoots(cx); return; }
+      if (!this.rootsKey(k, k, false, cx)) return;
+      if (!this.ask) this.focusHome();
+      cx.notify();
+      return;
+    }
     if (!this.state) return;
     if (name === "scope") { this.state = toggleScope(this.state, this.ticket); this.syncSearch(); }
     else if (name === "search") { this.openSearch(cx); return; }
@@ -1321,6 +1757,11 @@ export default class CommandCentr extends View {
     if (this.menu) this.menu = null;
     else if (this.ask) { this.askBack(cx); return; }
     else if (this.typing) { this.searchEscape(cx); return; }
+    else if (this.rootsOpen) {
+      if (this.help) this.help = false;
+      else if (this.narrow() && this.rs.side === "detail") this.rs.side = "list";
+      else { this.closeRoots(cx); return; }
+    }
     else if (this.pane) this.pane = false;
     else if (this.help) this.help = false;
     else if (this.state && isSearched(this.state)) this.setSearch("");
@@ -1349,12 +1790,18 @@ export default class CommandCentr extends View {
     if (this.menu) { this.menuKey(k, lower, cx); cx.stop_propagation(); return; }
     if (this.ask) {
       // A field has the keyboard: the keys are its text.
-      if (this.ask.step === "text" || this.ask.step === "evidence" || (this.ask.step === "talk" && !this.ask.list)) return;
+      if (this.ask.step === "text" || this.ask.step === "evidence" || this.ask.step === "name" || (this.ask.step === "talk" && !this.ask.list)) return;
       this.askKey(k, lower, cx); cx.stop_propagation(); return;
+    }
+    // The Roots screen takes its own keys. A confirm still pending was answered no.
+    if (this.rootsOpen) {
+      this.pending = null;
+      if (!this.rootsKey(k, lower, shifted, cx)) return;
+      cx.stop_propagation(); cx.notify(); return;
     }
     if (k === "?" || (shifted && lower === "/")) this.help = !this.help;
     else if (k === "/" && this.ready()) this.openSearch(cx);
-    else if (lower === "v" && !shifted) this.chooseVault(cx);
+    else if (k === "," || (lower === "v" && !shifted)) this.openRoots(cx);
     else if (lower === "q" && !shifted) { if (props()?.overlay) closeOverlay(props().overlay); else return; }
     else if (!this.ready()) return;
     else if (lower === "o" && !shifted) this.open(cx);
@@ -1407,6 +1854,14 @@ export default class CommandCentr extends View {
   }
 
   header(t) {
+    // The Roots screen: its title, and the view, scope and filter chips hidden (E11).
+    if (this.rootsOpen) {
+      const n = this.screenEntries().length;
+      return h_flex().flex_none().h(HEAD_H).px(12).gap(GAP).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_none().text_size(13).font_semibold().child("Command Centr · Roots"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim)
+          .child(!this.roots ? "" : this.rootsBusy ? "Saving roots.json…" : `${n} ${n === 1 ? "Root" : "Roots"}${this.roots.invalid ? " · read-only" : ""}`));
+    }
     const s = this.ready() ? this.state : null;
     const regs = [...this.registers.values()];
     const count = s ? headerCount(regs, s, this.ticket, (r, i) => this.unseen(r, i), this.rootsView()) : { open: 0, unseen: 0 };
@@ -1564,7 +2019,7 @@ export default class CommandCentr extends View {
     const line = (text, color = t.dim) => div().px(12).py(8).text_size(12).text_color(color).child(text);
     let body;
     if (!this.rootList.length) {
-      body = [line(this.roots?.file ? `No Roots to read. Fix ${rootsPath()}.` : "No vault set. Press v to choose your Obsidian vault folder.")];
+      body = [line(this.roots?.file ? "No Roots to read. Press , to check roots.json." : "No Roots yet. Press , to choose the docs folder your decisions live in.")];
     } else if (this.loading && !this.registers.size) body = [];
     else if (v.empty) body = [line(v.empty, v.blank ? t.muted : t.dim)];
     else body = null;
@@ -1730,6 +2185,17 @@ export default class CommandCentr extends View {
   askStrip(t) {
     const a = this.ask;
     if (a.kind === "talk") return this.talkStrip(t);
+    if (a.kind === "name") return this.nameStrip(t);
+    if (a.kind === "confirm") {
+      return v_flex().id("cc-ask").flex_none().px(12).pt(10).pb(12).gap(8).border_t(1).border_color(t.border).bg(t.raised)
+        .child(h_flex().items_center().gap(GAP)
+          .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child(a.title))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child("Esc")))
+        .child(div().text_size(12.5).text_color(t.muted).child(a.detail))
+        .child(h_flex().justify_end().gap(8)
+          .child(this.askButton("cc-ask-cancel", "Cancel", t, (_e, cx) => { this.pending = null; this.closeAsk(cx); }))
+          .child(this.askButton("cc-ask-ok", "Confirm", t, (_e, cx) => this.confirmed(cx), { primary: true })));
+    }
     const code = this.askCode();
     const fresh = a.kind === "supersede" ? `${code} supersedes ${a.old}` : `New ${code}`;
     const title = a.step === "type" ? "New Item: type"
@@ -1826,6 +2292,174 @@ export default class CommandCentr extends View {
         .when(!a.list, (el) => el.child(this.askButton("cc-ask-ok", "Send", t, (_e, cx) => this.askNext(cx), { primary: true, busy: a.saving }))));
   }
 
+  // The name prompt for a new or renamed Root, in the ask strip's place (patterns 7.5).
+  nameStrip(t) {
+    const a = this.ask;
+    const title = a.purpose === "add" ? "Name the new Root" : `Rename ${a.from}`;
+    const hint = a.purpose === "add" ? `${a.docs} · ${layoutWords(a.layout)}. 1 to 32 lowercase letters, digits or -.` : "1 to 32 lowercase letters, digits or -. The skill's --root takes it.";
+    return v_flex().id("cc-ask").flex_none().px(12).pt(10).pb(12).gap(8).border_t(1).border_color(t.border).bg(t.raised)
+      .child(h_flex().items_center().gap(GAP)
+        .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child(title))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("Esc")))
+      .child(Input.new(this.askName).h(FIELD_H).flex_none().px(10).rounded(9).border_1().border_color(a.error ? t.blocked : t.accent).bg(t.background)
+        .text_size(12.8).text_color(t.foreground))
+      .child(div().text_size(11).text_color(t.dim).truncate().child(hint))
+      .when(Boolean(a.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(a.error)))
+      .child(h_flex().justify_end().gap(8)
+        .child(this.askButton("cc-ask-cancel", "Cancel", t, (_e, cx) => this.closeAsk(cx)))
+        .child(this.askButton("cc-ask-ok", "Save", t, (_e, cx) => this.askNext(cx), { primary: true, busy: this.rootsBusy })));
+  }
+
+  // E11: the Root list on the left, the selected Root's detail on the right. Narrow: they take turns.
+  rootsBody(t) {
+    const line = (text, color = t.dim) => div().px(12).py(8).text_size(12).text_color(color).child(text);
+    if (!this.roots) {
+      return v_flex().flex_1().min_h(0).child(h_flex().px(12).py(8).gap(6).items_center().text_size(12).text_color(t.dim)
+        .child(svg(ICON("spinner")).size(12).text_color(t.dim).spin(900)).child("Reading roots.json…"));
+    }
+    const list = this.screenEntries();
+    if (this.rs.at >= list.length) this.rs.at = Math.max(0, list.length - 1);
+    const e = list[this.rs.at] ?? null;
+    const narrow = this.narrow();
+    const missing = new Set(this.missingRoots().map((r) => r.name));
+    const showList = !narrow || this.rs.side !== "detail" || !e;
+    const showDetail = Boolean(e) && (!narrow || this.rs.side === "detail");
+    const under = !this.roots.file && list.length ? "No roots.json yet. Your vault is the only Root. Press n to add a home repo's docs folder."
+      : !list.length ? (this.roots.invalid ? "roots.json is not valid and was never read. Press o to open it."
+        : this.roots.file ? "roots.json lists no Roots. Press n to choose the docs folder your decisions live in." : "No Roots yet. Press n to choose the docs folder your decisions live in.")
+      : null;
+    const rows = list.map((x, n) => this.rootRow(x, n, missing, t));
+    const left = v_flex().id("cc-roots").flex_1().min_h(0).px(4).py(4).overflow_y_scrollbar().track_scroll(this.rootsScroll)
+      .on_mouse_down("left", () => this.focusHome())
+      .children(rows)
+      .when(Boolean(under), (el) => el.child(line(under)));
+    return h_flex().flex_1().min_h(0)
+      .when(showList, (el) => el.child(div().h_full().flex_1().min_w(narrow ? 0 : ROOTS_MIN).when(!narrow, (d) => d.max_w("40%")).child(left)))
+      .when(showDetail, (el) => el.child(div().h_full().flex_1().min_w(0).when(!narrow, (d) => d.border_l(1).border_color(t.border))
+        .child(this.rootDetail(e, missing, narrow, t))));
+  }
+
+  // A Root's row: its dot, name, then fallback, layout and Register count (patterns 8.2, 6.8).
+  rootRow(e, n, missing, t) {
+    const sel = n === this.rs.at;
+    const state = this.entryState(e, missing);
+    const dot = state === "ok" ? t.done : state === "far" ? t.working : t.blocked;
+    const why = state === "error" ? e.error : state === "missing" ? "Docs folder not found" : state === "far" ? "Not readable from Herdr" : "Readable";
+    const fallback = this.field(e, "fallback") === true;
+    const count = e.root ? this.countIn(e.name) : null;
+    return h_flex().id(`cc-root-${n}`).flex_none().h(ROW_H).px(PAD_X).gap(GAP).items_center().rounded(6).cursor_pointer()
+      .when(sel, (el) => el.bg(t.selected))
+      .when(!sel, (el) => el.hover((s) => s.bg(t.hover)))
+      .when(Boolean(this.roots?.invalid), (el) => el.opacity(0.55))
+      .text_color(sel ? t.foreground : t.muted)
+      .on_click((_e, cx) => { this.rs.at = n; this.rs.field = 0; this.rs.side = this.narrow() ? "detail" : "list"; this.note = null; this.focusHome(); cx.notify(); })
+      // The root opens the menu where the pointer is (as the Items' right-click).
+      .on_mouse_down("right", () => { this.menuFor = `root:${n}`; })
+      .child(div().id(`cc-root-dot-${n}`).flex_none().size(6).rounded(3).bg(dot).tooltip(why))
+      .child(div().flex_1().min_w(0).truncate().child(e.setting ? `${e.name} (from your old setting)` : e.name))
+      .child(h_flex().flex_none().gap(8).text_size(11).text_color(t.dim)
+        .when(fallback, (el) => el.child(div().child("fallback")))
+        .child(div().child(layoutWords(this.field(e, "layout") ?? "flat")))
+        .when(count != null, (el) => el.child(div().id(`cc-root-count-${n}`).tooltip(`${count} ${count === 1 ? "Register" : "Registers"}`).child(String(count)))));
+  }
+
+  // The selected Root's fields, its Covered repos and its buttons. A click on a field edits it.
+  rootDetail(e, missing, narrow, t) {
+    const rows = this.detailRows(e);
+    const locked = Boolean(this.roots?.invalid);
+    const inDetail = this.rs.side === "detail";
+    const layout = this.field(e, "layout") ?? "flat";
+    const fallback = this.field(e, "fallback") === true;
+    const state = this.entryState(e, missing);
+    const docs = this.field(e, "docs");
+    const head = [];
+    if (state === "error") head.push(div().text_size(12).text_color(t.blocked).child(`${e.error}.`));
+    else if (state === "missing") head.push(div().text_size(12).text_color(t.working).child(`Docs folder not found: ${docs}. Press enter on Docs to choose it again.`));
+    else if (state === "far") head.push(div().text_size(12).text_color(t.working).child(`Command Centr can't list ${docs} in WSL mode. The skill can still use it. Use a folder on a Windows drive to see it here.`));
+    // Repos listed by another Root too (a warning: the skill asks which Root there).
+    const others = new Map();
+    for (const x of this.screenEntries()) {
+      if (x.index === e.index || !x.root) continue;
+      for (const p of x.root.repos) { const k = pathKey(p); if (!others.has(k)) others.set(k, x.name); }
+    }
+    const value = (row) => {
+      if (row.id === "name") return e.name;
+      if (row.id === "layout") return layout === "repo" ? "by repo: <repo>/<id>-<slug>/" : "flat: <id>-<slug>/";
+      return this.field(e, row.id);
+    };
+    const LABEL = { name: "Name", docs: "Docs", vault: "Vault", home: "Home", layout: "Layout", fallback: "Fallback" };
+    const button = (id, label, key, on, { disabled = false, tip = null } = {}) => h_flex().id(id).flex_none().h(BTN_H).px(10).gap(6).items_center().rounded(6)
+      .border(1).border_color(t.border).bg(t.surface).text_size(12).text_color(disabled ? t.dim : t.foreground)
+      .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(on))
+      .when(Boolean(tip), (el) => el.tooltip(tip))
+      .child(label).child(div().text_color(t.dim).child(key));
+    const select = (n) => { this.rs.side = "detail"; this.rs.field = n; this.note = null; this.focusHome(); };
+    const fieldRow = (row, n) => {
+      const sel = inDetail && n === this.rs.field;
+      const v = value(row);
+      const el0 = h_flex().id(`cc-field-${row.id}`).flex_none().h(ROW_H).px(PAD_X).gap(GAP).items_center().rounded(6)
+        .when(sel, (el) => el.bg(t.selected))
+        .when(!sel, (el) => el.hover((s) => s.bg(t.hover)))
+        .child(div().flex_none().w(FIELD_LABEL_W).text_size(11).text_color(t.dim).child(LABEL[row.id]));
+      if (row.id === "fallback") {
+        return el0.child(fallback ? div().flex_1().text_size(12.5).child("yes")
+          : h_flex().flex_1().child(button("cc-make-fallback", "Make fallback", "p", (_e, cx) => { select(n); this.makeFallback(e, cx); cx.notify(); },
+            { disabled: locked, tip: locked ? LOCKED : "This Root takes a Register when no home matches (p)" })));
+      }
+      const path = row.id !== "name" && row.id !== "layout";
+      return el0.cursor_pointer()
+        .when(locked, (el) => el.tooltip(LOCKED))
+        .on_click((_e, cx) => { select(n); if (!locked) this.editField(e, row, cx); cx.notify(); })
+        .child(div().id(`cc-field-v-${row.id}`).flex_1().min_w(0).truncate().text_size(12.5).text_color(v == null ? t.dim : t.foreground)
+          .when(path && v != null && !locked, (el) => el.tooltip(String(v)))
+          .child(v == null ? (row.id === "home" ? "none" : "") : String(v)));
+    };
+    const repoRow = (row, n) => {
+      const sel = inDetail && n === this.rs.field;
+      const k = pathKey(row.path);
+      const gone = this.repoFound.get(k) === false;
+      const also = others.get(k);
+      return h_flex().id(`cc-repo-${row.at}`).flex_none().h(ROW_H).px(PAD_X).gap(GAP).items_center().rounded(6).cursor_pointer()
+        .when(sel, (el) => el.bg(t.selected))
+        .when(!sel, (el) => el.hover((s) => s.bg(t.hover)))
+        .on_click((_e, cx) => { select(n); cx.notify(); })
+        .child(svg(ICON("git-branch")).size(12).flex_none().text_color(t.dim))
+        .child(div().flex_none().text_size(12.5).text_color(t.foreground).child(base(slash(row.path).replace(/\/+$/, ""))))
+        .child(div().id(`cc-repo-path-${row.at}`).flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).tooltip(row.path).child(row.path))
+        .when(gone, (el) => el.child(div().flex_none().text_size(11).text_color(t.working).child("not found")))
+        .when(Boolean(also), (el) => el.child(div().id(`cc-repo-also-${row.at}`).flex_none().text_size(11).text_color(t.working)
+          .tooltip("The skill asks which Root when it runs in this repo.").child(`also in ${also}`)));
+    };
+    const fields = rows.filter((r) => r.id !== "repo");
+    const repos = rows.filter((r) => r.id === "repo");
+    const onRepo = inDetail && rows[this.rs.field]?.id === "repo";
+    const removeTip = locked ? LOCKED : onRepo ? "Remove the selected repo (x)" : fallback ? "Make another Root the fallback first." : `Remove the Root ${e.name} (x)`;
+    const body = v_flex().id("cc-root-detail").flex_1().min_h(0).p(EV_PAD).gap(4).overflow_y_scrollbar().track_scroll(this.detailScroll)
+      .on_mouse_down("left", () => this.focusHome())
+      .children(head)
+      .children(fields.map((r) => fieldRow(r, rows.indexOf(r))))
+      .when(layout === "flat", (el) => el
+        .child(h_flex().flex_none().h(TYPE_H).px(PAD_X).gap(6).items_end().pb(4).text_size(11).text_color(t.dim)
+          .child("Repos").child(div().child(String(repos.length))))
+        .children(repos.map((r) => repoRow(r, rows.indexOf(r))))
+        .when(!repos.length, (el) => el.child(div().px(PAD_X).py(4).text_size(12).text_color(t.dim).child(`No repos yet. Press n to add one ${e.name} covers.`))))
+      .child(h_flex().flex_none().pt(8).px(PAD_X).gap(6)
+        .when(layout === "flat", (el) => el.child(button("cc-add-repo", "Add repo", "n", (_e, cx) => { this.rs.side = "detail"; this.addRepoFlow(e, cx); cx.notify(); },
+          { disabled: locked, tip: locked ? LOCKED : `Pick a repo folder ${e.name} covers (n)` })))
+        .child(button("cc-remove", "Remove", "x", (_e, cx) => {
+          const row = onRepo ? rows[this.rs.field] : null;
+          if (row) this.removeRepoAt(e, row.at, cx); else this.askRemove(e, cx);
+          cx.notify();
+        }, { disabled: locked || (!onRepo && fallback), tip: removeTip })));
+    return v_flex().size_full()
+      .when(narrow, (el) => el.child(h_flex().id("cc-roots-back").flex_none().h(BACK_H).px(10).gap(8).items_center().border_b(1).border_color(t.border)
+        .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { this.rs.side = "list"; this.focusHome(); cx.notify(); })
+        .child(div().flex_none().child("←"))
+        .child(div().min_w(0).truncate().child("Back to Roots"))))
+      .child(body);
+  }
+
   // The row menu, drawn over the view at the pointer. A press outside it closes it.
   menuPopup(t) {
     const m = this.menu;
@@ -1895,14 +2529,14 @@ export default class CommandCentr extends View {
     const regs = `${shown} ${shown === 1 ? "register" : "registers"}`;
     const label = focusedView ? `${this.focusedRoot()} · ${regs}`
       : n > 1 ? `${n} roots · ${regs}${missing ? ` · ${missing} missing` : ""}` : `${one ? base(one.vault) : "no vault"} · ${regs}`;
-    const tip = n > 1 ? `${this.rootList.map((r) => `${r.name}: ${r.docs}`).join("\n")}\nListed in ${rootsPath()} (v)`
-      : one ? `${one.vault}\nChoose another vault (v)` : "Choose the vault (v)";
+    const tip = n > 1 ? `${this.rootList.map((r) => `${r.name}: ${r.docs}`).join("\n")}\nListed in ${rootsPath()}. The Roots screen (,)`
+      : one ? `${one.vault}\nThe Roots screen (,)` : "The Roots screen (,)";
     const live = this.ready();
     const narrow = this.narrow();
     // ? replaces the footer line with every key, by group, on t.raised (patterns 8.8).
     const help = h_flex().id("cc-help").flex_none().items_start().px(12).pt(8).pb(10).gap(20)
       .bg(t.raised).border_t(1).border_color(t.border).text_size(11)
-      .children(KEYS.map((col) => v_flex().flex_1().min_w(0).gap(8).children(col.map(([group, rows]) => v_flex().gap(1)
+      .children((this.rootsOpen ? ROOT_KEYS : KEYS).map((col) => v_flex().flex_1().min_w(0).gap(8).children(col.map(([group, rows]) => v_flex().gap(1)
         .child(div().text_color(t.dim).pb(1).child(group))
         .children(rows.filter(([k]) => k !== "1 / 2" || n > 1).map(key))))));
     return v_flex().flex_none()
@@ -1913,10 +2547,11 @@ export default class CommandCentr extends View {
         .child(this.note
           ? div().flex_1().min_w(0).truncate().text_color(t.dim).child(this.note)
           : h_flex().flex_1().min_w(0).gap(9).items_center().when(narrow, (el) => el.flex_wrap()).when(!narrow, (el) => el.overflow_hidden())
-            .children(this.help ? [hint(["?", "hide keys", "help"])] : live ? (this.pane ? PANE_CORE : CORE).map(hint) : [hint(["v", "vault", "vault"]), hint(["?", "keys", "help"])]))
+            .children(this.help ? [hint(["?", "hide keys", "help"])] : this.rootsOpen ? ROOTS_CORE.map(hint)
+              : live ? (this.pane ? PANE_CORE : CORE).map(hint) : [hint([",", "roots", "roots"]), hint(["?", "keys", "help"])]))
         .child(div().id("cc-vault").flex_none().cursor_pointer().hover((s) => s.text_color(t.foreground))
           .tooltip(tip)
-          .on_click((_e, cx) => this.chooseVault(cx))
+          .on_click((_e, cx) => this.openRoots(cx))
           .child(label)));
   }
 
@@ -1976,19 +2611,21 @@ export default class CommandCentr extends View {
     this.leave();
     const cur = this.v.items.find((r) => r.key === this.sel);
     this.lastSel = cur ? { key: cur.key, path: cur.reg.path, code: cur.item.code } : null;
-    if (this.menu && !this.v.items.some((r) => r.key === this.menu.key)) this.menu = null;
+    if (this.menu && (String(this.menu.key).startsWith("root:") ? !this.rootsOpen : !this.v.items.some((r) => r.key === this.menu.key))) this.menu = null;
+    if (this.rootsOpen) this.checkRepos(cx);
     // The Register the ask writes to is gone, or its Item to supersede no longer can be.
-    if (this.ask && !this.ask.saving) {
+    if (this.ask && !this.ask.saving && this.ask.kind !== "name" && this.ask.kind !== "confirm") {
       const reg = this.askRegister(this.ask.path);
       const old = this.ask.old && reg?.items.find((i) => i.ok && i.code === this.ask.old);
       if (!reg || (this.ask.old && (!old || !supersedable(old).ok))) { this.ask = null; this.note = "The Item changed on disk, so the ask closed."; this.handle.focus(); }
     }
     const narrow = this.narrow();
     const surface = props()?.overlay ? t.popover : t.background;
-    const body = this.error
+    const body = this.rootsOpen ? this.rootsBody(t)
+      : this.error
       ? v_flex().flex_1().min_h(0).px(12).py(8).gap(4).text_size(12)
         .child(div().text_color(t.muted).child(this.error))
-        .child(div().text_color(t.dim).child("v to choose another"))
+        .child(div().text_color(t.dim).child("Press , to check your Roots."))
       // Below 620px the list and the Evidence take turns.
       : h_flex().flex_1().min_h(0)
         .when(!narrow || !this.pane, (el) => el.child(div().h_full().flex_1().min_w(narrow ? 0 : LIST_MIN).when(!narrow, (d) => d.max_w("46%")).child(this.list(t))))
@@ -1997,7 +2634,14 @@ export default class CommandCentr extends View {
     return v_flex().id("command-centr").key_context("CommandCentr").track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_action("command-centr::Escape", (_e, cx) => this.escape(cx))
-      .on_action("command-centr::Tab", (_e, cx) => { if (this.typing && !this.ask) { this.handle.focus(); cx.notify(); return; } if (this.ask) { if (this.ask.kind === "talk") this.toggleTalkList(cx); return; } if (this.pane) this.toList(cx); else if (this.ready()) this.toPane(cx); })
+      .on_action("command-centr::Tab", (_e, cx) => {
+        if (this.typing && !this.ask) { this.handle.focus(); cx.notify(); return; }
+        if (this.ask) { if (this.ask.kind === "talk") this.toggleTalkList(cx); return; }
+        // The Roots screen: tab goes back to the list, or into the detail from it.
+        if (this.rootsOpen) { if (!this.menu) { this.rs.side = this.rs.side === "detail" || !this.selectedEntry() ? "list" : "detail"; cx.notify(); } return; }
+        if (this.pane) this.toList(cx); else if (this.ready()) this.toPane(cx);
+      })
+      .on_action("command-centr::Rename", (_e, cx) => { if (this.rootsOpen && !this.ask && !this.menu) { this.renameSelected(cx); cx.notify(); } })
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .on_mouse_down("right", (e, cx) => {
         const key = this.menuFor;
@@ -2005,7 +2649,8 @@ export default class CommandCentr extends View {
         if (!key) return;
         const zoom = settings()?.zoom || 1;
         const p = e.local_position ?? (e.position && e.bounds ? { x: e.position.x - e.bounds.x, y: e.position.y - e.bounds.y } : { x: 12 * zoom, y: (HEAD_H + 8) * zoom });
-        this.openMenu(key, p.x / zoom, p.y / zoom, cx);
+        if (key.startsWith("root:")) this.openRootMenu(key, p.x / zoom, p.y / zoom, cx);
+        else this.openMenu(key, p.x / zoom, p.y / zoom, cx);
       })
       .size_full().bg(surface).text_color(t.foreground).text_size(13)
       .child(this.header(t))
