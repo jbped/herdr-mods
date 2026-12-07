@@ -15,7 +15,7 @@ Your Boards and Pull Requests from GitHub, Azure DevOps and ClickUp inside Herdr
 - **Agent reporting.** Agents report their phase, questions and progress with a small command, and you pass each Task through Test, Review and PR or kick it back to Build with a note. Launch again tells a new agent where the Task stands.
 - **Review.** Start a space on a Pull Request's branch in its own worktree, with an agent and a pane that shows the Pull Request beside it.
 - **Task review.** A Task panel with its reports and findings. For a Task in Test or Review, open its branch diff beside the agent, tour it with CodeyPacker's [Tourist](https://github.com/CodeyPacker/herdr-mods/tree/main/tourist), or start a board of reviewer agents whose findings you can send back as a kickback.
-- **Background checks.** A toast for each Pull Request that newly asks for your review and each Ticket newly assigned to you, while Wayfindr is open, or always with its optional hidden layout block.
+- **Background checks.** A toast for each Pull Request that newly asks for your review, each new Pull Request in a watched repo and each Ticket newly assigned to you, while Wayfindr is open, or always with its optional hidden layout block.
 - **Profiles and Settings.** Several sets of Accounts, Boards and Repos, such as work and personal, one shown at a time, and a screen that edits them and their local clones, Pull Request repos and watched repos, so you rarely edit the file by hand.
 - **Vim keys.** Optional letter keys for every action, with a legend and `?` for the keys that work now.
 
