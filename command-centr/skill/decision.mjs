@@ -8,6 +8,7 @@
 //   node decision.mjs [<where>] [--repo <name>] [--json] scan
 //   node decision.mjs [<where>] [--ticket <id>] [--repo <name>] [--json] backfill <items.json> [--write]
 //   node decision.mjs [<where>] [--ticket <id>] [--json] roots
+//   node decision.mjs [<where>] [--root <from>] [--repo <name>] [--json] migrate <id> --to <root> [--write | --delete-source]
 //
 // <where>: nothing (roots.json, found as below), --roots <file>, or --vault <path> (one Root, the vault,
 // exactly as before roots.json). --root <name> names the Root and skips picking one.
@@ -15,14 +16,15 @@
 // Exit codes: 0 done, 1 usage, no inferred id with a folder, an invalid row, a linked Register or an
 // invalid roots.json (nothing written), 2 ask the person: no ticket folder, the ticket in more than one
 // folder, an id of 1 to 3 digits with no folder for the git repo here (D6), two Roots that tie, or the
-// ticket in another Home root (D7), 3 a write could not be confirmed.
+// ticket in another Home root (D7), 3 a write could not be confirmed, or a migrate copy whose read-back
+// does not match (nothing is deleted).
 //
 // Linked (symlinked) repo and ticket folders are not followed, and a linked decisions.md is never
 // written, so every write stays in the Root.
 //
 // It reuses Command Centr's register.js, roots.js and evidence.js. Node resolves these imports from this
 // file's real path, so they hold when the skill folder is reached through a symlink.
-import { readFileSync, writeFileSync, readdirSync, realpathSync, statSync, lstatSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, realpathSync, statSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from "node:path";
 import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -32,6 +34,7 @@ import { parse, append, setStatus, nextCode, formatRow, splitCells, aliasPipes, 
 import { parseRoots, pickRoot, placeRoot, localPath } from "../mods/command-centr/roots.js";
 import { classify, makeIndex, resolve, section, headingKey, splitFrontmatter } from "../mods/command-centr/evidence.js";
 import { localDate, newStatus } from "../mods/command-centr/actions.js";
+import { plan as migratePlan, copy as migrateCopy, readBack, remove as migrateRemove } from "./migrate.js";
 
 const REGISTER = "decisions.md";
 const TRIES = 3;
@@ -724,8 +727,108 @@ function roots(ctx, o, cwd) {
   };
 }
 
+// --- Migrate (Q48). ---
+
+const kindOf = (s) => (s.isSymbolicLink() ? "link" : s.isDirectory() ? "dir" : s.isFile() ? "file" : "other");
+
+// The real fs, as migrate.js takes it. A file is written only when it does not exist yet.
+const realFs = {
+  kind: (p) => { try { return kindOf(lstatSync(p)); } catch { return null; } },
+  list: (p) => readdirSync(p, { withFileTypes: true }).map((e) => ({ name: e.name, kind: kindOf(e) })),
+  read: (p) => readFileSync(p),
+  write: (p, bytes) => writeFileSync(p, bytes, { flag: "wx" }),
+  mkdir: (p) => mkdirSync(p),
+  remove: (p) => rmSync(p, { recursive: true }),
+};
+
+const pad = (rows) => { const w = Math.max(0, ...rows.map((r) => r.length)); return (s) => s.padEnd(w); };
+
+// The dry run's lines: the folders, each file, each skipped link, each Evidence link, each inbound link,
+// the repo: line and the summary.
+function planLines(p) {
+  const state = { new: "new", partial: "exists, partly copied: --write finishes it", same: "exists, same as the source", differs: "exists and differs" }[p.state];
+  const out = [`migrate ${p.ticket} from ${p.from.name} to ${p.to.name}: dry run, nothing written`, `source   ${p.source}`, `target   ${p.target}  (${state})`];
+  const fw = pad(p.files.map((f) => f.path));
+  for (const f of p.files) out.push(`file     ${fw(f.path)}  ${f.size} bytes`);
+  for (const l of p.skipped) out.push(`skipped  ${l}  (a link, not followed)`);
+  const cw = pad(p.links.map((l) => l.codes.join(", ")));
+  for (const l of p.links) out.push(`${l.state.padEnd(9)}${cw(l.codes.join(", "))}  ${l.evidence}${l.state === "outside" ? `  ${l.path}` : ""}`);
+  for (const i of p.inbound) out.push(`inbound  ${i.note}  ${i.link}`);
+  if (p.repo) out.push(`front    ${REGISTER} gains "repo: ${p.repo}"`);
+  const n = (s) => p.links.filter((l) => l.state === s).length;
+  out.push(`${plural(p.files.length, "file")}, ${p.total} bytes. Links: ${n("ok")} ok, ${n("outside")} outside, ${n("missing")} missing. `
+    + (p.inbound.length ? `${plural(p.inbound.length, "inbound link")} from outside the folder will not follow it (R1).` : "No note outside the folder links into it."));
+  out.push(`Add --write to copy. The ${p.from.name} copy stays until --delete-source.`);
+  return out;
+}
+
+const readBackError = (p, bad, after) => new Exit(3, `the read-back of ${p.target} does not match the source:\n${bad.map((b) => `${b.path}  ${b.why}`).join("\n")}\n${after}`,
+  { target: p.target, differs: bad });
+
+// migrate <id> --to <root>: the ticket's folder in the --root Root, else the Fallback root, moved to a Home root.
+function migrate(ctx, o, args, emit) {
+  if (ctx.legacy) throw new Exit(1, "migrate needs roots.json: it moves a ticket between Roots. Drop --vault.");
+  const ticket = args[0];
+  if (ticket == null || o.to == null || args.length > 1) throw new Exit(1, "usage: migrate <ticket> --to <root> [--write | --delete-source]");
+  if (!TICKET_ID.test(ticket)) throw new Exit(1, `ticket '${ticket}' is not 1 to 6 digits without a leading zero`);
+  if (o.write && o["delete-source"]) throw new Exit(1, "--write and --delete-source: pass one, --write first");
+  const to = ctx.roots.find((r) => r.name === o.to);
+  if (!to) throw new Exit(1, `no Root named '${o.to}' in ${ctx.path} (${ctx.roots.map((r) => r.name).join(", ")})`);
+  if (to.fallback || to.layout !== "flat") throw new Exit(1, `--to ${to.name} is not a Home root: migrate moves a ticket into a home repo's docs`);
+  const from = ctx.named ?? ctx.fallback;
+  if (!from) throw new Exit(1, `${ctx.path} has no fallback Root (${ctx.problem}): pass --root <name> for the Root that holds the ticket`);
+  if (from.name === to.name) throw new Exit(1, `the ticket is already in ${to.name}`);
+  const short = ticket.length <= 3;
+  const all = rootFolders(from, ticket, ctx.only);
+  const found = short && ctx.only == null ? all.filter((f) => folderRepo(from, f) === ctx.here) : all;
+  if (!found.length) {
+    const moved = rootFolders(to, ticket, short ? (ctx.only ?? ctx.here) : null);
+    if (o["delete-source"] && moved.length) {
+      return { ok: true, action: "migrate", mode: "delete", ticket, state: "moved", target: moved[0], lines: [`already moved: ${moved[0]} (no folder for ${ticket} in ${from.name})`] };
+    }
+    if (all.length) {
+      throw new Exit(2, `ticket ${ticket} has 1 to 3 digits, so its folder in ${from.name} must be the git repo's here (${ctx.here ?? "not a git repo"}). Ask the person which, then pass --repo <name>:\n${all.map((f) => `${folderRepo(from, f) ?? "no repo:"}  ${f}`).join("\n")}`,
+        { candidates: all });
+    }
+    throw new Exit(2, `no ticket folder for ${ticket} in ${from.name} (${from.docs})`, { missing: true });
+  }
+  if (found.length > 1) {
+    throw new Exit(2, `ticket ${ticket} is in ${found.length} folders of ${from.name}. Ask the person which, then pass --repo <name>:\n${found.join("\n")}`, { candidates: found });
+  }
+  const p = migratePlan(realFs, { ticket, from, to, folder: found[0], repo: folderRepo(from, found[0]) });
+  const base = { ok: true, action: "migrate", ticket, from: from.name, to: to.name, source: p.source, target: p.target, state: p.state,
+    files: p.files, total: p.total, skipped: p.skipped, links: p.links.map(({ codes, evidence, state, path }) => ({ codes, evidence, state, path })), inbound: p.inbound, repo: p.repo };
+  const counts = `${plural(p.files.length, "file")}, ${p.total} bytes in ${p.target}`;
+
+  if (o["delete-source"]) {
+    const bad = readBack(realFs, p);
+    if (bad.length) throw readBackError(p, bad, "Nothing was deleted. Run --write, or fix the target, then --delete-source again.");
+    try { migrateRemove(realFs, p); } catch (e) { throw new Exit(3, `the copy is verified, but ${p.source} could not be deleted: ${e.message}. Check both folders.`, { source: p.source }); }
+    if (realFs.kind(p.source) != null) throw new Exit(3, `the copy is verified, but ${p.source} is still there. Check both folders.`, { source: p.source });
+    return { ...base, mode: "delete", lines: [`verified and deleted ${p.source}`, `${ticket} now lives in ${to.name}: ${p.target}`,
+      ...(p.inbound.length ? [`${plural(p.inbound.length, "inbound link")} in ${from.name} still point to the old folder (R1).`] : [])] };
+  }
+  if (!o.write) {
+    const lines = planLines(p);
+    if (p.stop) {
+      if (emit) lines.forEach((l) => emit(l));
+      throw new Exit(1, `${p.stop}\nNothing can be copied until this is fixed.`, { ...base, mode: "dry" });
+    }
+    return { ...base, mode: "dry", lines };
+  }
+  if (p.stop) throw new Exit(1, `${p.stop}\nNothing was written.`, { ...base, mode: "write" });
+  const was = p.state;
+  if (was !== "same") {
+    try { migrateCopy(realFs, p); } catch (e) { throw new Exit(3, `could not copy to ${p.target}: ${e.message}. The source is untouched; check the target, then run --write again.`, { target: p.target }); }
+  }
+  const bad = readBack(realFs, p);
+  if (bad.length) throw readBackError(p, bad, "The source is untouched.");
+  return { ...base, mode: "write", state: was === "same" ? "verified" : "copied",
+    lines: [`${was === "same" ? "already copied and verified" : "copied and verified"}: ${counts}`, `Check the copy, then add --delete-source to remove ${p.source}.`] };
+}
+
 const COMMANDS = { find, add, set, backfill };
-const USAGE = "usage: decision.mjs [--vault <path> | --roots <file>] [--root <name>] [--ticket <id>] [--repo <name>] [--json] <find|add|set|scan|backfill|roots> ...";
+const USAGE = "usage: decision.mjs [--vault <path> | --roots <file>] [--root <name>] [--ticket <id>] [--repo <name>] [--json] <find|add|set|scan|backfill|roots|migrate> ...";
 
 // emit(line), when given, prints lines as they happen. The result's printed counts the lines it took,
 // which the caller then leaves out of the result's lines. env and platform: where roots.json is looked for.
@@ -736,6 +839,7 @@ export async function main(argv, cwd = process.cwd(), emit = null, env = process
       vault: { type: "string" }, roots: { type: "string" }, root: { type: "string" },
       ticket: { type: "string" }, repo: { type: "string" }, json: { type: "boolean" },
       evidence: { type: "string" }, status: { type: "string" }, date: { type: "string" }, write: { type: "boolean" },
+      to: { type: "string" }, "delete-source": { type: "boolean" },
     } });
   } catch (e) {
     throw new Exit(1, e.message);
@@ -743,10 +847,11 @@ export async function main(argv, cwd = process.cwd(), emit = null, env = process
   const o = parsed.values;
   const [name, ...args] = parsed.positionals;
   const run = COMMANDS[name];
-  if (!run && name !== "scan" && name !== "roots") throw new Exit(1, `${USAGE}${name ? ` ('${name}' is not a command)` : ""}`);
+  if (!run && name !== "scan" && name !== "roots" && name !== "migrate") throw new Exit(1, `${USAGE}${name ? ` ('${name}' is not a command)` : ""}`);
   const ctx = loadRoots(o, env, cwd, platform);
   if (o.repo != null && (!o.repo.trim() || /[\\/]/.test(o.repo) || o.repo.startsWith("."))) throw new Exit(1, `--repo '${o.repo}' is not a repo folder name`);
   if (name === "scan") return scan(ctx);
+  if (name === "migrate") return migrate(ctx, o, args, emit);
   if (o.ticket != null && !TICKET_ID.test(o.ticket)) throw new Exit(1, `--ticket '${o.ticket}' is not 1 to 6 digits without a leading zero`);
   if (name === "roots") return roots(ctx, o, cwd);
   const place = o.ticket != null ? locate(ctx, o.ticket, cwd) : inferred(ctx, cwd);
