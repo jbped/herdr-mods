@@ -221,12 +221,21 @@ test("RF1 property: Recent and Needs my review never share a key, and no Recent 
   }
 });
 
-test("RF5: an Account's Recent counts as loaded only when it watches repos now and its answer was searched for them", () => {
-  const list = { account: "a", recent: [], watched: ["o/web"] };
+test("#100: an Account's Recent counts as loaded only when its answer was searched for every repo it watches now", () => {
+  // Answers shaped as both providers return them: `watched` and `recent` always arrays.
+  const list = { account: "a", watched: ["o/web"], recent: [] };
   assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, list), true);
+  assert.equal(recentLoaded({ id: "a", watch: ["O/Web"] }, list), true); // names compare case-insensitively
   assert.equal(recentLoaded({ id: "a" }, list), false); // unwatched its last repo: the old rows don't list
   assert.equal(recentLoaded({ id: "a", watch: [] }, list), false);
-  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", recent: [] }), false); // just started watching
-  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", watched: ["o/web"] }), false);
+  // Just ticked its first repo: the answer from before searched nothing.
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", watched: [], recent: [] }), false);
+  // Just added a second repo: the answer searched only the first.
+  const one = { account: "a", watched: ["o/web"], recent: [{ key: "o/web#1" }] };
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web", "o/api"] }, one), false);
+  // Unwatched one of two: the answer searched both, so it is loaded.
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", watched: ["o/web", "o/api"], recent: [] }), true);
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", watched: ["o/web"] }), false); // no recent array
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", recent: [] }), false); // cached before #100: no watched
   assert.equal(recentLoaded(undefined, list), false);
 });

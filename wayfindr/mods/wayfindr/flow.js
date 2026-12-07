@@ -66,9 +66,14 @@ export async function loadPullRequests(profile, io, registry = PROVIDERS, onAcco
   }));
 }
 
-// Whether an Account's answer lists Recent: the Account watches repos now and the answer was searched for them.
-// After a watch change the old answer stays until the refetch lands (RF5).
-export const recentLoaded = (account, list) => (account?.watch?.length ?? 0) > 0 && Array.isArray(list?.watched) && Array.isArray(list?.recent);
+// Whether an Account's answer lists Recent: the Account watches repos now and the answer was searched for every one of
+// them (#100). Until the refetch after a watch change lands, an Account that just ticked a repo shows no Recent section.
+export const recentLoaded = (account, list) => {
+  const watch = account?.watch ?? [];
+  if (!watch.length || !Array.isArray(list?.watched) || !Array.isArray(list?.recent)) return false;
+  const searched = new Set(list.watched.map((n) => String(n).toLowerCase()));
+  return watch.every((n) => searched.has(String(n).toLowerCase()));
+};
 
 // The detail panel's Ticket for a TicketSummary on that Board.
 export async function loadTicket(profile, boardCfg, summary, io, registry = PROVIDERS) {
