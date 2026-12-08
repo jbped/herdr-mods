@@ -15,7 +15,7 @@ import { appHome, exec, knownAgents, machines, run, focused, spaces } from "herd
 import * as fs from "fs/promises";
 import * as store from "./store.js";
 import { fingerprint, sourceUrl, writePlan } from "./track.js";
-import { SPACE, backupWhen, selfBrief, selfTask } from "./self.js";
+import { SPACE, backupWhen, selfBrief, selfPrune, selfTask } from "./self.js";
 import { argPath, copyCommand, herdrAppCommands, placePath } from "./platform.js";
 import { within } from "./guard.js";
 
@@ -258,6 +258,9 @@ export async function openDrift(name, entry, { wait = null, onStep = () => {} } 
 // ---- Moddr's own update or restore ----
 
 export const selfDir = () => `${dataDir()}/self`;
+/** The staged clone of an update, deleted once the change is done. BRIEF.md beside it stays
+ *  until the next openSelf, for the agent still working through it. */
+export const selfSource = () => `${selfDir()}/source`;
 
 /**
  * Stages Moddr's own update (action "update", from its source) or restore ("restore", from the
@@ -280,7 +283,7 @@ export async function openSelf(action, entry, { from = null, wait = null, onStep
   let message = null;
   if (!restore) {
     onStep("Downloading the source");
-    const staged = await stage(entry.source, `${dir}/source`, wait);
+    const staged = await stage(entry.source, selfSource(), wait);
     source = staged.root;
     // The clone's sha is the branch's newest commit, which may not touch the folder. The check's
     // newest commit of the folder is the version a check finds these files at.
@@ -293,6 +296,8 @@ export async function openSelf(action, entry, { from = null, wait = null, onStep
   const have = await store.files("moddr", wait);
   const plan = writePlan(have, await store.filesIn(source, wait));
   if (!plan.write.length && !plan.remove.length) return { already: true, sha };
+  // The agent's backup goes through no prune: make its room here.
+  for (const old of selfPrune(await backups("moddr"), KEEP_BACKUPS, from)) await rmTree(old.dir);
   const label = restore ? "before-restore" : `self-${(entry?.installed ?? "unknown").slice(0, 7)}`;
   const backupDir = `${backupsDir("moddr")}/${stamp()}-${label}`;
   const conv = (p) => placePath(p, null, windowsHere());

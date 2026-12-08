@@ -25,7 +25,7 @@ import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import { checking, closeOverlay, notify, props, run, setShared, settings, shared, spaces, theme } from "herdr";
 import { SEARCH, fingerprint, parseSource, resolve, sourceUrl, state, writePlan } from "./track.js";
 import { Ctx, SUMMARY, busyElsewhere, io, settings as settings_ } from "./engine.js";
-import { backups, openDrift, openSelf, restore, rmTree, selfDir, update } from "./update.js";
+import { backups, openDrift, openSelf, restore, rmTree, selfSource, update } from "./update.js";
 import { files, filesIn, openUrl } from "./store.js";
 import { BEAT, batchSettled, beatDue, within } from "./guard.js";
 import { backupWhen, sameFolder, selfBlockReason, selfLine, selfLive, selfState, selfTip, selfToast } from "./self.js";
@@ -313,7 +313,8 @@ export default class Moddr extends View {
     }).catch(() => null);
     if (!data) { await this.ctx.load(); return; }
     this.selfFacts = null;
-    await rmTree(selfDir()).catch(() => {});
+    // Only the staged files: the agent may still be reading BRIEF.md or working in the folder.
+    await rmTree(selfSource()).catch(() => {});
     notify(selfToast(pending));
     if (this.ctx.entry(SELF)?.source) {
       // Signed in, for the check: a badge signs in only before a refresh.
