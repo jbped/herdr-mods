@@ -869,6 +869,7 @@ export default class Wayfindr extends View {
     this.tickets = {};
     this.prDetails = {};
     this.prs = null; this.prsWhole = null;
+    this.prsSeq++; // a fetch started before the reload is stale: its parts would land in the cached state without `landed` (#100)
     this.found = {};
     this.clones = null;
     this.origins = {};
@@ -2535,6 +2536,7 @@ export default class Wayfindr extends View {
     if (!reload && !after) {
       this.state = { ...s, text, config: parsed.config, profile: parsed.profile, profileNames: parsed.profileNames, vimKeys: parsed.vimKeys };
       if (this.prs) this.prs = { ...this.prs, status: "cached" }; // followed repos may have changed: refetch on show
+      this.prsSeq++; // a fetch started under the old config must not land as "ok" and skip that refetch; `landed` stays its baseline (#100)
     }
     // The chain only orders the file writes. What follows a write runs in this call's own task, with its own cx.
     const write = this.writes = (this.writes ?? Promise.resolve()).then(async () => {
