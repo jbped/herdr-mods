@@ -12,7 +12,7 @@
 // read(path) -> Buffer, write(path, bytes) (fails when the file exists), mkdir(path), remove(path).
 // Paths of files below a folder are relative, with "/". Links (symlinks) are never followed or copied.
 import { join, posix } from "node:path";
-import { parse, TICKET_FOLDER } from "../mods/command-centr/register.js";
+import { parse, FRONT_LINE, TICKET_FOLDER } from "../mods/command-centr/register.js";
 import { classify, makeIndex, resolve } from "../mods/command-centr/evidence.js";
 import { below } from "../mods/command-centr/roots.js";
 
@@ -91,13 +91,19 @@ function frontOf(s) {
   return { lines, close };
 }
 
-// A front matter line's key as parse reads it, or null.
-const keyOf = (text) => /^([A-Za-z_][\w-]*):/.exec(text)?.[1] ?? null;
+// A front matter line as parse reads it: { key, value }, or null when parse reads no key in it.
+const keyOf = (text) => { const m = FRONT_LINE.exec(text); return m ? { key: m[1], value: m[2].trim() } : null; };
+
+// What fills an empty repo: line whose text is text: " <repo>" after a bare colon, else <repo>, so parse
+// reads <repo> and the line's other bytes stay.
+const fill = (text, repo) => `${text.endsWith(":") ? " " : ""}${repo}`;
 
 // The bytes of the copied Register: the source's, with "repo: <repo>" after its front matter's type: line
 // (where a new flat Register has it), ended as that line is, else at the end of its front matter, else
 // in a new front matter. The front matter is found as parse finds it (a BOM, spaces around ---).
-// Unchanged when parse reads a repo key in it already, or there is no repo. Every other byte is kept.
+// When parse reads an empty repo key, that line (the last repo line, which parse reads) gets the repo at
+// its end, before its line ending (Q71). Unchanged when parse reads a non-empty repo, or there is no repo.
+// Every other byte is kept.
 export function withRepo(bytes, repo) {
   if (!repo) return bytes;
   const s = bytes.toString("latin1");
@@ -107,22 +113,26 @@ export function withRepo(bytes, repo) {
   const insert = (at, text) => Buffer.concat([bytes.subarray(0, at), Buffer.from(text, "utf8"), bytes.subarray(at)]);
   if (!fm) return insert(bom, `---${fileEol}repo: ${repo}${fileEol}---${fileEol}`);
   const body = fm.lines.slice(1, fm.close);
-  if (body.some((l) => keyOf(l.text) === "repo")) return bytes;
+  const has = body.findLast((l) => keyOf(l.text)?.key === "repo");
+  if (has) return keyOf(has.text).value ? bytes : insert(has.end, fill(has.text, repo));
   // After the type: line, else after the last line of the front matter (the opening --- when it is empty).
-  const after = body.find((l) => keyOf(l.text) === "type") ?? fm.lines[fm.close - 1];
-  const eol = after.eol || (fm.lines.find((l) => l.eol)?.eol ?? fileEol);
-  return after.eol ? insert(after.end + after.eol.length, `repo: ${repo}${eol}`) : insert(after.end, `${eol}repo: ${repo}`);
+  const after = body.find((l) => keyOf(l.text)?.key === "type") ?? fm.lines[fm.close - 1];
+  if (after.eol) return insert(after.end + after.eol.length, `repo: ${repo}${after.eol}`);
+  // The file's last line: a "\n" after a lone CR there would join it into "\r\n" and change that line.
+  const eol = after.text.endsWith("\r") ? "\r\n" : fm.lines.find((l) => l.eol)?.eol ?? fileEol;
+  return insert(after.end, `${eol}repo: ${repo}`);
 }
 
 // Whether copy is source with only a repo: <repo> line added, checked with the reader, not withRepo:
 // parse(copy) reads the source's front matter plus repo, every Item row is the same bytes, and the copy
 // is the source with one run of bytes added, which is "repo: <repo>" and its line ending, or a new front
-// matter holding only it. -> null when it is, else why not.
+// matter holding only it, or, when parse reads an empty repo in the source, the repo at the end of an
+// empty repo: line (Q71). -> null when it is, else why not.
 export function repoAdded(source, copy, repo) {
   if (!repo) return same(source, copy) ? null : "differs";
   const a = parse(source.toString("utf8"), ""), b = parse(copy.toString("utf8"), "");
   const want = { ...a.front, repo: repo.trim() };
-  if (a.front.repo != null) return same(source, copy) ? null : "differs";
+  if (a.front.repo) return same(source, copy) ? null : "differs";
   const keys = (o) => JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
   if (keys(b.front) !== keys(want)) return `its front matter reads ${JSON.stringify(b.front)}, not the source's with repo: ${repo}`;
   // The file's BOM stays first, so a row on the source's first line loses it in the copy.
@@ -136,6 +146,17 @@ export function repoAdded(source, copy, repo) {
   while (pre < source.length && source[pre] === copy[pre]) pre++;
   let post = 0;
   while (post < source.length && source[source.length - 1 - post] === copy[copy.length - 1 - post]) post++;
+  if (a.front.repo === "") {
+    // Q71: the repo at the end of the empty repo: line's text, before its line ending.
+    for (let at = source.length - post; at <= pre; at++) {
+      const rest = source.subarray(at, at + 2).toString("latin1");
+      if (at < source.length && rest[0] !== "\n" && rest !== "\r\n") continue;
+      const text = source.subarray(at ? source.lastIndexOf(10, at - 1) + 1 : 0, at).toString("utf8");
+      const k = keyOf(text);
+      if (k?.key === "repo" && !k.value && copy.subarray(at, at + added).toString("utf8") === fill(text, repo)) return null;
+    }
+    return "differs";
+  }
   const ok = new Set([`repo: ${repo}\n`, `repo: ${repo}\r\n`, `\nrepo: ${repo}`, `\r\nrepo: ${repo}`,
     `---\nrepo: ${repo}\n---\n`, `---\r\nrepo: ${repo}\r\n---\r\n`]);
   for (let at = source.length - post; at <= pre; at++) {
@@ -151,7 +172,9 @@ const readOr = (fs, p) => (fs.kind(p) === "file" ? fs.read(p) : null);
 // belongs to (its repo folder, or a flat Register's repo:), or null.
 // -> { ticket, from, to, source, target, sourceRel, targetRel, dirs, files: [{ path, size }], total,
 //      skipped, register, links: [{ evidence, codes, state, path }], inbound: [{ note, link }],
-//      state: "new" | "partial" | "same" | "differs", differs: [path], stop: message | null }
+//      state: "new" | "partial" | "same" | "differs", differs: [path], stop: message | null,
+//      filled: the Register's empty repo: is filled rather than a line added (Q71),
+//      clash: message when another target folder holds the ticket's id (Q68), else null }
 export function plan(fs, { ticket, from, to, folder, repo }) {
   const name = slash(folder).split("/").at(-1);
   const target = join(to.docs, name);
@@ -210,26 +233,33 @@ export function plan(fs, { ticket, from, to, folder, repo }) {
     }
     state = differs.length ? "differs" : missing || tree.dirs.some((d) => fs.kind(at(target, d)) !== "dir") ? "partial" : "same";
   }
+  // Another folder in the target with the ticket's id: a long id clashes always. A short id counts by
+  // repo: (D6), so it clashes when its repo: is this one or it has none (no Register, no repo: line, or
+  // an empty one): D6 could not tell the two apart (Q68).
+  let clash = null;
+  if (fs.kind(to.docs) === "dir") {
+    const short = ticket.length <= 3;
+    const repoIn = (dir) => { const reg = readOr(fs, join(dir, REGISTER)); return (reg && parse(reg.toString("utf8"), "").front.repo) || null; };
+    const others = fs.list(to.docs)
+      .filter((e) => e.kind === "dir" && e.name !== name && TICKET_FOLDER.exec(e.name)?.[1] === ticket)
+      .map((e) => ({ path: join(to.docs, e.name), repo: short ? repoIn(join(to.docs, e.name)) : null }))
+      .filter((o) => !short || o.repo == null || o.repo === repo);
+    if (others.length) {
+      clash = short
+        ? `${to.name} already has a folder for ${ticket} with ${repo ? `repo: ${repo} or ` : ""}no repo:, so the two could not be told apart:\n${others.map((o) => `${o.path}  (${o.repo == null ? "no repo:" : `repo: ${o.repo}`})`).join("\n")}`
+        : `${to.name} already has a folder for ${ticket}:\n${others.map((o) => o.path).join("\n")}`;
+    }
+  }
   let stop = null;
   if (sourceRel == null) stop = `${folder} is not inside ${from.name}'s vault ${from.vault}`;
   else if (fs.kind(to.docs) !== "dir") stop = `${to.name}'s docs folder ${to.docs} does not exist`;
   else if (state === "differs") stop = `${target} exists and differs from the source:\n${[...new Set(differs)].join("\n")}`;
-  else {
-    const short = ticket.length <= 3;
-    const others = fs.list(to.docs)
-      .filter((e) => e.kind === "dir" && e.name !== name && TICKET_FOLDER.exec(e.name)?.[1] === ticket)
-      .filter((e) => {
-        if (!short) return true;
-        const reg = readOr(fs, join(to.docs, e.name, REGISTER));
-        return reg != null && parse(reg.toString("utf8"), "").front.repo === repo;
-      })
-      .map((e) => join(to.docs, e.name));
-    if (others.length) stop = `${to.name} already has a folder for ${ticket}${short ? ` with repo: ${repo}` : ""}:\n${others.join("\n")}`;
-  }
+  else stop = clash;
   return {
     ticket, from, to, source: folder, target, sourceRel, targetRel: relTo(to.vault, target), dirs: tree.dirs, files,
     total: files.reduce((n, f) => n + f.size, 0), skipped: tree.links, register, repo: register && !same(register, fs.read(at(folder, REGISTER))) ? repo : null,
-    links, inbound, state, differs: [...new Set(differs)], stop,
+    filled: !!register && parse(fs.read(at(folder, REGISTER)).toString("utf8"), "").front.repo === "" && !same(register, fs.read(at(folder, REGISTER))),
+    links, inbound, state, differs: [...new Set(differs)], stop, clash,
   };
 }
 

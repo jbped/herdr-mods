@@ -132,13 +132,17 @@ function readStatus(cell) {
 // A cell as shown: the escapes a written cell may hold (\| \` \[ \\) without their backslash.
 const unescape = (s) => s.replace(/\\([|`[\\])/g, "$1");
 
+// A front matter line parse reads as `key: value`: the whole line must match, so a value holding a lone
+// CR, U+2028 or U+2029 (which . does not match) makes no key. m[1] the key, m[2].trim() the value.
+export const FRONT_LINE = /^([A-Za-z_][\w-]*):\s*(.*)$/;
+
 // The front matter's simple `key: value` lines.
 function frontMatter(lines) {
   const out = {};
   if (lines[0]?.trim() !== "---") return out;
   for (let i = 1; i < lines.length; i++) {
     if (lines[i].trim() === "---") break;
-    const m = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(lines[i]);
+    const m = FRONT_LINE.exec(lines[i]);
     if (m) out[m[1]] = m[2].trim();
   }
   return out;
