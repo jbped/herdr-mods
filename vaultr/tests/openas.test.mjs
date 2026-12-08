@@ -1,0 +1,203 @@
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { state, ran, overlays, closed } from "./herdr-shim.mjs";
+import { openAs, setOpenAs, openAsOption, OPEN_AS, onOpenAsChange, claimSlot, isLauncher } from "../mods/vaultr/kit/open-as.js";
+import { paneIn, keyAction } from "../mods/vaultr/openpane.js";
+
+const vaultr = (pane, tab, focused = false) => ({ pane, tab, focused, mod: "vaultr" });
+const term = (pane, tab, focused = false) => ({ pane, tab, focused });
+const how = (open = null) => ({ name: "Vault", dialog: (o) => ({ mod: "vaultr", kind: "dialog", props: { dialog: true, slot: "dialog", ...(o ? { open: o } : {}) } }), open: () => open, say: () => {} });
+
+beforeEach(() => {
+  state.shared = {}; state.props = null; state.panes = []; state.focused = null; state.spaces = [];
+  ran.length = 0; overlays.length = 0; closed.length = 0;
+});
+
+test("open as: missing or unknown is the dialog", () => {
+  assert.equal(openAs("vaultr"), "dialog");
+  for (const v of ["side", true, 3, null]) { state.shared["vaultr.open-as"] = v; assert.equal(openAs("vaultr"), "dialog"); }
+});
+
+test("open as: setOpenAs then openAs reads it back", () => {
+  for (const c of ["tab", "pane", "dialog"]) { setOpenAs("vaultr", c); assert.equal(openAs("vaultr"), c); }
+  setOpenAs("vaultr", "nonsense");
+  assert.equal(openAs("vaultr"), "dialog");
+});
+
+test("open as: the option row carries the current value and the three choices", () => {
+  setOpenAs("vaultr", "pane");
+  const o = openAsOption("vaultr");
+  assert.equal(o.id, OPEN_AS);
+  assert.equal(o.label, "Open as");
+  assert.equal(o.value, "pane");
+  assert.deepEqual(o.choices.map((c) => c.value), ["dialog", "tab", "pane"]);
+  assert.deepEqual(o.choices.map((c) => c.label), ["Dialog", "Tab", "Pane"]);
+});
+
+test("openpane: paneIn skips an unslotted Vaultr pane in the same tab", () => {
+  const all = [term("p1", "a"), vaultr("p2", "a"), vaultr("p3", "a")];
+  assert.equal(paneIn(all, "vaultr", "a", {}), null);
+  assert.equal(paneIn(all, "vaultr", "a", { "pane:a": { pane: "p3", tab: "a" } })?.pane, "p3");
+  assert.equal(paneIn(all, "vaultr", "b", { "pane:a": { pane: "p3", tab: "a" } }), null);
+});
+
+test("openpane: the key splits, goes to the slotted pane, or goes back", () => {
+  const slots = { "pane:a": { pane: "p2", tab: "a" } };
+  assert.deepEqual(keyAction([term("p1", "a", true), vaultr("p9", "a")], "vaultr", { tab: "a", pane: "p1" }, null, slots), { do: "split" });
+  assert.deepEqual(keyAction([term("p1", "a", true), vaultr("p2", "a")], "vaultr", { tab: "a", pane: "p1" }, null, slots), { do: "focus", pane: "p2" });
+  assert.deepEqual(keyAction([term("p1", "a"), vaultr("p2", "a", true)], "vaultr", { tab: "a", pane: "p2" }, "p1", slots), { do: "back", to: "p1" });
+});
+
+test("open as: a change in an unslotted copy is saved and moves nothing", () => {
+  state.props = { tab: true };
+  onOpenAsChange("vaultr", OPEN_AS, "pane", how());
+  assert.equal(openAs("vaultr"), "pane");
+  assert.deepEqual(ran, []);
+  assert.deepEqual(overlays, []);
+});
+
+test("open as: dialog to tab opens the tab in this space with the note, then closes the dialog", () => {
+  state.props = { overlay: "o1", dialog: true, slot: "dialog" };
+  state.shared["vaultr.dialog"] = { overlay: "o1", seen: 0 };
+  state.focused = { space: "s1", tab: "t1", pane: "p1" };
+  const open = { vault: "C:/v", note: "a.md" };
+  onOpenAsChange("vaultr", OPEN_AS, "tab", how(open));
+  assert.deepEqual(ran, [{ name: "tab.new", args: { name: "Vault", mod: "vaultr", space: "s1", props: { tab: true, slot: "tab:s1", open } } }]);
+  assert.deepEqual(closed, ["o1"]);
+  assert.equal(state.shared["vaultr.dialog"], null);
+  assert.deepEqual(state.shared["vaultr.back"], { space: "s1", tab: "t1", pane: "p1" });
+});
+
+test("open as: dialog to pane splits the pane under the dialog, then closes the dialog", () => {
+  state.props = { overlay: "o1", dialog: true, slot: "dialog" };
+  state.focused = { space: "s1", tab: "t1", pane: "p1" };
+  state.panes = [term("p1", "t1", true)];
+  onOpenAsChange("vaultr", OPEN_AS, "pane", how(null));
+  assert.deepEqual(ran, [{ name: "pane.split", args: { pane: "p1", direction: "right", mod: "vaultr", props: { pane: true, slot: "pane:t1" } } }]);
+  assert.deepEqual(closed, ["o1"]);
+});
+
+test("open as: dialog to a tab that exists shows it and sends it the note", () => {
+  state.props = { overlay: "o1", dialog: true, slot: "dialog" };
+  state.focused = { space: "s1", tab: "t1", pane: "p1" };
+  state.panes = [term("p1", "t1", true), vaultr("v1", "t9")];
+  state.shared["vaultr.slots"] = { "tab:s1": { pane: "v1", tab: "t9" } };
+  state.spaces = [{ id: "s1", tabs: [{ id: "t1" }, { id: "t9" }] }];
+  state.shared["vaultr.goto"] = { n: 4 };
+  const open = { vault: "C:/v", note: "a.md" };
+  onOpenAsChange("vaultr", OPEN_AS, "tab", how(open));
+  assert.deepEqual(ran.map((r) => r.name), ["tab.select", "vaultr.focus"]);
+  assert.deepEqual(state.shared["vaultr.goto"], { slot: "tab:s1", ...open, n: 5 });
+  assert.deepEqual(closed, ["o1"]);
+});
+
+test("open as: tab to dialog opens the dialog, then goes back and closes the tab", () => {
+  state.props = { tab: true, slot: "tab:s1" };
+  state.focused = { space: "s1", tab: "t9", pane: "v1" };
+  state.panes = [term("p1", "t1"), vaultr("v1", "t9", true)];
+  state.spaces = [{ id: "s1", tabs: [{ id: "t1" }, { id: "t9" }] }];
+  state.shared["vaultr.slots"] = { "tab:s1": { pane: "v1", tab: "t9" } };
+  state.shared["vaultr.back"] = { space: "s1", tab: "t1", pane: "p1" };
+  const open = { vault: "C:/v", note: "a.md" };
+  onOpenAsChange("vaultr", OPEN_AS, "dialog", how(open));
+  assert.equal(overlays.length, 1);
+  assert.deepEqual(overlays[0].props, { dialog: true, slot: "dialog", open });
+  assert.deepEqual(ran, [{ name: "tab.select", args: { id: "t1" } }, { name: "tab.close", args: { id: "t9", confirmed: true } }]);
+});
+
+test("open as: tab to pane goes back, splits the pane you came from, and closes the tab", () => {
+  state.props = { tab: true, slot: "tab:s1" };
+  state.focused = { space: "s1", tab: "t9", pane: "v1" };
+  state.panes = [term("p1", "t1"), vaultr("v1", "t9", true)];
+  state.spaces = [{ id: "s1", tabs: [{ id: "t1" }, { id: "t9" }] }];
+  state.shared["vaultr.slots"] = { "tab:s1": { pane: "v1", tab: "t9" } };
+  state.shared["vaultr.back"] = { space: "s1", tab: "t1", pane: "p1" };
+  onOpenAsChange("vaultr", OPEN_AS, "pane", how(null));
+  assert.deepEqual(ran, [
+    { name: "tab.select", args: { id: "t1" } },
+    { name: "pane.split", args: { pane: "p1", direction: "right", mod: "vaultr", props: { pane: true, slot: "pane:t1" } } },
+    { name: "tab.close", args: { id: "t9", confirmed: true } },
+  ]);
+});
+
+test("open as: tab to pane with no tab to go back to stays and says so", () => {
+  state.props = { tab: true, slot: "tab:s1" };
+  state.focused = { space: "s1", tab: "t9", pane: "v1" };
+  state.panes = [vaultr("v1", "t9", true)];
+  state.spaces = [{ id: "s1", tabs: [{ id: "t9" }] }];
+  state.shared["vaultr.slots"] = { "tab:s1": { pane: "v1", tab: "t9" } };
+  const said = [];
+  onOpenAsChange("vaultr", OPEN_AS, "pane", { ...how(), say: (t) => said.push(t) });
+  assert.deepEqual(ran, []);
+  assert.equal(said.length, 1);
+  assert.equal(openAs("vaultr"), "pane");
+});
+
+test("open as: pane to dialog opens the dialog, then closes the pane and gives the keyboard back", () => {
+  state.props = { pane: true, slot: "pane:t1" };
+  state.focused = { space: "s1", tab: "t1", pane: "v2" };
+  state.panes = [term("p1", "t1"), vaultr("v2", "t1", true)];
+  state.shared["vaultr.slots"] = { "pane:t1": { pane: "v2", tab: "t1" } };
+  state.shared["vaultr.pane-back"] = "p1";
+  onOpenAsChange("vaultr", OPEN_AS, "dialog", how(null));
+  assert.equal(overlays.length, 1);
+  assert.deepEqual(ran, [{ name: "pane.close", args: { pane: "v2" } }, { name: "pane.focus", args: { pane: "p1" } }]);
+});
+
+test("open as: pane to tab opens the tab, then closes the pane without moving back", () => {
+  state.props = { pane: true, slot: "pane:t1" };
+  state.focused = { space: "s1", tab: "t1", pane: "v2" };
+  state.panes = [term("p1", "t1"), vaultr("v2", "t1", true)];
+  state.shared["vaultr.slots"] = { "pane:t1": { pane: "v2", tab: "t1" } };
+  state.shared["vaultr.pane-back"] = "p1";
+  onOpenAsChange("vaultr", OPEN_AS, "tab", how(null));
+  assert.deepEqual(ran, [
+    { name: "tab.new", args: { name: "Vault", mod: "vaultr", space: "s1", props: { tab: true, slot: "tab:s1" } } },
+    { name: "pane.close", args: { pane: "v2" } },
+  ]);
+  assert.deepEqual(state.shared["vaultr.back"], { space: "s1", tab: "t1", pane: "p1" });
+});
+
+test("open as: a copy claims its slot from the focused pane and drops stale ones", () => {
+  state.focused = { space: "s1", tab: "t1", pane: "v2" };
+  state.panes = [term("p1", "t1"), vaultr("v2", "t1", true)];
+  state.shared["vaultr.slots"] = { "tab:s9": { pane: "gone", tab: "t8" } };
+  assert.equal(claimSlot("vaultr", "pane:t1"), true);
+  assert.deepEqual(state.shared["vaultr.slots"], { "pane:t1": { pane: "v2", tab: "t1" } });
+});
+
+test("open as: a slot is not claimed when the focused pane is not Vaultr's in that place", () => {
+  state.focused = { space: "s1", tab: "t1", pane: "p1" };
+  state.panes = [term("p1", "t1", true), vaultr("v2", "t1")];
+  assert.equal(claimSlot("vaultr", "pane:t1"), false);
+  state.focused = { space: "s1", tab: "t2", pane: "v2" };
+  state.panes = [vaultr("v2", "t2", true)];
+  assert.equal(claimSlot("vaultr", "pane:t1"), false);
+});
+
+test("open as: a pane another slot holds is not claimed (the old copy of a move is still focused)", () => {
+  state.focused = { space: "s1", tab: "t1", pane: "v2" };
+  state.panes = [term("p1", "t1"), vaultr("v2", "t1", true)];
+  state.shared["vaultr.slots"] = { "pane:t1": { pane: "v2", tab: "t1" } };
+  assert.equal(claimSlot("vaultr", "tab:s1"), false);
+  assert.deepEqual(state.shared["vaultr.slots"], { "pane:t1": { pane: "v2", tab: "t1" } });
+});
+
+test("open as: a tab slot takes only a pane alone in its tab", () => {
+  state.focused = { space: "s1", tab: "t1", pane: "v2" };
+  state.panes = [term("p1", "t1"), vaultr("v2", "t1", true)];
+  assert.equal(claimSlot("vaultr", "tab:s1"), false);
+  state.panes = [term("p1", "t1"), vaultr("v2", "t9", true)];
+  state.focused = { space: "s1", tab: "t9", pane: "v2" };
+  assert.equal(claimSlot("vaultr", "tab:s1"), true);
+  assert.deepEqual(state.shared["vaultr.slots"], { "tab:s1": { pane: "v2", tab: "t9" } });
+});
+
+test("open as: the launcher is an overlay copy without the dialog prop", () => {
+  state.props = { overlay: "o1" };
+  assert.equal(isLauncher(), true);
+  state.props = { overlay: "o1", dialog: true };
+  assert.equal(isLauncher(), false);
+  state.props = { pane: true };
+  assert.equal(isLauncher(), false);
+});
