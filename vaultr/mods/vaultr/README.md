@@ -29,17 +29,17 @@ One copy can read a different vault through its props: `{ "vault": "<folder>", "
 Ctrl-click (Cmd-click on macOS) a path to a `.md` file in a Herdr terminal and it opens in Vaultr at that note, where Open as says (Settings): the dialog, the Vaultr Tab of the space you clicked in, or a Vaultr Pane beside the terminal you clicked in. `mod.json` declares the rule `{ "kind": "file", "pattern": "(?i)\\.md$" }`, and `link.js` answers the click.
 
 - The first time Herdr sees the rule on a layout of your own, it adds `vaultr` to that layout's root `link_handlers`. Herdr tries the mods in that list in order. When another mod also takes `.md`, put `vaultr` first to have Vaultr open them, or remove it from the list to stop.
-- A note inside a saved vault opens in that vault. With vaults inside each other, the deepest wins. The vault is that copy's own: other copies keep theirs.
+- A note inside a saved vault opens in that vault. With vaults inside each other, the deepest wins. The vault is that copy's own, also when it is the vault the other copies show: switching the vault in another copy does not move it. `]`, `[` or picking a vault in that copy go back to the shared one.
 - Any other note opens as a **Temporary Vault**: the nearest folder above it that holds `.obsidian/`, up to your home folder, else the note's own folder. The tree, search, links, images and backlinks work across it. It is not added to your vaults, and Vaultr remembers nothing about it (no last note, no open folders).
 - The footer shows a "Temporary" chip after its name. Its tooltip says whether a `.obsidian/` folder chose it. Click it, or "vaults", and the vaults form opens with the folder filled in: `enter` or Add saves it, and the note stays on screen. `]`, `[` and picking a vault leave it.
-- A Temporary Vault lists at most 5,000 files. Past that the chip reads "Temporary · first 5,000 files" and a strip says the list is cut. Links to notes left out may not open, and backlinks cover the listed notes only.
-- `plan.md:40` opens at the heading at or before line 40 (frontmatter lines count). The column is ignored.
+- A Temporary Vault lists at most 5,000 files, and stops reading there, in WSL's own files too. Past that the chip reads "Temporary · first 5,000 files" and a strip says the list is cut. Links to notes left out may not open, and backlinks cover the listed notes only.
+- `plan.md:40` opens at the heading at or before line 40 (frontmatter lines count), that heading even when an earlier one has the same text. The column is ignored.
 - A note in a folder Vaultr skips (a dot folder, `node_modules`) still shows, with the line "<name> is in a folder Vaultr does not list."
 - A click reuses the Vaultr that Vaultr already opened there: the open dialog, the space's Vaultr Tab, or the tab's Vaultr Pane. It shows the clicked note instead of another opening, takes the keyboard, and `backspace` goes back to the note before. A note in another vault starts a new history. The copy takes its link through shared state `vaultr.goto`.
-- With no Vaultr there yet, the tab opens in the space you clicked in, and the pane opens to the right of the pane you clicked in. `ctrl-shift-y` from it goes back to that tab or pane. When the pane cannot be split, a toast says "Vaultr could not open a pane here".
+- With no Vaultr there yet, the tab opens in the space you clicked in, and the pane opens to the right of the pane you clicked in. `ctrl-shift-y` from it goes back to that tab or pane. When the pane cannot be split, a toast titled "Vaultr could not open a pane here" says why.
 - Herdr closes the dialog on a click outside it, so with Dialog chosen each click opens a new dialog. The reuse is for the tab and the pane.
-- A path on another machine, or one that is not there: a toast, and nothing opens. A note outside the folder Vaultr may read (your home folder, in WSL mode your Windows home or WSL's own files): a toast, and the note opens in its own app as before.
-- Herdr turns forward-slash and relative paths into links. Backslash paths (`C:\x\plan.md`) and bare file names are not links.
+- A path on another machine, or one that is not there: a toast, and nothing opens. A note outside the folder Vaultr may read (your home folder, in WSL mode your Windows home or WSL's own files): a toast that names that folder, and the note opens in its own app as before.
+- Herdr turns forward-slash and relative paths into links. Backslash paths (`C:\x\plan.md`) and bare file names are not links. `./` and `../` in a path are followed, so `../vault/plan.md` opens in the saved vault `vault`.
 
 ## Where it opens
 
@@ -79,9 +79,9 @@ Each place, for the key:
 - **Tab**: the key goes to the space's Vaultr Tab, making it the first time, and from it back to the tab you came from. Each space has its own Vaultr Tab.
 - **Pane**: the key splits the focused pane with a Vaultr Pane at its right the first time, then moves the keyboard to it, and from it back to the pane you came from. Each tab has its own Vaultr Pane.
 
-`q` closes the dialog, the Vaultr Tab or the Vaultr Pane, and gives the keyboard back to the tab or pane you came from. `escape` in a tab or pane steps back (settings, search) and never closes it.
+`q` closes the dialog, the Vaultr Tab or the Vaultr Pane, and gives the keyboard back to the tab or pane you came from. It does nothing in the vaults form, or in a copy opened from the palette's tab and pane entries or a layout block. `escape` in a tab or pane steps back (settings, search, the list of a narrow Vaultr) and never closes it.
 
-Changing Open as while Vaultr shows in a dialog, its tab or its pane moves it at once, on the same note: the new place opens, then the old one closes. From a tab to a pane, the pane opens beside the pane you came from, in the tab you came from. A copy opened from the palette's tab and pane entries, or a layout block, only saves the choice.
+Changing Open as while Vaultr shows in a dialog, its tab or its pane moves it at once, on the same note: the new place opens, then the old one closes. From a tab to a pane, the pane opens beside the pane you came from, in the tab you came from. When the new place cannot open, a toast titled by what failed says why, and Open as and Vaultr stay as they were. A copy opened from the palette's tab and pane entries, or a layout block, only saves the choice.
 
 The settings are kept in Herdr's shared state, so every copy reads the same ones:
 
@@ -116,8 +116,8 @@ The keys work while Vaultr has the keyboard: click it, or move onto it with `pan
 | `o` | open the note in Obsidian |
 | `ctrl-r` | read the vault again, also from the search box |
 | `,` | open or close the settings |
-| `q` | close the dialog, or the Vaultr Tab or Vaultr Pane |
-| `escape` | close the settings, leave the search box, or clear the search |
+| `q` | close the dialog, or the Vaultr Tab or Vaultr Pane. Nothing in the vaults form or a copy the palette opened |
+| `escape` | close the settings, leave the search box, clear the search, or hide the list of a narrow Vaultr, in that order |
 
 In the search box, `down` and `up` move through the results and `enter` opens the selected one, or the first.
 
