@@ -193,3 +193,35 @@ test("property: vault + note give back the file, in Windows and WSL mode", () =>
     }
   }
 });
+
+// In Linux a leading "//" is "/". Herdr joining a link at a root folder doubles the separator (re-review RF15).
+test("WSL mode: a leading // is / unless it names a distro", () => {
+  const saved = ["/home/me/notes"];
+  const want = open("/home/me/notes", "a.md", false);
+  assert.deepEqual(linkTarget(WSL, file("//home/me/notes/a.md"), HERE, saved), want);
+  assert.deepEqual(linkTarget(WSL, file("\\\\wsl.localhost\\Ubuntu\\\\home\\me\\notes\\a.md"), HERE, saved), want);
+  assert.deepEqual(linkTarget(WSL, file("//./home/me/notes/a.md"), HERE, saved), want);
+  assert.deepEqual(linkTarget(WSL, file("//wsl$/Ubuntu//home/me/./notes/a.md"), HERE, saved), want);
+  assert.deepEqual(linkTarget(WSL, file("//wsl.localhost/Debian//srv/./n/../a.md"), HERE, []),
+    open("//wsl.localhost/Debian/srv", "a.md", true), "another distro keeps its root");
+});
+
+test("each form joined at a root folder matches its vault, in both modes", () => {
+  const rel = ["a.md", "./a.md", "x/../a.md", "../a.md"];
+  const roots = [
+    [WSL, "/", "home/me/notes", ["/home/me/notes", "//wsl.localhost/Ubuntu/home/me/notes"]],
+    [WSL, "\\\\wsl.localhost\\Ubuntu\\", "home\\me\\notes", ["/home/me/notes", "//wsl.localhost/Ubuntu/home/me/notes"]],
+    [WSL, "C:\\", "Users\\x\\vault", ["C:/Users/x/vault", "/mnt/c/Users/x/vault"]],
+    [WIN, "C:\\", "Users\\x\\vault", ["C:/Users/x/vault"]],
+    [WIN, "\\\\wsl.localhost\\Ubuntu\\", "home\\me\\notes", ["//wsl.localhost/Ubuntu/home/me/notes"]],
+  ];
+  for (const [env, root, folder, vaults] of roots) {
+    for (const r of rel) {
+      const dirs = r.startsWith("../") ? `${folder}\\sub\\` : `${folder}\\`;
+      for (const sep of ["", "\\", "/"]) {
+        const path = `${root}${sep}${dirs}${r}`.replace(/\\/g, env === WSL && root === "/" ? "/" : "\\");
+        for (const v of vaults) assert.deepEqual(linkTarget(env, file(path), HERE, [v]), open(v, "a.md", false), `${path} in ${v}`);
+      }
+    }
+  }
+});
