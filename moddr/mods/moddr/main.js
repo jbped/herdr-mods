@@ -22,7 +22,7 @@ import { SEARCH, parseSource, resolve, sourceUrl, state } from "./track.js";
 import { Ctx, SUMMARY, busyElsewhere, io, settings as settings_ } from "./engine.js";
 import { backups, openDrift, restore, update } from "./update.js";
 import { openUrl } from "./store.js";
-import { batchSettled, beatDue, stoppedBatch } from "./guard.js";
+import { batchSettled, beatDue, stoppedBatch, within } from "./guard.js";
 import { accept, active, ask, badgeTip, defer, listOpen, orphaned, rowView, stepText, sweep, takeBack, toast } from "./handoff.js";
 
 const HALF_PAGE = 6;
@@ -42,6 +42,7 @@ const WORK = "moddr.work"; // shared: the one job, queued, running or ended (han
 const BADGE = "moddr.badge"; // shared: { id, at } a badge copy is in the layout
 const OPEN = "moddr.open"; // shared: { id, beat } a dialog copy is open
 const TICK = 1000; // the badge looks for a job this often
+const SIGN_IN_LIMIT = 20e3; // gh auth token (Herdr stops it at 10 s)
 const ENDED = new Set(["done", "failed", "stopped"]);
 /** A timer for the deadlines, on the task's own cx. */
 const waiter = (cx) => (ms) => new Promise((done) => cx.timer.after(ms, () => done()));
@@ -221,6 +222,7 @@ export default class Moddr extends View {
 
   /** Changes the record of the badge's job and shares it, beaten now. */
   setJob(change) {
+    if (this.closed) return;
     this.job = { ...this.job, ...change, beat: Date.now() };
     setShared(WORK, this.job);
   }
@@ -236,6 +238,8 @@ export default class Moddr extends View {
       // The saved entry, not the dialog's copy of it.
       await this.ctx.load();
       const e = this.ctx.entry(name);
+      // Signed in, for the check after it: the badge signs in only before a refresh.
+      if (this.ctx.gh === null) await within(this.ctx.signIn(), SIGN_IN_LIMIT, wait, "gh").catch(() => {});
       const onStep = (step) => {
         const change = { step };
         if (/^(Writing|Removing) /.test(step) && !this.job.files) change.files = true;
@@ -280,6 +284,7 @@ export default class Moddr extends View {
 
   /** Changes the record of the work in hand and shares it, beaten now. null: the work ended. */
   setWork(change) {
+    if (this.closed) return;
     this.work = change === null ? null : { ...this.work, ...change, beat: Date.now() };
     setShared(WORK, this.work);
   }
@@ -320,8 +325,10 @@ export default class Moddr extends View {
 
   /** Herdr's last call when a copy closes. The dialog: work it runs stops here, so say so in the
    *  record; a result it has shown goes; a request still queued is left for the badge. The badge:
-   *  its job stops, and its hint goes. Both take back their running mark. */
+   *  its job stops, and its hint goes. Both take back their running mark. Herdr lets the copy's
+   *  tasks run on for up to 250 ms after this: closed keeps them from writing the record again. */
   async close() {
+    this.closed = true;
     if (this.ctx.running) this.ctx.unmark();
     const w = shared(WORK);
     const now = Date.now();
