@@ -234,3 +234,13 @@ test("writePlan writes changed files with main.js last and removes the gone ones
   assert.deepEqual(writePlan(have, want), { write: ["icons/new.svg", "a.js", "util.js", "mod.json", "main.js"], remove: ["old.svg"] });
   assert.deepEqual(writePlan(want, want), { write: [], remove: [] });
 });
+
+test("check: a GitHub deadline keeps its own message", async () => {
+  const fetch = async () => { throw new Error("GitHub did not answer in 30 s"); };
+  await assert.rejects(check({ fetch, files: async () => ({}) }, "m", { source: { owner: "o", repo: "r" } }), { message: "GitHub did not answer in 30 s" });
+});
+
+test("check: a failed request still reads as GitHub could not be reached", async () => {
+  const fetch = async () => { throw new TypeError("fetch failed"); };
+  await assert.rejects(check({ fetch, files: async () => ({}) }, "m", { source: { owner: "o", repo: "r" } }), { message: "GitHub could not be reached" });
+});

@@ -20,7 +20,7 @@ import { SEARCH, parseSource, resolve, sourceUrl, state } from "./track.js";
 import { Ctx, SUMMARY, busyElsewhere, io, settings as settings_ } from "./engine.js";
 import { backups, openDrift, restore, update } from "./update.js";
 import { openUrl } from "./store.js";
-import { BEAT, leftWork, stoppedBatch, stoppedText } from "./guard.js";
+import { BEAT, batchSettled, beatDue, leftWork, stoppedBatch, stoppedText } from "./guard.js";
 
 const HALF_PAGE = 6;
 const SHOWN_COMMITS = 8;
@@ -172,13 +172,19 @@ export default class Moddr extends View {
     cx.timer.every(BADGE_POLL, (cx) => tick(cx));
     // Beats this copy's mark while it refreshes, and drops the spinner when another copy's mark
     // stops beating. Runs while hidden too: a refresh does.
+    // An exception to CODING_STANDARDS rule 6 (timers stop while hidden): a hidden copy still
+    // refreshes, and a mark that stops beating reads as a copy that went away, so the beat
+    // cannot pause with the window.
     cx.timer.every(BEAT, (cx) => this.pulse(cx));
   }
 
-  /** Beats this copy's marks, and redraws when another copy's refresh starts or goes stale. */
+  /** Beats this copy's marks, and redraws when another copy's refresh starts or goes stale.
+   *  An exception to CODING_STANDARDS rule 5 (shared state is read in render, never polled):
+   *  another copy's mark goes stale with time, not with a change of moddr.running, so no
+   *  setShared wakes render then. The poll is what redraws when it does. */
   pulse(cx) {
     const now = Date.now();
-    if (now - this.beatAt >= BEAT) {
+    if (beatDue(this.beatAt, now)) {
       this.beatAt = now;
       this.ctx.beat();
       if (this.work) this.setWork({});
@@ -291,6 +297,8 @@ export default class Moddr extends View {
         } catch (err) {
           this.batch.failed.push([name, String(err?.message ?? err)]);
         }
+        // Settled: a close from here on reports this mod as it ended, not as stopped.
+        this.setWork(batchSettled(i, this.batch.failed));
         this.op = null;
         this.saved[name] = await backups(name);
         if (e?.source) this.checkOne(name, cx);
