@@ -4,9 +4,17 @@
 // The vault folder is shared state ("vaultr.vault"), one of the saved vaults ("vaultr.vaults"),
 // or props { vault, note? } for one copy. A terminal link (link.js) gives the dialog a Link Vault
 // of its own: props { open } for a new dialog, shared "vaultr.goto" for the open one.
+// The key (mod.open:vaultr) opens a tiny launcher copy that opens or toggles Vaultr where the
+// settings say, a dialog, a tab or a pane (kit/open-as.js), and closes. Copies Vaultr opens
+// itself carry props.slot ("dialog", "tab:<space>", "pane:<tab>"): only those are reused,
+// moved by the settings, or closed by q.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input, ScrollHandle } from "gpui-base";
-import { props, theme, window, appHome, watchFolder, checking, nextCommand, shared, setShared, pickFolder, closeOverlay } from "herdr";
+import { props, theme, window, appHome, watchFolder, checking, nextCommand, shared, setShared, pickFolder, closeOverlay, notify, focused } from "herdr";
+import { Shortcuts } from "./kit/shortcuts.js";
+import { isLauncher, launch, sharedStorage, openAsOption, onOpenAsChange, claimSlot, releaseSlot, closeTab } from "./kit/open-as.js";
+import { closePane } from "./openpane.js";
+import { slotOf } from "./place.js";
 import { splitFrontmatter, transform, parseLink, linkTargets, splitTarget, headingKey, headingAtLine, isImage } from "./md.js";
 import { slash, base, stem, isNote, order, ancestors, makeIndex, resolve, rows, vaultKey, vaultList, nextVault, unlisted } from "./vault.js";
 import { openExternal, openInObsidian, copyFile, fileUrl, pollsHere, listVault, changedPaths, vaultReader } from "./platform.js";
@@ -21,13 +29,23 @@ const CAP_TEXT = "5,000";
 const NARROW = 620;           // below this width the list and the note take turns
 const ROW_H = 24;
 const POLL_MS = 4000;         // how often a vault that cannot be watched is listed (WSL mode)
+const MOD = "vaultr";
+const SLOT_TRIES = 10;        // a tab or pane copy looks for its own pane this many times, SLOT_MS apart
+const SLOT_MS = 150;
+const FOCUS_MS = 400;        // a new tab or pane copy takes the keyboard again this long after it claimed its slot
+// How Vaultr opens (kit/open-as.js). `open` is a note for the new copy to show: { vault, note, ... }.
+const HOW = {
+  name: "Vault",
+  dialog: (open) => ({ mod: MOD, kind: "dialog", width: 1100, height: 0.85, props: { dialog: true, slot: "dialog", ...(open ? { open } : {}) } }),
+  say: (text) => notify({ title: "Vaultr", body: text, level: "warning" }),
+};
 // The legend: [key, what]. CORE is the footer line, KEYS the list "?" shows.
 const CORE = [["j/k", "move"], ["enter", "open"], ["/", "search"], ["{ / }", "heading"], ["[ / ]", "vault"], ["?", "keys"]];
 const KEYS = [
   ["j / k", "down / up"], ["g / G", "first / last"], ["ctrl-d / ctrl-u", "half a page"], ["enter", "open"],
   ["h / l", "close / open folder"], ["/", "search"], ["{ / }", "previous / next heading"], ["backspace", "back"],
   ["[ / ]", "previous / next vault"], ["b", "list"], ["o", "Obsidian"], ["ctrl-r", "reload"], ["q", "close"],
-  ["esc", "leave the search"], ["?", "hide this list"],
+  [",", "settings"], ["esc", "leave the search"], ["?", "hide this list"],
 ];
 
 const clean = (p) => (p ? slash(String(p).trim()).replace(/\/+$/, "") : null);
@@ -48,14 +66,19 @@ function save(key, value) {
 }
 
 export default class Vaultr extends View {
-  // The dialog has closed, by its ✕, Escape or anything else: Herdr calls this once as the overlay goes.
+  // The copy has closed. For the dialog, by its ✕, Escape or anything else: Herdr calls this once as the overlay goes.
   async close() {
+    if (this.launcher) return;
+    if (this.slot && this.slot !== "dialog") releaseSlot(MOD, this.slot, this.pane);
     if (props()?.overlay == null) return;
     setShared(CLOSED, (Number(shared(CLOSED)) || 0) + 1);
     if (this.slot === "dialog" && shared(DIALOG)?.overlay === props().overlay) setShared(DIALOG, null);
   }
 
   init(_props, cx) {
+    // The key's launcher copy opens Vaultr where the settings say, then closes. Nothing else starts in it.
+    this.launcher = isLauncher();
+    if (this.launcher) { if (!checking()) launch(MOD, HOW, cx); return; }
     this.handle = cx.focus_handle();
     this.listScroll = ScrollHandle.new();
     this.noteScroll = ScrollHandle.new();
@@ -71,17 +94,31 @@ export default class Vaultr extends View {
     this.choosing = false;      // the folder form, over a vault that is already set
     this.help = false;          // every key is listed, after "?"
     this.gen = 0;               // a new vault or a reload ends the tasks of the one before
-    // Every dialog is the one a link reuses. Other copies take no links.
-    this.slot = props()?.overlay != null && !fixed() ? "dialog" : null;
-    this.link = this.slot ? linkOf(props()?.open) : null; // this copy's Link Vault, which no other copy follows
+    // Copies Vaultr opened itself carry a slot, and only they take links and settings moves.
+    this.slot = slotOf(props()?.slot) && !fixed() ? props().slot : null;
+    this.pane = null;                                     // a tab or pane copy's own pane, once claimed
+    // The note to open first. Its vault is this copy's Link Vault when it is temporary or not the
+    // shared one: no other copy follows it.
+    const open = this.slot ? linkOf(props()?.open) : null;
+    this.link = open && (open.temporary || open.vault !== clean(shared(VAULT))) ? open : null;
     this.seen = Number(shared(GOTO)?.n) || 0;             // gotos up to this one are old
+    this.shortcuts = new Shortcuts({
+      mod: MOD, keys: [], storage: sharedStorage(MOD), options: [openAsOption(MOD)],
+      onChange: (id, value) => onOpenAsChange(MOD, id, value, { ...HOW, open: () => this.openNow() }),
+      onClose: () => this.handle.focus(),
+    });
+    // Binds esc to the panel in its key context, so esc in a dialog closes the panel and not the dialog.
+    this.shortcuts.command("", cx);
     this.reset(null);
     if (checking()) return;
     if (this.slot === "dialog") setShared(DIALOG, { overlay: props().overlay, seen: this.seen });
+    else if (this.slot) this.claim(cx, SLOT_TRIES);
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
-        if (c === "focus") this.handle.focus();
+        // A tab or pane copy takes the keyboard only when its pane is the focused one.
+        if (c === "focus") { if (!this.pane || focused()?.pane === this.pane) this.handle.focus(); }
+        else if (c === "settings") this.shortcuts.command("settings");
         else if (c === "reload") this.start(this.vault, cx);
         else if (c === "vault") this.openForm();
         else if (c === "next") this.cycle(1);
@@ -91,9 +128,35 @@ export default class Vaultr extends View {
     });
     this.handle.focus();
     if (props()?.overlay) cx.timer.after(600, () => this.handle.focus());
-    const link = this.link;
-    this.start(this.wanted(), cx, link && { note: link.note, line: link.line });
+    this.start(this.wanted(), cx, open && { note: open.note, line: open.line });
   }
+
+  // A tab or pane copy writes its pane under its slot. Herdr may not have focused the new pane yet
+  // when the copy starts, so it looks again a few times.
+  claim(cx, tries) {
+    if (claimSlot(MOD, this.slot)) {
+      this.pane = focused()?.pane ?? null;
+      // A move closes the old copy after this one opened, which can take the keyboard: take it again.
+      cx.timer.after(FOCUS_MS, () => { if (focused()?.pane === this.pane) this.handle.focus(); });
+      return;
+    }
+    if (tries > 1) cx.timer.after(SLOT_MS, (cx) => this.claim(cx, tries - 1));
+  }
+
+  // The note this copy shows, for a settings move to open in the new place.
+  openNow() {
+    if (!this.vault || !this.note) return null;
+    return { vault: this.vault, note: this.note.path, temporary: this.temporary(), obsidian: Boolean(this.link?.obsidian) };
+  }
+
+  // q: the dialog closes, a tab or pane Vaultr opened closes and gives the keyboard back.
+  quit() {
+    const place = slotOf(this.slot);
+    if (props()?.overlay) closeOverlay(props().overlay);
+    else if (place === "tab") closeTab(MOD);
+    else if (place === "pane") closePane(MOD);
+  }
+  closes() { return Boolean(props()?.overlay) || slotOf(this.slot) === "tab" || slotOf(this.slot) === "pane"; }
 
   // The vault this copy should show: its props' vault, its Link Vault, else the shared one.
   wanted() { return fixed() ?? this.link?.vault ?? clean(shared(VAULT)); }
@@ -483,6 +546,8 @@ export default class Vaultr extends View {
 
   key(e, cx) {
     const k = e.key;
+    // The settings panel takes every key while it is open.
+    if (this.shortcuts.open) { this.shortcuts.key(e, cx); return; }
     if (e.modifiers?.alt || e.modifiers?.platform) return;
     if (e.modifiers?.control) {
       // ctrl-r reads the vault again, also from the search box. ctrl-d / ctrl-u move half a list.
@@ -506,7 +571,8 @@ export default class Vaultr extends View {
       else if (k === "k" || k === "up") this.move(-1, cx);
       else if ((k === "g" && !e.modifiers?.shift) || k === "home") this.move(-Infinity, cx);
       else if (k === "G" || (k === "g" && e.modifiers?.shift) || k === "end") this.move(Infinity, cx);
-      else if (k === "q" && props()?.overlay) closeOverlay(props().overlay);
+      else if (k === "q" && this.closes()) this.quit();
+      else if (e.keystroke === ",") { this.shortcuts.key(e, cx); return; }
       else if (k === "enter") { if (row) this.activate(row, cx); }
       else if (k === "l" || k === "right") { if (row?.kind === "dir") this.toggle(row.path, true); }
       else if (k === "h" || k === "left") { if (row?.kind === "dir") this.toggle(row.path, false); }
@@ -551,6 +617,7 @@ export default class Vaultr extends View {
           const dir = await pickFolder({ prompt: "Use this vault" });
           if (dir) this.choose(dir, cx);
         })))
+        .child(button("vaultr-settings", "Settings", (_e, cx) => { this.shortcuts.command("settings", cx); this.handle.focus(); cx.notify(); }))
         .when(this.choosing, (el) => el.child(button("vaultr-cancel", "Cancel", (_e, cx) => { this.choosing = false; this.error = null; this.handle.focus(); cx.notify(); }))))
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error ?? "")));
   }
@@ -650,13 +717,15 @@ export default class Vaultr extends View {
         .on_mouse_down("left", () => this.handle.focus())
         .children(n ? this.body(t) : [div().text_color(t.dim).child(this.loading ? this.reading() : "")]))
       .when(this.help, (el) => el.child(h_flex().flex_none().flex_wrap().px(12).py(8).gap_x(16).gap_y(4).bg(t.raised).border_t(1).border_color(t.border).text_size(11)
-        .children(KEYS.filter(([k]) => k !== "q" || props()?.overlay).map(hint))))
+        .children(KEYS.filter(([k]) => k !== "q" || this.closes()).map(hint))))
       .child(h_flex().flex_none().h(28).px(12).gap(12).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
-        .child(h_flex().flex_1().min_w(0).gap(14).items_center().overflow_hidden().children(this.help ? [] : CORE.map(hint)))
-        .child(this.vaultText(t)));
+        .child(h_flex().flex_1().min_w(0).gap(14).items_center().overflow_hidden().children(this.help || !this.shortcuts.showHints ? [] : CORE.map(hint)))
+        .child(this.vaultText(t))
+        .child(this.shortcuts.button(t)));
   }
 
   render(cx) {
+    if (this.launcher) return div();
     const t = theme();
     // A link sent this copy a note.
     const g = shared(GOTO);
@@ -665,15 +734,18 @@ export default class Vaultr extends View {
     if (!checking() && this.wanted() !== this.vault) this.start(this.wanted(), cx);
     // The window shows again: a poll waiting for it lists the vault now.
     if (this.shown && window()?.visible) { const shown = this.shown; this.shown = null; shown(); }
-    const root = h_flex().id("vaultr").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+    const root = h_flex().id("vaultr").relative().track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
-      .size_full().bg(t.background).text_color(t.foreground).text_size(13);
-    if (!this.vault || this.choosing) return root.child(this.setup(t));
+      .size_full().bg(t.background).text_color(t.foreground).text_size(13)
+      // Over everything, with esc bound to it (kit/shortcuts.js guard).
+      .when(this.shortcuts.open, (el) => this.shortcuts.guard(el));
+    const panel = (el) => el.when(this.shortcuts.open, (r) => r.child(this.shortcuts.panel(t, { top: 40, right: 12 })));
+    if (!this.vault || this.choosing) return panel(root.child(this.setup(t)));
     this.rows = rows(this.index, this.open, this.query);
     const narrow = this.narrow();
     const showList = this.listShown, showNote = !(narrow && this.listShown);
-    return root
+    return panel(root
       .when(showList, (el) => el.child(div().h_full().when(narrow, (d) => d.flex_1().min_w(0)).when(!narrow, (d) => d.w(260).flex_none().border_r(1).border_color(t.border)).child(this.list(t))))
-      .when(showNote, (el) => el.child(div().flex_1().min_w(0).h_full().child(this.reader(t))));
+      .when(showNote, (el) => el.child(div().flex_1().min_w(0).h_full().child(this.reader(t)))));
   }
 }
