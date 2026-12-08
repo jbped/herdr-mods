@@ -29,7 +29,7 @@ Mods are listed in sections: Updates, Needs a look (edited here, unknown version
 | unknown version | the local files match none of the newest 11 versions, and no installed version is saved |
 | error | the last check failed. The message is under the row |
 
-The open row shows the new commits, the files you changed, and at most two buttons: Update for a mod that is only behind, Discuss drift for an edited or unknown one, Set source for an untracked one. The repo and versions are at the right. Every other action is a key, listed under `?`.
+The open row shows the new commits, the files you changed, and at most two buttons: Update for a mod that is only behind ("Update with an agent" on Moddr's own row), Discuss drift for an edited or unknown one, Set source for an untracked one. The repo and versions are at the right. Every other action is a key, listed under `?`.
 
 ## Keys
 
@@ -45,10 +45,10 @@ The open row shows the new commits, the files you changed, and at most two butto
 | `enter` | check the selected mod |
 | `s` | set or change the selected mod's source |
 | `m` | save the newest upstream version as installed (unknown version only) |
-| `u` | update the selected mod (updates, edited here or unknown version). `y` or `enter` confirms, any other key cancels |
+| `u` | update the selected mod (updates, edited here or unknown version). `y` or `enter` confirms, any other key cancels. On Moddr's own row an agent does it (see Moddr updates itself through an agent), and while that is pending `u` goes to its space |
 | `U` | update every mod in Updates that has no local changes, Moddr itself excepted. One question names the mods it updates and the ones it leaves. Also "Update all" in the Updates heading, with two or more |
 | `a` | open a drift space for the selected mod |
-| `z` | restore the selected mod's newest backup. `y` or `enter` confirms |
+| `z` | restore the selected mod's newest backup. `y` or `enter` confirms. On Moddr's own row an agent does it, and while that is pending `z` goes to its space |
 | `x` | stop tracking the selected mod. Moddr stops looking for its source until you set one |
 | `?` | every key |
 | `q` / `escape` | close. In the source box, `escape` cancels and `enter` saves |
@@ -118,13 +118,25 @@ One update, restore or Update all runs at a time. The list asks through the shar
 
 Text files are written by Moddr. Other files (images, fonts, extensionless files) are copied with `cmd /c copy` on Windows and `cp` elsewhere (Herdr's WSL mode included, with `/mnt/<drive>/` paths), because Herdr's `fs.writeFile` writes nothing for binary data.
 
-Moddr cannot update itself: the first write would reload it mid-update. Its row has no Update button. Copy its folder from the source by hand.
+Moddr cannot write its own folder: the first write would reload it mid-update. It updates itself through an agent instead (below). Update all leaves it out and says so: "Leaves moddr: it updates through an agent. u on its row starts it."
 
 An update does not change your `keys.json` or layout. When a mod's install steps change, read its page.
 
 ## Restoring
 
 `z` puts the newest backup back with the same one-file-at-a-time writes. The files there now are backed up first (`<time>-before-restore`), so `z` again undoes a restore. A restore runs where an update would: in the badge when there is one, with the toast "dockr restored", else in the list.
+
+## Moddr updates itself through an agent
+
+`u` (or "Update with an agent") on Moddr's own row asks: "Update Moddr with an agent? Your agent opens in a new space and copies the new files in one at a time. Moddr reloads as they land." `y` or `enter` goes. `z` on its row asks the same for its newest backup: "Put back the backup from Nov 23, 19:19 with an agent?…".
+
+1. The list prepares everything, with a spinner on the row: "Finding an agent" (the first installed agent from Herdr's agent list, on this computer only), "Downloading the source" (an update only, into `data/moddr/self/source/`), "Writing the brief", "Opening the space". With no agent installed it says "No agent is installed on this computer. Install one from Herdr's + menu first". Closing the list before the space opens stops it: "Moddr was closed before the update space was ready. u starts again." When your files already match, the row says "Your files already match <sha7>." and the version is saved at once.
+2. It writes `data/moddr/self/BRIEF.md`: back up the live folder first (`<time>-self-<sha7 of your version>`, or `<time>-before-restore`, so `z` lists it), copy the listed files in one at a time, 2 s apart, `main.js` last, never in bulk, remove the listed files, run `herdr-app check` and `herdr-app status` in the form for WSL or Windows mode, and put the backup back if the check fails. It saves the pending change on Moddr's entry in `moddr.json` (`self`), then opens a "moddr update" (or "moddr restore") space in that folder with your agent and the task "Read BRIEF.md in this folder…". The agent goes ahead without asking. The list closes.
+3. While it is pending, Moddr's row says "An agent is updating Moddr in the 'moddr update' space." with " · working" or " · needs you" from the agent's status, and an outlined "Go to the space" button. `u` and `z` on its row go to the space. Other mods' Update, Update all and Restore wait, with "Moddr is updating itself. Other updates wait until it is done." under their buttons, because Moddr's reload would stop them. Refresh still works. The badge spins, with the tooltip "An agent is updating Moddr".
+4. Herdr reloads Moddr as each file lands. The first copy to load and find its files equal to the source records it: the update's commit as installed (a restore clears it, and the check finds the version from the files), the toast "Moddr updated" / "Now at <sha7>." (or "Moddr restored" / "From the backup of Nov 23, 19:19."), `data/moddr/self/` deleted, and Moddr checked again. The badge looks every 10 seconds while the space is open, in case the last change was a removal that did not reload it.
+5. When the space is closed without a match, or a day passes, the row says "The update did not finish: its space was closed." (or "…: it did not finish in a day."), then "Your files were not changed." or "Some files were already replaced. z puts the backup back." The Update button returns, and `u` starts again.
+
+Moddr sees only the agent's status, not its steps, and trusts only the files: a wrong or partial copy never reads as done.
 
 ## Discussing drift
 
