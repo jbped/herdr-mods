@@ -59,6 +59,8 @@ The open row shows the new commits, the files you changed, and at most two butto
 - The list refreshes when it opens and one is due.
 - `ctrl-r` and `f` refresh at once.
 - One copy refreshes at a time. Another copy that wants to meanwhile skips, and the list shows "checking in the background…" and loads the results when it ends.
+- A copy that is closed or reloaded mid-refresh stops refreshing. Its mark stops counting 35 seconds after its last beat (every 10 seconds), so it never holds the others or leaves the spinner on.
+- Each GitHub request has 30 seconds and `git hash-object` 30 seconds. One that does not answer ends that mod's check with an error.
 - After a refresh GitHub cut short, the next one is due after an hour.
 
 ## Finding sources
@@ -100,6 +102,10 @@ Reinstalling a mod needs no step in Moddr: the next check finds the new files' v
 2. The mod's folder is copied to `data/moddr/backups/<name>/<time>-<installed sha>/`. The newest 3 backups of each mod are kept.
 3. Only files that differ are written, one at a time with 1.5 seconds between: other files first, then `.js` modules, then `mod.json`, then `main.js`. Files gone upstream are removed. Herdr reloads the mod on every write, and a burst of writes has crashed it.
 4. The mod is checked again. It should read "up to date".
+
+Every program an update runs has a deadline 10 seconds past Herdr's own timeout: git 190 seconds, a copy 30 seconds. Past it the step fails on the mod's row ("Checking out the source failed: git did not answer in 190 s"), and Update all moves to the next mod.
+
+An update runs in the list. Closing the list stops it, because Herdr ends a closed copy's work. The next time the list opens, the mod's row says the update stopped and whether some files were already replaced, and after Update all the banner names the mod in hand and the ones not started. Leave the list open until it finishes.
 
 Text files are written by Moddr. Other files (images, fonts, extensionless files) are copied with `cmd /c copy` on Windows and `cp` elsewhere (Herdr's WSL mode included, with `/mnt/<drive>/` paths), because Herdr's `fs.writeFile` writes nothing for binary data.
 
