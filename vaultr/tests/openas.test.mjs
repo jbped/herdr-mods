@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { state, ran, overlays, closed } from "./herdr-shim.mjs";
-import { openAs, setOpenAs, openAsOption, OPEN_AS, onOpenAsChange, claimSlot, isLauncher, openFor } from "../mods/vaultr/kit/open-as.js";
+import { openAs, setOpenAs, openAsOption, OPEN_AS, onOpenAsChange, claimSlot, isLauncher, openFor, launch, liveDialog } from "../mods/vaultr/kit/open-as.js";
 import { paneIn, keyAction } from "../mods/vaultr/openpane.js";
 
 const vaultr = (pane, tab, focused = false) => ({ pane, tab, focused, mod: "vaultr" });
@@ -126,11 +126,75 @@ test("open as: tab to pane with no tab to go back to stays and says so", () => {
   state.panes = [vaultr("v1", "t9", true)];
   state.spaces = [{ id: "s1", tabs: [{ id: "t9" }] }];
   state.shared["vaultr.slots"] = { "tab:s1": { pane: "v1", tab: "t9" } };
+  state.shared["vaultr.open-as"] = "tab";
   const said = [];
-  onOpenAsChange("vaultr", OPEN_AS, "pane", { ...how(), say: (t) => said.push(t) });
+  assert.equal(onOpenAsChange("vaultr", OPEN_AS, "pane", { ...how(), say: (t, b) => said.push([t, b]) }), false);
   assert.deepEqual(ran, []);
-  assert.equal(said.length, 1);
+  assert.deepEqual(said, [["Vaultr could not open a pane here", "There is no tab to go back to, to open it beside."]]);
+  assert.equal(openAs("vaultr"), "tab", "a failed move saves nothing (E5)");
+});
+
+// The shim's run records into ran: make the next pane.split throw, as Herdr does when it fails.
+const failSplit = () => { ran.push = function (r) { if (r.name === "pane.split") throw new Error("no split"); return Array.prototype.push.call(this, r); }; };
+
+test("open as: a failed move from the dialog to a pane saves nothing and keeps the dialog", () => {
+  state.props = { overlay: "o1", dialog: true, slot: "dialog" };
+  state.shared["vaultr.dialog"] = { overlay: "o1", seen: 0 };
+  state.focused = { space: "s1", tab: "t1", pane: "p1" };
+  state.panes = [term("p1", "t1", true)];
+  const said = [];
+  failSplit();
+  try { assert.equal(onOpenAsChange("vaultr", OPEN_AS, "pane", { ...how(), say: (t, b) => said.push([t, b]) }), false); } finally { delete ran.push; }
+  assert.equal(state.shared["vaultr.open-as"], undefined, "the choice stays as it was");
+  assert.deepEqual(closed, [], "the dialog stays");
+  assert.deepEqual(state.shared["vaultr.dialog"], { overlay: "o1", seen: 0 });
+  assert.deepEqual(said, [["Vaultr could not open a pane here", "no split"]]);
+});
+
+test("open as: a failed move from the tab to a pane goes back to the tab and saves nothing", () => {
+  state.props = { tab: true, slot: "tab:s1" };
+  state.shared["vaultr.open-as"] = "tab";
+  state.focused = { space: "s1", tab: "t9", pane: "v1" };
+  state.panes = [term("p1", "t1"), vaultr("v1", "t9", true)];
+  state.spaces = [{ id: "s1", tabs: [{ id: "t1" }, { id: "t9" }] }];
+  state.shared["vaultr.slots"] = { "tab:s1": { pane: "v1", tab: "t9" } };
+  state.shared["vaultr.back"] = { space: "s1", tab: "t1", pane: "p1" };
+  failSplit();
+  try { assert.equal(onOpenAsChange("vaultr", OPEN_AS, "pane", how()), false); } finally { delete ran.push; }
+  assert.equal(openAs("vaultr"), "tab");
+  assert.deepEqual(ran, [{ name: "tab.select", args: { id: "t1" } }, { name: "tab.select", args: { id: "t9" } }], "back on the Vaultr Tab, not closed");
+});
+
+test("open as: a move that works saves the choice", () => {
+  state.props = { overlay: "o1", dialog: true, slot: "dialog" };
+  state.focused = { space: "s1", tab: "t1", pane: "p1" };
+  state.panes = [term("p1", "t1", true)];
+  assert.equal(onOpenAsChange("vaultr", OPEN_AS, "pane", how()), true);
   assert.equal(openAs("vaultr"), "pane");
+});
+
+// launch runs its work in cx.spawn: this cx runs it at once.
+const cx = { spawn: (f) => f() };
+
+test("launcher: a stale dialog (it never took its last goto) does not eat the key: a new dialog opens", async () => {
+  state.props = { overlay: "L" };
+  state.shared["vaultr.dialog"] = { overlay: "old", seen: 3 };
+  state.shared["vaultr.goto"] = { slot: "dialog", n: 4 };
+  assert.equal(liveDialog("vaultr"), null);
+  await launch("vaultr", how(), cx);
+  assert.equal(overlays.length, 1, "a new dialog");
+  assert.equal(state.shared["vaultr.dialog"], null, "the stale record is dropped");
+  assert.deepEqual(closed, ["L"], "only the launcher closes");
+});
+
+test("launcher: a live dialog closes", async () => {
+  state.props = { overlay: "L" };
+  state.shared["vaultr.dialog"] = { overlay: "d1", seen: 4 };
+  state.shared["vaultr.goto"] = { slot: "dialog", n: 4 };
+  await launch("vaultr", how(), cx);
+  assert.equal(overlays.length, 0);
+  assert.deepEqual(closed, ["d1", "L"]);
+  assert.equal(state.shared["vaultr.dialog"], null);
 });
 
 test("open as: pane to dialog opens the dialog, then closes the pane and gives the keyboard back", () => {

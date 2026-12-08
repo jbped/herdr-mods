@@ -95,21 +95,23 @@ export function transform(body) {
   return segs;
 }
 
-// The heading key of the last heading at or before a 1-based line of a note's whole text, or null.
-// Frontmatter lines count toward the line but are not headings, and fenced code is skipped, as in
-// transform(). A terminal link's ":40" opens the note at that heading.
+// The position, from 0, among the note's headings of the last heading at or before a 1-based line
+// of the note's whole text, or null. The headings counted are the ones transform() makes segments
+// for, in the same order: frontmatter lines count toward the line but are not headings, fenced code
+// is skipped, and a heading with no text (`# **`) is not one. A terminal link's ":40" opens the note
+// at that heading, even when an earlier heading has the same text.
 export function headingAtLine(text, line) {
   if (!line) return null;
   const lines = text.split(/\r?\n/);
   const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
-  let found = null, fence = null;
+  let count = 0, fence = null;
   for (let i = m ? m[0].split(/\r?\n/).length - 1 : 0; i < Math.min(line, lines.length); i++) {
     const raw = lines[i];
     const f = /^\s*(`{3,}|~{3,})/.exec(raw);
     if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; continue; }
     if (fence) continue;
     const h = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(raw);
-    if (h) found = headingKey(h[1]);
+    if (h && headingKey(h[1])) count++;
   }
-  return found;
+  return count ? count - 1 : null;
 }

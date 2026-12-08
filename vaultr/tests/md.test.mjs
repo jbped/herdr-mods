@@ -63,30 +63,50 @@ test("the fixture's home note transforms without losing a link", () => {
   assert.ok(!segs.some((s) => s.type === "md" && /(?<!`|")\[\[(?!not a link|also not)/.test(s.text)));
 });
 
-test("a line opens at the heading at or before it", () => {
+test("a line opens at the position of the heading at or before it", () => {
   const text = "---\ntitle: x\n# not a heading\n---\nintro\n# First\none\n```\n# in code\n```\n## Second *part*\ntwo\n";
   assert.equal(headingAtLine(text, 5), null, "before any heading");
   assert.equal(headingAtLine(text, 3), null, "frontmatter lines are counted, not read as headings");
-  assert.equal(headingAtLine(text, 6), "first", "on the heading");
-  assert.equal(headingAtLine(text, 9), "first", "a # line in a fenced block is skipped");
-  assert.equal(headingAtLine(text, 11), "second part");
-  assert.equal(headingAtLine(text, 400), "second part", "past the end");
-  assert.equal(headingAtLine("# A\r\nx\r\n# B\r\n", 3), "b");
+  assert.equal(headingAtLine(text, 6), 0, "on the heading");
+  assert.equal(headingAtLine(text, 9), 0, "a # line in a fenced block is skipped");
+  assert.equal(headingAtLine(text, 11), 1);
+  assert.equal(headingAtLine(text, 400), 1, "past the end");
+  assert.equal(headingAtLine("# A\r\nx\r\n# B\r\n", 3), 1);
   assert.equal(headingAtLine("# A\n", null), null);
 });
 
-// Property: on random notes over the characters that matter (#, fences, frontmatter, CRLF), the
-// heading at the last line is the last heading transform() finds.
-test("property: the heading at the last line is transform's last heading", () => {
+test("a line under the second of two equal headings gives the second", () => {
+  const text = "# Plan\n## Notes\na\nb\n## Changes\nc\n## Notes\nd\ne\n";
+  assert.equal(headingAtLine(text, 3), 1, "under the first Notes");
+  assert.equal(headingAtLine(text, 9), 3, "under the second Notes");
+  const heads = transform(text).map((s, i) => (s.heading ? i : -1)).filter((i) => i >= 0);
+  assert.match(transform(text)[heads[headingAtLine(text, 9)]].text, /\nd\ne/, "that segment holds the lines under it");
+});
+
+test("a heading with no text does not reset the line to the top", () => {
+  assert.equal(headingAtLine("# Real\nx\n# **\ny\n", 4), 0);
+  assert.equal(headingAtLine("# ==\nx\n", 2), null);
+});
+
+// Property: on random notes over the characters that matter (#, fences, frontmatter, CRLF, empty
+// headings), the position for every line is that of the last heading transform() makes up to it.
+test("property: the position at each line is that of transform's last heading up to it", () => {
   let seed = 11;
   const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
   const pick = (a) => a[rand(a.length)];
-  const lines = ["# A", "## B *x*", "###### C", "#no", "text", "```", "~~~", "````js", "# D #", "  # indented", "> # q", "", "#", "# ", "---"];
+  const lines = ["# A", "## B *x*", "###### C", "#no", "text", "```", "~~~", "````js", "# D #", "  # indented", "> # q", "", "#", "# ", "# **", "## ==", "---", "# A"];
   for (let i = 0; i < 3000; i++) {
     const body = Array.from({ length: rand(14) }, () => pick(lines));
     const front = rand(3) === 0 ? ["---", "# yaml", "k: v", "---"] : [];
-    const text = [...front, ...body].join(rand(2) ? "\r\n" : "\n");
-    const heads = transform(splitFrontmatter(text).body).filter((s) => s.heading).map((s) => s.heading);
-    assert.equal(headingAtLine(text, front.length + body.length), heads.at(-1) ?? null, JSON.stringify(text));
+    const eol = rand(2) ? "\r\n" : "\n";
+    const text = [...front, ...body].join(eol);
+    // The body as splitFrontmatter cuts it, which can take a "---" pair in the random lines too.
+    const rest = splitFrontmatter(text).body.split(/\r?\n/);
+    const all = text.split(/\r?\n/).length, skip = all - rest.length;
+    for (let at = 1; at <= all; at++) {
+      const upTo = rest.slice(0, Math.max(0, at - skip)).join(eol);
+      const n = transform(upTo).filter((s) => s.heading).length;
+      assert.equal(headingAtLine(text, at), n ? n - 1 : null, `${JSON.stringify(text)} at ${at}`);
+    }
   }
 });

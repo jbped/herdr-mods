@@ -54,5 +54,5 @@ test("link: a pane that cannot be split says so", () => {
   state.shared["vaultr.open-as"] = "pane";
   ran.push = () => { throw new Error("no split"); }; // the shim's run records into ran: make it fail
   try { openNote(note, source); } finally { delete ran.push; }
-  assert.deepEqual(notices.map((n) => n.body), ["Vaultr could not open a pane here"]);
+  assert.deepEqual(notices.map((n) => [n.title, n.body]), [["Vaultr could not open a pane here", "no split"]], "titled by the event, the detail in the body");
 });
