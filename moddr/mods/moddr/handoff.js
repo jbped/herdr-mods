@@ -5,7 +5,8 @@
 // Herdr cancels a copy's pending calls when it closes, so work that must outlive the list runs in
 // the badge's copy, which stays alive while the list opens and closes:
 //
-//   moddr.badge  { id, at }    a badge copy is in the layout. A hint: the list asks it first.
+//   moddr.badge  { id, at, beat } a badge copy is in the layout, beaten every BEAT. A hint: the
+//                              list asks it first.
 //   moddr.open   { id, beat }  a list copy is open, beaten every 3 s. The badge toasts only
 //                              while no list is open.
 //   moddr.work   the one job:  { id, by, runner, kind, name, backup, state, step, error, why,
@@ -22,6 +23,7 @@
 import { STALE, beatDue, stoppedBatch, stoppedText } from "./guard.js";
 
 export const ACCEPT = 5e3; // a queued job no badge took by then goes back to the list
+export const ANSWER = 3e3; // a live badge takes or hears a queued job within its 1 s tick; by then none is live
 const OPEN_STALE = 10e3; // a list that has not beaten for this long is closed
 export const WAIT_BADGE = "Waiting for the badge";
 export const WAIT_CHECK = "Waiting for the check to finish";
@@ -100,6 +102,18 @@ export function active(record, now) {
   if (!record?.kind) return false;
   const state = stateOf(record);
   return (state === "queued" || state === "running") && !orphaned(record, null, now);
+}
+
+/** True when the badge hint was beaten within STALE. A hint from before beats counts from `at`. */
+export const badgeLive = (hint, now) => Boolean(hint?.id) && now - (Number(hint.beat) || Number(hint.at) || 0) < STALE;
+
+/** The stopped record a list writes as it closes on its own request that no badge took or heard,
+ *  when no badge is live: the hint stopped beating, or nothing answered within ANSWER. Null
+ *  otherwise: the request is left for the badge. Reads as stopped because the list closed. */
+export function leftQueued(record, listId, hint, now) {
+  if (record?.state !== "queued" || record.id !== listId || record.by !== listId || record.heard) return null;
+  if (badgeLive(hint, now) && now - (Number(record.asked) || 0) < ANSWER) return null;
+  return stop(record, "list", now);
 }
 
 /** True when a list copy beat within OPEN_STALE. */

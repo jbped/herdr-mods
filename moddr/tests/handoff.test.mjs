@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BEAT, STALE } from "../mods/moddr/guard.js";
 import {
-  ACCEPT, WAIT_BADGE, WAIT_CHECK, accept, active, ask, badgeTip, bannerView, defer, listOpen, orphaned, rowView, stepText, sweep, takeBack, toast,
+  ACCEPT, ANSWER, WAIT_BADGE, WAIT_CHECK, accept, active, ask, badgeLive, badgeTip, bannerView, defer, leftQueued, listOpen, orphaned, rowView, stepText, sweep, takeBack, toast,
 } from "../mods/moddr/handoff.js";
 
 const now = 1_000_000_000;
@@ -330,4 +330,43 @@ test("rowView, stepText, badgeTip and toast for Moddr's own staging (kind self)"
   assert.equal(rowView({ ...r, state: "done" }, "moddr"), null);
   assert.equal(badgeTip(r), null);
   assert.equal(toast({ ...r, state: "done" }), null);
+});
+
+test("badgeLive: a hint beaten within STALE; an old hint without beats counts from its start", () => {
+  assert.equal(badgeLive({ id: "B", at: now - 60e3, beat: now - 5e3 }, now), true);
+  assert.equal(badgeLive({ id: "B", at: now - 60e3, beat: now - STALE }, now), false);
+  assert.equal(badgeLive({ id: "B", at: now - 1e3 }, now), true);
+  assert.equal(badgeLive({ id: "B", at: now - STALE }, now), false);
+  assert.equal(badgeLive(null, now), false);
+});
+
+test("leftQueued: a list closing on its own unanswered request stops it when no live badge took it", () => {
+  const hint = { id: "B", at: now - 60e3, beat: now - 2e3 };
+  const q = ask("update", { name: "dockr" }, "L", hint, now - 1e3);
+  // A live badge has a second or two to answer: the request is left for it.
+  assert.equal(leftQueued(q, "L", hint, now), null);
+  // No answer by ANSWER: no live badge.
+  const late = leftQueued(q, "L", hint, now - 1e3 + ANSWER);
+  assert.equal(late.state, "stopped");
+  assert.equal(late.why, "list");
+  assert.equal(late.ended, now - 1e3 + ANSWER);
+  // The hint stopped beating (a crash): stopped at once.
+  const dead = { id: "B", at: now - 60e3, beat: now - STALE };
+  assert.equal(leftQueued(q, "L", dead, now).state, "stopped");
+  assert.equal(leftQueued(q, "L", null, now).state, "stopped");
+  // The row then says the list closed, and nothing waits.
+  assert.equal(rowView(leftQueued(q, "L", null, now), "dockr").text, "The update stopped: Moddr was closed before it finished. Your files were not changed.");
+  assert.equal(active(leftQueued(q, "L", null, now), now), false);
+  // Update all reads as stopped too, every mod not started.
+  const all = ask("all", { names: ["a", "b"], at: 0, name: null, failed: [] }, "L", hint, now - 1e3);
+  assert.equal(bannerView(leftQueued(all, "L", null, now)).text, "Updated 0 of 2. a: not started · b: not started");
+});
+
+test("leftQueued: leaves a request a badge heard, took or that another list asked", () => {
+  const q = ask("update", { name: "dockr" }, "L", { id: "B", at: now }, now - 10e3);
+  assert.equal(leftQueued(defer(q, "B", now - 9e3), "L", null, now), null);
+  assert.equal(leftQueued(accept(q, "B", false, now - 9e3), "L", null, now), null);
+  assert.equal(leftQueued(q, "L2", null, now), null);
+  assert.equal(leftQueued(null, "L", null, now), null);
+  assert.equal(leftQueued({ ...q, state: "done" }, "L", null, now), null);
 });
