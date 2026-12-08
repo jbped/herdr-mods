@@ -4,44 +4,38 @@
 import { window as win, settings, exec, readTextFile } from "herdr";
 import * as fs from "fs/promises";
 import { openCommand, outsidePath, obsidianUrl, copyCommand, copyFailed, pollsVault, listCommand, parseListing, readPlan, changedPaths } from "./system.js";
+import { walkFiles, capped } from "./vault.js";
 
 export { changedPaths };
 
 const env = () => ({ platform: win()?.platform, wsl: settings()?.wsl });
 
-// Every read of this vault: files() lists the files below it, skipping dot folders and
-// node_modules, read(path) gives a file's text, exists() whether the folder is there (it throws when
-// the folder cannot be read at all). home: the folder fs is limited to, for the message, or null.
-// Through the mod's fs in Windows mode and for a Windows drive in WSL mode, from the distro by
-// Linux path otherwise (readPlan).
+// Every read of this vault: files(cap) lists the files below it, skipping dot folders and
+// node_modules and stopping at cap files ({ files, cut }), read(path) gives a file's text, has(path)
+// whether that file is there, exists() whether the folder is there (it throws when the folder
+// cannot be read at all). home: the folder fs is limited to, for the message, or null. Through the
+// mod's fs in Windows mode and for a Windows drive in WSL mode, from the distro by Linux path
+// otherwise (readPlan).
 export function vaultReader(vault) {
   const e = env();
   const { fs: viaFs, root } = readPlan(e, vault);
   if (viaFs) return {
     home: e.wsl && e.platform === "windows" ? "your Windows home folder" : "your home folder",
-    async files() {
-      const files = [];
-      const walk = async (dir) => {
-        for (const f of await fs.readdir(dir ? `${root}/${dir}` : root, { withFileTypes: true })) {
-          if (f.name.startsWith(".") || f.name === "node_modules") continue;
-          const path = dir ? `${dir}/${f.name}` : f.name;
-          if (f.isDirectory()) await walk(path); else files.push(path);
-        }
-      };
-      await walk("");
-      return files;
-    },
+    files: (cap) => walkFiles(async (dir) => (await fs.readdir(dir ? `${root}/${dir}` : root, { withFileTypes: true }))
+      .map((f) => ({ name: f.name, dir: f.isDirectory() })), cap),
     read: (path) => fs.readFile(`${root}/${path}`, "utf8"),
+    has: (path) => fs.exists(`${root}/${path}`),
     exists: () => fs.exists(root),
   };
   return {
     home: null,
-    files: async () => [...(await listVault(root)).keys()],
+    files: async (cap) => capped([...(await listVault(root)).keys()], cap),
     async read(path) {
       const text = await readTextFile(`${root}/${path}`);
       if (text == null) throw new Error(`No file at ${root}/${path}`);
       return text;
     },
+    has: async (path) => (await exec("test", ["-f", `${root}/${path}`])).code === 0,
     exists: async () => (await exec("test", ["-d", root])).code === 0,
   };
 }
@@ -74,11 +68,13 @@ export async function copyFile(fromDir, toDir, name) {
 // Whether this vault is polled with listVault instead of watched; rejected: its watch rejected.
 export const pollsHere = (vault, rejected = false) => pollsVault(env(), vault, rejected);
 
-// Every file below the vault -> Map of path -> "size time". Rejects when find lists nothing and
-// fails (the vault is gone). A folder it cannot read only leaves that folder out.
-export async function listVault(vault) {
+// Every file below the vault -> Map of path -> "size time", the first cap of them. Rejects when
+// find lists nothing and fails (the vault is gone). A folder it cannot read only leaves that folder
+// out.
+export async function listVault(vault, cap = Infinity) {
   const [cmd, args] = listCommand(env(), vault);
   const r = await exec(cmd, args);
   if (r.code !== 0 && !r.stdout) throw new Error((r.stderr || "listing failed").trim());
-  return parseListing(r.stdout ?? "");
+  const all = parseListing(r.stdout ?? "");
+  return all.size > cap ? new Map([...all].slice(0, cap)) : all;
 }
