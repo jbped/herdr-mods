@@ -280,9 +280,11 @@ export async function openSelf(action, entry, { from = null, wait = null, onStep
     onStep("Downloading the source");
     const staged = await stage(entry.source, `${dir}/source`, wait);
     source = staged.root;
-    sha = staged.sha;
-    const c = entry.check ?? {};
-    message = [c.latest, ...(c.behind ?? [])].find((x) => x?.sha === sha)?.message ?? null;
+    // The clone's sha is the branch's newest commit, which may not touch the folder. The check's
+    // newest commit of the folder is the version a check finds these files at.
+    const latest = entry.check?.latest;
+    sha = latest?.sha ?? staged.sha;
+    message = latest?.sha ? latest.message ?? null : null;
   }
   onStep("Writing the brief");
   const live = `${store.modsDir()}/moddr`;
