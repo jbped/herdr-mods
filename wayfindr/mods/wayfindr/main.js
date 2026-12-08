@@ -562,7 +562,11 @@ export default class Wayfindr extends View {
       if (c && e?.status !== "loading" && (!e?.at || c.at > e.at)) this.boards[b.id] = { ...(e ?? {}), status: e?.status === "ok" ? "ok" : "cached", ...c };
     }
     const cp = cachedPrs(cache, prsKey(p.accounts));
-    if (cp && this.prs?.status !== "loading" && (!this.prs?.at || cp.at > this.prs.at)) { this.prs = { ...(this.prs ?? {}), status: this.prs?.status === "ok" ? "ok" : "cached", ...cp }; this.prsWhole = cp.data; }
+    if (cp && this.prs?.status !== "loading" && (!this.prs?.at || cp.at > this.prs.at)) {
+      // A state a Settings save marked "cached" mid-fetch keeps `landed`, the next fetch's baseline: the cache is now it (#100).
+      this.prs = { ...(this.prs ?? {}), status: this.prs?.status === "ok" ? "ok" : "cached", ...cp, ...(this.prs && "landed" in this.prs ? { landed: cp.data } : {}) };
+      this.prsWhole = cp.data;
+    }
     this.opened = cachedOpened(cache);
     this.publishReview();
   }
@@ -1397,7 +1401,7 @@ export default class Wayfindr extends View {
     const io = this.io();
     cx.spawn(async (cx) => {
       const done = await fetchPrList({
-        prev, order: profile.accounts.map((a) => a.id), notifications: profile.notifications,
+        prev, shown: loading.data, order: profile.accounts.map((a) => a.id), notifications: profile.notifications,
         load: (onAccount) => loadPullRequests(profile, io, undefined, onAccount),
         current: () => this.profile?.name === profile.name && this.prsSeq === seq,
         onPart: (data) => { this.prs = { ...this.prs, data }; cx.notify(); },

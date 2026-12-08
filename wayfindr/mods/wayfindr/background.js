@@ -96,20 +96,22 @@ export function toastsFor(items, { maxEach = 5 } = {}) {
  * @param {number} tried
  */
 export function startPrFetch(prs, tried) {
-  const prev = prs?.status === "loading" ? prs.landed ?? null : prs?.data ?? null;
+  // A state with `landed` is a fetch's, even after a Settings save marked it "cached" (#100).
+  const prev = prs && "landed" in prs ? prs.landed ?? null : prs?.data ?? null;
   return { prev, loading: { status: "loading", data: prs?.data ?? null, at: prs?.at ?? null, tried, landed: prev } };
 }
 
 /**
  * One Pull Request list fetch (#102), without Herdr so its baseline and its race are tested (#100).
- * `prev`: the list captured before the fetch, the toast diff's baseline; the per-Account parts start from it.
+ * `prev`: the last list that landed, the toast diff's baseline. `shown`: the list shown when the fetch starts, which
+ * may hold an older fetch's parts; the per-Account parts start from it (#100). Defaults to `prev`.
  * `load(onAccount)`: loadPullRequests with its per-Account callback. `order`: the Profile's Account ids.
  * `current()`: this fetch is still the newest for the same Profile. `onPart(list)`: the list so far, as each Account
  * lands. `notifications`: the Profile's. Null when a newer fetch or a Profile switch replaced this one: it then
  * neither toasts nor replaces the list. Else { data, toasts }.
  */
-export async function fetchPrList({ prev, order, load, current, onPart, notifications }) {
-  const parts = new Map((prev ?? []).map((r) => [r.account, r]));
+export async function fetchPrList({ prev, shown = prev, order, load, current, onPart, notifications }) {
+  const parts = new Map((shown ?? []).map((r) => [r.account, r]));
   const data = await load((r) => {
     if (!current()) return;
     parts.set(r.account, r);

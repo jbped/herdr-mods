@@ -249,3 +249,50 @@ test("fetchPrList: fetch B started while fetch A's parts have landed still toast
   assert.equal(ra, null);
   assert.deepEqual(rb.toasts.map((x) => x.prs), [["k2"]]);
 });
+
+// #100: a Settings save marks a loading state "cached"; the next fetch still diffs against the last landed list.
+test("fetchPrList: a fetch started after a Settings save during another still toasts the older fetch's new PR once", async () => {
+  const p0 = [w(acct([pr(1)])), w(acct([pr(9)], [], "b"))];
+  const a1 = w(acct([pr(1), pr(2)])); // fetch A's Account a, with new k2
+  const state = { prs: { status: "ok", data: p0, at: 1 } };
+  let seq = 0;
+  const begin = (load) => {
+    const mine = ++seq, { prev, loading } = startPrFetch(state.prs, seq);
+    state.prs = loading;
+    return fetchPrList({ prev, shown: loading.data, order: ["a", "b"], notifications: on, current: () => seq === mine,
+      onPart: (data) => { state.prs = { ...state.prs, data }; }, load });
+  };
+  const da = deferred(), db = deferred();
+  const a = begin(async (onAccount) => { onAccount(a1); await da.p; return [a1, p0[1]]; });
+  state.prs = { ...state.prs, status: "cached" }; // saveConfig's in-place save
+  const b = begin(async (onAccount) => { await db.p; onAccount(a1); return [a1, p0[1]]; });
+  da.resolve(); db.resolve();
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.equal(ra, null);
+  assert.deepEqual(rb.toasts.map((x) => x.prs), [["k2"]]);
+});
+
+// #100: a fetch started during another starts its parts from what is shown, so the older fetch's rows stay.
+test("fetchPrList: a fetch started during another keeps the older fetch's landed Accounts until its own land", async () => {
+  const p0 = [w(acct([pr(1)])), w(acct([pr(9)], [], "b"))];
+  const a1 = w(acct([pr(1), pr(2)])), b1 = w(acct([pr(9)], [], "b"));
+  const state = { prs: { status: "ok", data: p0, at: 1 } };
+  let seq = 0;
+  const begin = (load) => {
+    const mine = ++seq, { prev, loading } = startPrFetch(state.prs, seq);
+    state.prs = loading;
+    return fetchPrList({ prev, shown: loading.data, order: ["a", "b"], notifications: on, current: () => seq === mine,
+      onPart: (data) => { state.prs = { ...state.prs, data }; }, load });
+  };
+  const da = deferred(), dbb = deferred(), dba = deferred();
+  const a = begin(async (onAccount) => { onAccount(a1); await da.p; return [a1, p0[1]]; });
+  const b = begin(async (onAccount) => { await dbb.p; onAccount(b1); await dba.p; onAccount(a1); return [a1, b1]; });
+  dbb.resolve(); await new Promise((r) => setTimeout(r, 0));
+  assert.equal(state.prs.data[0], a1); // B's Account b landed first: a's rows still hold k2
+  assert.equal(state.prs.data[1], b1);
+  dba.resolve(); da.resolve();
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.equal(ra, null);
+  assert.deepEqual(state.prs.data, [a1, b1]);
+  assert.deepEqual(rb.toasts.map((x) => x.prs), [["k2"]]);
+});
