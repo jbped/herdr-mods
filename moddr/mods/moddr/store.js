@@ -8,6 +8,7 @@ import * as fs from "fs/promises";
 import { ignored } from "./track.js";
 import { argPath, isWindowsHere, openCommand } from "./platform.js";
 import { within } from "./guard.js";
+import { claimIn, saveTo } from "./jsonfile.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 export const filePath = () => `${appHome()}/moddr.json`;
@@ -15,79 +16,34 @@ export const modsDir = () => `${appHome()}/mods`;
 /** Programs on this computer are Windows ones: false in Herdr's WSL mode. */
 export const windowsHere = () => isWindowsHere(win(), settings());
 
-// The file's text as last read or written: the expected text of the next write.
-let known;
+/** The file through Herdr, for jsonfile.js: write fails when the file no longer holds `expected`. */
+const io = {
+  read: () => readTextFile(filePath()).catch(() => null),
+  write: (text, expected) => writeTextFile(filePath(), text, expected ?? null),
+};
 
-/** The saved data, { token, mods }, and an error line when the file is not valid. */
+/** The saved data, { token, mods }, an error line when the file is not valid, and the text read:
+ *  the reading copy's base for its next save (Ctx.known). */
 export async function load() {
-  const text = await readTextFile(filePath()).catch(() => null);
-  known = text;
-  if (text === null) return { data: { mods: {} }, error: null };
+  const text = await io.read();
+  if (text === null) return { data: { mods: {} }, error: null, text };
   try {
     const data = JSON.parse(text);
-    if (!isObj(data)) return { data: { mods: {} }, error: "moddr.json must hold an object" };
+    if (!isObj(data)) return { data: { mods: {} }, error: "moddr.json must hold an object", text };
     if (!isObj(data.mods)) data.mods = {};
-    return { data, error: null };
+    return { data, error: null, text };
   } catch (e) {
-    return { data: { mods: {} }, error: `moddr.json is not valid JSON: ${e?.message ?? e}` };
+    return { data: { mods: {} }, error: `moddr.json is not valid JSON: ${e?.message ?? e}`, text };
   }
 }
 
-/** Moddr's own pending update or restore (`self` on its entry, self.js) as the file holds it:
- *  only claim writes it, so a save from a copy that loaded before it changed keeps it. */
-async function keepSelf(data) {
-  const e = data.mods?.moddr;
-  if (!isObj(e)) return;
-  const text = await readTextFile(filePath()).catch(() => null);
-  let disk;
-  try { disk = JSON.parse(text); } catch { return; }
-  const self = disk?.mods?.moddr?.self;
-  if (self === undefined) delete e.self;
-  else e.self = self;
-}
+/** Writes the data, with another writer's change since `base` read in first (jsonfile.js
+ *  saveTo). Returns the text written, the copy's next base. */
+export const save = (data, changed, base) => saveTo(io, data, changed, base);
 
-/** Writes the data. Another writer's change since the last read is read in first: its mods stay
- *  unless this copy changed the same one. */
-export async function save(data, changed) {
-  const text = () => JSON.stringify(data, null, 2) + "\n";
-  await keepSelf(data);
-  try {
-    await writeTextFile(filePath(), text(), known ?? null);
-  } catch {
-    const fresh = await load();
-    for (const [name, entry] of Object.entries(fresh.data.mods)) if (!changed.has(name)) data.mods[name] = entry;
-    for (const name of Object.keys(data.mods)) if (!(name in fresh.data.mods) && !changed.has(name)) delete data.mods[name];
-    await keepSelf(data);
-    await writeTextFile(filePath(), text(), known ?? null);
-  }
-  known = text();
-}
-
-/**
- * Changes the file as it is on disk now, and writes it only if nobody wrote it meanwhile (the
- * expected-text guard). change(data) changes data in place and returns false to write nothing.
- * A write that loses to another writer reads the file again and asks change again. Returns the
- * data written, or null when change wrote nothing or the file cannot be read.
- */
-export async function claim(change) {
-  for (let i = 0; i < 3; i++) {
-    const text = await readTextFile(filePath()).catch(() => null);
-    let data = { mods: {} };
-    if (text !== null) {
-      try { data = JSON.parse(text); } catch { return null; }
-      if (!isObj(data)) return null;
-      if (!isObj(data.mods)) data.mods = {};
-    }
-    if (!change(data)) return null;
-    const next = JSON.stringify(data, null, 2) + "\n";
-    try {
-      await writeTextFile(filePath(), next, text);
-    } catch { continue; }
-    known = next;
-    return data;
-  }
-  throw new Error("moddr.json kept changing while Moddr wrote it. Try again");
-}
+/** Changes the file as it is on disk now, written only if nobody wrote it meanwhile (jsonfile.js
+ *  claimIn). Returns { data, text } as written, or null. */
+export const claim = (change) => claimIn(io, change);
 
 /** The GitHub token gh is signed in with, or null when gh is missing or signed out. Kept in
  *  memory only, never written. */
