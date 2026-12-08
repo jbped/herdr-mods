@@ -18,7 +18,7 @@
 // note this copy shows ({ vault, note, ... }) or null, say: (text) => tells the person }
 import { shared, setShared, focused, spaces, panes, run, props, openOverlay, closeOverlay } from "herdr";
 import { liveSlot, slotOf } from "../place.js";
-import { splitPane, togglePane, closePane, paneIn, paneBack } from "../openpane.js";
+import { splitPane, togglePane, closePane, paneIn, paneBack, setPaneBack } from "../openpane.js";
 
 /** The settings row's id. */
 export const OPEN_AS = "open-as";
@@ -167,6 +167,33 @@ function openPane(mod, at, open) {
   const own = paneIn(panes(), mod, at.tab, slots(mod));
   if (own) { run("pane.focus", { pane: own.pane }); run(`${mod}.focus`); sendTo(mod, `pane:${at.tab}`, open); return; }
   splitPane(mod, at, open ? { open } : {});
+}
+
+/**
+ * A link click with the tab or pane chosen: opens the note where Place (place.js) said. A Vaultr
+ * Tab or Pane that is there is shown, given the keyboard and sent the note, else a new one opens
+ * on it: the tab in the clicked space, the pane beside the clicked pane. The key then goes back to
+ * the clicked tab or pane. The dialog is link.js's own.
+ * @param {string} mod @param {string} name the new tab's name
+ * @param {{ do: string, slot: string, pane?: string | null, tab?: string, space?: string | null }} place
+ * @param {{ space?: string | null, tab?: string | null, pane?: string | null }} from the clicked terminal
+ * @param {any} open the note
+ */
+export function openFor(mod, name, place, from, open) {
+  const kind = slotOf(place.slot);
+  if (kind === "tab") {
+    const space = place.slot.slice("tab:".length);
+    if (from?.tab) rememberBack(mod, { space: from.space ?? space, tab: from.tab, pane: from.pane });
+    if (place.do === "reuse" && place.tab) { show({ space, tab: place.tab }); run(`${mod}.focus`); sendTo(mod, place.slot, open); }
+    else run("tab.new", { name, mod, space, props: { tab: true, slot: place.slot, open } });
+    return;
+  }
+  if (kind !== "pane") return;
+  const tab = place.slot.slice("pane:".length);
+  if (place.do === "reuse" && place.pane) {
+    if (from?.pane) setPaneBack(mod, from.pane);
+    run("pane.focus", { pane: place.pane }); run(`${mod}.focus`); sendTo(mod, place.slot, open);
+  } else splitPane(mod, { tab, pane: place.pane ?? null }, { open });
 }
 
 /**
