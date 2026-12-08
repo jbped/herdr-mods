@@ -5,12 +5,12 @@
 // focused pane the first time, then moves the keyboard to the Vaultr Pane, and from it back to the
 // pane you came from. q closes it.
 import { shared, setShared, focused, panes, run } from "herdr";
-import { keys } from "./state.js";
+import { stateKeys } from "./state.js";
 
 /** The pane to go back to. @param {string} mod */
-const backKey = (mod) => keys(mod).paneBack;
+const backKey = (mod) => stateKeys(mod).paneBack;
 /** @param {string} mod */
-const slotsOf = (mod) => shared(keys(mod).slots) ?? {};
+const slotsOf = (mod) => shared(stateKeys(mod).slots) ?? {};
 
 /**
  * The Vaultr Pane in this tab, or null: the pane its slot names, while it is the mod's and in that tab.

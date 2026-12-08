@@ -15,7 +15,7 @@ import { Shortcuts } from "./kit/shortcuts.js";
 import { isLauncher, launch, sharedStorage, openAs, openAsOption, onOpenAsChange, OPEN_AS, claimSlot, releaseSlot, closeTab } from "./kit/open-as.js";
 import { closePane } from "./openpane.js";
 import { slotOf } from "./place.js";
-import { MOD, TAB_NAME, KEYS as STATE, dialogSpec } from "./state.js";
+import { MOD, TAB_NAME, STATE, dialogSpec } from "./state.js";
 import { splitFrontmatter, transform, parseLink, linkTargets, splitTarget, headingKey, headingAtLine, isImage } from "./md.js";
 import { slash, base, stem, isNote, order, ancestors, makeIndex, resolve, rows, vaultKey, vaultList, nextVault, unlisted } from "./vault.js";
 import { openExternal, openInObsidian, copyFile, fileUrl, pollsHere, listVault, changedPaths, vaultReader } from "./platform.js";
@@ -341,12 +341,17 @@ export default class Vaultr extends View {
     }));
     if (vault !== this.vault) return;
     const moved = this.note?.path !== path;
+    // A line goes to its heading by position, so the second of two equal headings is found.
+    const at = line ? headingAtLine(text, line) : null;
     if (moved && push && this.note) this.history.push(this.note.path);
-    if (moved) {
+    // A line above the first heading goes to the top, also in the note already shown.
+    if (moved || (line && at == null)) {
       // A new scroll area and handle, so the note starts at its top.
       this.nav++; this.headAt = -1; this.anchor = null;
       try { this.noteScroll.release(); } catch {}
       this.noteScroll = ScrollHandle.new();
+    }
+    if (moved) {
       for (const dir of ancestors(path)) this.open.add(dir);
       this.remember(`open:${vault}`, [...this.open]);
       this.remember(`note:${vault}`, path);
@@ -355,8 +360,6 @@ export default class Vaultr extends View {
     this.sel = `n:${path}`;
     this.error = null; this.notice = unlisted(this.index, path);
     if (this.narrow()) this.listShown = false;
-    // A line goes to its heading by position, so the second of two equal headings is found.
-    const at = line ? headingAtLine(text, line) : null;
     if (at != null) this.pendingHeading = { at: segs.map((s, i) => (s.heading ? i : -1)).filter((i) => i >= 0)[at] };
     else if (heading && !line) this.pendingHeading = heading;
   }
