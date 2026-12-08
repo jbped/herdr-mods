@@ -19,9 +19,10 @@ import {
 import * as fs from "fs/promises";
 import { parse, registerPlace, keepGood, nextCode } from "./register.js";
 import {
-  spaceTicket, spaceNames, inFocus, sameFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, isFiltered, filtered,
+  spaceTicket, spaceNames, inFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, isFiltered, filtered,
   view, cursorStart, stepTicket, headerCount, toggleUnseen, setQuery, clearSearch, isSearched, TYPE_NAMES,
   spaceRoot, setRoots, shownRegisters, pickSel, restoreFrom, reusable, rootAt, saveLands, asksGit,
+  spaceTie, tieLine, focusStep, noteOnRoots, walkLands,
 } from "./scope.js";
 import { makeSeen } from "./seen.js";
 import { classify, makeIndex, locate, section, toMarkdown, parseLink, blocks, blockedLink } from "./evidence.js";
@@ -232,7 +233,7 @@ export default class CommandCentr extends View {
     // target is the agent's address, list is true while the agent list has the keyboard.
     this.ask = null;
     this.draft = null;
-    this.noteTalk = false; // the footer note is the Talk line
+    this.talkNote = null;  // the text the last Talk line put in the footer note (RF24)
     this.parked = null; // { ask, text, ev, talk }: an Items ask the Roots screen hid, back when it closes
     this.askText = InputState.new({ placeholder: "One sentence: what and why" });
     this.pickScroll = ScrollHandle.new();
@@ -285,6 +286,8 @@ export default class CommandCentr extends View {
     // The view (#96): the focused space's Home root (null: none, so the Focused view is the Fallback root's),
     // and the main checkout of each local folder, from git: pathKey(folder) -> folder | null.
     this.spaceHome = null;
+    this.spaceTie = null;   // the Home roots that tie for the focused space's repo: { repo, roots } (Q63)
+    this.focusSeen = null;  // the last render's focus { space, ticket, home } (Q62)
     this.commonTops = new Map();
     this.topsFailed = new Map(); // pathKey(folder) -> when git failed to answer: asked again 30 s later
     this.asking = new Set();
@@ -373,7 +376,7 @@ export default class CommandCentr extends View {
   // read again once it ends (RF10). Its Registers stay as they were until the walk ends.
   startGroup(g, cx) {
     Object.assign(g, { loading: true, error: null, missing: new Set(), index: makeIndex([]), pending: new Set(), flushing: null,
-      watch: null, watching: false, poll: null, polling: false, dead: false });
+      watch: null, watching: false, poll: null, polling: false, dead: false, fresh: new Set() });
     const live = () => !g.dead;
     const watch = [...this.groups.values()].filter((x) => x.watching).length < WATCHES;
     // A change the watch saw is flushed after the walk: during it, it waits in g.pending.
@@ -384,7 +387,8 @@ export default class CommandCentr extends View {
         for (;;) {
           let changed;
           try { g.watch = watchFolder(g.vault); changed = (await g.watch).map(watched); }
-          catch { const was = g.watching; g.watching = false; if (was && live()) this.startPolling(g, cx); return; }
+          // A watch that fails during the walk: the walk's end starts polling (RF25).
+          catch { const was = g.watching; g.watching = false; if (was && live() && !g.loading) this.startPolling(g, cx); return; }
           if (!live() || !g.watching) { g.watching = false; return; }
           changed = changed.filter(notGit);
           if (!changed.length) continue;
@@ -411,7 +415,7 @@ export default class CommandCentr extends View {
       g.loading = false;
       this.checkRoots();
       cx.notify();
-      if (!watch) { this.startPolling(g, cx); return; }
+      if (!g.watching) { this.startPolling(g, cx); return; }
       later(cx);
     });
   }
@@ -501,12 +505,21 @@ export default class CommandCentr extends View {
       return [path, this.placed(keepGood(this.registers.get(path), await this.read(path, place)), place)];
     }));
     if (!live()) return;
+    // A Register read again while the walk ran (a save) keeps that newer read (RF25).
+    const lands = walkLands(next, this.registers, g.fresh);
     this.dropRegisters(g.key);
+    g.fresh.clear();
     // A rename while the walk ran changed g.roots, not the Roots it started with (RF12).
-    for (const [path, reg] of next) if (reg) this.registers.set(path, Object.assign(reg, { root: rootAt(g.roots, path)?.name ?? reg.root }));
+    for (const [path, reg] of lands) this.registers.set(path, Object.assign(reg, { root: rootAt(g.roots, path)?.name ?? reg.root }));
     g.index = makeIndex(files);
     this.baseline(g);
     this.showReadErrors();
+  }
+
+  // A Register read again while its group walks: the walk's end keeps this read (RF25).
+  freshen(path) {
+    const g = this.groups.get(this.registers.get(path)?.group);
+    if (g?.loading) g.fresh.add(path);
   }
 
   // A Register with its Root's name, group and layout.
@@ -526,6 +539,7 @@ export default class CommandCentr extends View {
   landSave(path, text) {
     const reg = this.registers.get(path);
     if (!saveLands(reg, this.groups)) return;
+    this.freshen(path);
     if (text == null) this.registers.delete(path);
     else if (text !== reg.text) this.registers.set(path, this.reparse(path, text));
   }
@@ -629,6 +643,7 @@ export default class CommandCentr extends View {
   async reread(paths, live) {
     const results = await Promise.all(paths.map(async (p) => [p, keepGood(this.registers.get(p), await this.read(p))]));
     if (!live()) return;
+    for (const [p] of results) this.freshen(p);
     for (const [p, reg] of results) { if (reg) this.registers.set(p, this.placed(reg, this.placeOf(p))); else this.registers.delete(p); }
     this.baseline();
     this.showReadErrors();
@@ -667,7 +682,8 @@ export default class CommandCentr extends View {
       this.ask = null;
     } else if (a && a.kind !== "name") this.ask = null;
     if (this.banner?.talk) this.banner = null;
-    if (this.noteTalk) { this.note = null; this.noteTalk = false; }
+    this.note = noteOnRoots(this.note, this.talkNote);
+    this.talkNote = null;
     this.rootsOpen = true;
     this.help = false;
     this.menu = null;
@@ -1102,20 +1118,22 @@ export default class CommandCentr extends View {
     }
   }
 
-  // The focused space, and its focus { root, ticket, repo } when a Register has it, and its Home root's
-  // name (null when it is in none, or the Root it is in is the fallback).
+  // The focused space's id, its focus { root, ticket, repo } when a Register has it, its Home root's
+  // name (null when it is in none, or the Root it is in is the fallback), and its tie (spaceTie) or null.
   focusNow(cx) {
     const f = focused();
     const list = spaces();
     const space = list.find((s) => s.id === f?.space) ?? list.find((s) => s.active);
-    if (!space) return { ticket: null, home: null };
+    if (!space) return { space: null, ticket: null, home: null, tie: null };
     const cwds = this.spaceCwds(space);
     const roots = this.rootList.length > 1 ? this.scopeRoots() : [];
     this.learnTops(space, cwds, cx);
     const at = spaceRoot(space, cwds, roots, this.commonTops);
     return {
+      space: space.id,
       ticket: spaceTicket(space, cwds, [...this.registers.values()], roots, this.commonTops),
       home: at && at.root.name !== this.fallbackName ? at.root.name : null,
+      tie: at ? null : spaceTie(space, cwds, roots, this.commonTops),
     };
   }
 
@@ -1475,7 +1493,7 @@ export default class CommandCentr extends View {
 
   // A short note under the header. A write's banner stays: then the note goes in the footer.
   notice(text, color, tag = {}) {
-    if (this.banner?.write) { this.note = text; this.noteTalk = Boolean(tag.talk); }
+    if (this.banner?.write) { this.note = text; this.talkNote = tag.talk ? text : null; }
     else this.banner = { text, color, ...tag };
   }
 
@@ -1977,7 +1995,7 @@ export default class CommandCentr extends View {
         .tooltip(tip)
         .child(h_flex().h_full().items_center().child(w ? div().max_w(w).truncate().child(label) : label));
     };
-    const fallback = this.spaceHome ? "" : "\nThis space is in no home repo, so this is your fallback Root";
+    const fallback = this.spaceTie ? `\n${tieLine(this.spaceTie)}` : this.spaceHome ? "" : "\nThis space is in no home repo, so this is your fallback Root";
     return h_flex().flex_none().gap(3)
       .child(seg("cc-view-focused", name, "focused", `${name}: the focused space's Root (1)${fallback}`, VIEW_LABEL_W))
       .child(seg("cc-view-all", "All roots", "all", "Every Root (2)"));
@@ -2634,16 +2652,26 @@ export default class CommandCentr extends View {
     // The focused space decides the scope while nothing is chosen, and again when it changes.
     // Its Root decides the view the same way: Focused when it is in a Home root, else Global.
     if (!this.loading) {
-      const { ticket, home } = this.focusNow(cx);
+      const { space, ticket, home, tie } = this.focusNow(cx);
+      this.spaceTie = tie;
       // Talk groups agents by their space's Root: their folders' main checkouts are asked for ahead.
       if (this.rootList.length > 1) for (const sp of new Set(agents().map((x) => x.space))) { const space = spaces().find((x) => x.id === sp); if (space) this.learnTops(space, this.spaceCwds(space), cx); }
-      if (!sameFocus(ticket, this.ticket) || home !== this.spaceHome || !this.state) {
+      // The same space and ticket with its Home root or focus newly known (a late git answer): only
+      // the view follows; This ticket or All tickets, the filters and the selection stay (Q62).
+      const now = { space, ticket, home };
+      const step = focusStep(this.focusSeen, now, Boolean(this.state));
+      this.focusSeen = now;
+      if (step === "reset") {
         this.ticket = ticket;
         this.spaceHome = home;
         this.state = initialState(ticket, home ? "focused" : "all");
         this.sel = null;
         // A new scope starts with no search: the field empties after this render.
         if (this.search.value()) cx.spawn(async (cx) => { this.syncSearch(); cx.notify(); });
+      } else if (step === "view") {
+        this.ticket = ticket;
+        if (home !== this.spaceHome) this.state = setRoots(this.state, home ? "focused" : "all");
+        this.spaceHome = home;
       }
     }
     this.v = this.state ? view(regs, this.state, this.ticket, this.folded, (r, i) => this.unseen(r, i), this.rootsView()) : { rows: [], items: [], total: 0, empty: null, blank: false };

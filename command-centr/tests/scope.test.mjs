@@ -7,6 +7,7 @@ import {
   view, cursorStart, stepTicket, headerCount, toggleUnseen, isFiltered,
   matches, setQuery, clearSearch, isSearched, spaceRoot, setRoots,
   pickSel, restoreFrom, reusable, rootAt, saveLands, asksGit, GIT_RETRY,
+  spaceTie, tieLine, focusStep, noteOnRoots, walkLands,
 } from "../mods/command-centr/scope.js";
 import { parseRoots, pathKey } from "../mods/command-centr/roots.js";
 
@@ -657,4 +658,60 @@ test("RF17: a failed git answer is asked again after 30 s, a good one never, one
   tops.set("c:/y", "c:/repo");
   assert.equal(asksGit("c:/y", tops, asking, failed, 1e12), false);
   assert.equal(asksGit(null, tops, asking, failed, 0), false);
+});
+
+test("Q63: a space in repo-b, which home-a and home-b both cover, names the tie; a picked Root or none names none", () => {
+  const tie = spaceTie({ branch: "12-x", folder: `${FX}/repo-b/src` }, [], ROOTS16);
+  assert.deepEqual(tie, { repo: "repo-b", roots: ["home-a", "home-b"] });
+  assert.equal(tieLine(tie), "repo-b is covered by home-a and home-b, so this space shows every Root");
+  assert.equal(tieLine({ repo: "r", roots: ["a", "b", "c"] }), "r is covered by a, b and c, so this space shows every Root");
+  assert.equal(spaceTie({ branch: "x", folder: `${FX}/repo-a` }, [], ROOTS16), null);
+  assert.equal(spaceTie({ branch: "x", folder: "C:/scratch" }, [], ROOTS16), null);
+  assert.equal(spaceTie({ branch: "x", folder: `${FX}/repo-b`, machine: "box" }, [], ROOTS16), null);
+  // The first folder that matches decides, as spaceRoot: repo-a first picks home-a.
+  assert.equal(spaceTie({ branch: "x", folder: `${FX}/repo-a` }, [`${FX}/repo-b`], ROOTS16), null);
+  assert.deepEqual(spaceTie({ branch: "x", folder: "C:/scratch" }, [`${FX}/repo-b`], ROOTS16).roots, ["home-a", "home-b"]);
+  // A worktree outside repo-b ties once git names repo-b as its main checkout.
+  const wt = "C:/wt/12-x";
+  assert.equal(spaceTie({ branch: "12-x", folder: wt }, [], ROOTS16), null);
+  assert.equal(spaceTie({ branch: "12-x", folder: wt }, [], ROOTS16, new Map([[pathKey(wt), `${FX}/repo-b`]])).repo, "repo-b");
+});
+
+test("Q62: a late git answer that moves the space into a Home root changes only the view", () => {
+  const f = { root: "vault", ticket: "51236", repo: "repo-a" };
+  const before = { space: "s1", ticket: f, home: null };
+  // Same space and ticket id: the Root found by git, or the focus found in it: the view only.
+  assert.equal(focusStep(before, { space: "s1", ticket: f, home: "home-a" }, true), "view");
+  assert.equal(focusStep(before, { space: "s1", ticket: { ...f, root: "home-a" }, home: "home-a" }, true), "view");
+  assert.equal(focusStep(before, { ...before }, true), "none");
+  // Another space with the same focus and Root: nothing, as before.
+  assert.equal(focusStep(before, { ...before, space: "s2" }, true), "none");
+  // Another space, another ticket, or no state yet: the default scope and view.
+  assert.equal(focusStep(before, { space: "s2", ticket: f, home: "home-a" }, true), "reset");
+  assert.equal(focusStep(before, { space: "s1", ticket: { ...f, ticket: "51237" }, home: null }, true), "reset");
+  assert.equal(focusStep(before, { space: "s1", ticket: null, home: "home-a" }, true), "reset");
+  assert.equal(focusStep(null, before, true), "reset");
+  assert.equal(focusStep(before, before, false), "reset");
+  // The view step keeps scope, filters and query: only roots moves.
+  let s = toggleType(cycleStatus(setQuery(initialState("51236", "all"), "x")), "D");
+  s = toggleScope(s, "51236");
+  const moved = setRoots(s, "focused");
+  assert.deepEqual({ ...moved, roots: s.roots }, s);
+  assert.equal(moved.roots, "focused");
+});
+
+test("RF24: opening the Roots screen clears the footer note only when it is the Talk line", () => {
+  assert.equal(noteOnRoots("Sent D1 to claude.", "Sent D1 to claude."), null);
+  assert.equal(noteOnRoots("Skipped: the Item changed.", "Sent D1 to claude."), "Skipped: the Item changed.");
+  assert.equal(noteOnRoots("Skipped: the Item changed.", null), "Skipped: the Item changed.");
+  assert.equal(noteOnRoots(null, null), null);
+});
+
+test("RF25: the walk's end keeps a Register read again during the walk, and lands the rest", () => {
+  const old = { text: "walk" }, saved = { text: "save" }, other = { text: "b" };
+  const next = [["a", old], ["b", other], ["c", null]];
+  assert.deepEqual(walkLands(next, new Map([["a", saved]]), new Set(["a"])), [["b", other], ["a", saved]]);
+  assert.deepEqual(walkLands(next, new Map([["a", saved]]), new Set()), [["a", old], ["b", other]]);
+  // Read again and found gone: the walk's older read does not bring it back.
+  assert.deepEqual(walkLands(next, new Map(), new Set(["a"])), [["b", other]]);
 });

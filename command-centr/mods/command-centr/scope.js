@@ -340,3 +340,51 @@ export function asksGit(key, tops, asking, failed, now, wait = GIT_RETRY) {
   if (!tops.has(key)) return true;
   return tops.get(key) == null && failed.has(key) && now - failed.get(key) >= wait;
 }
+
+// The tie the space's folders meet first, as spaceRoot walks them: two or more Home roots that hold the
+// same folder (step 1) or cover the same repo (step 2) at the same depth. -> { repo, roots: [name] }, repo
+// the tied folder's name, or null when the first folder that matches picks one Root, or none matches.
+export function spaceTie(space, paneCwds, roots, commonTops = new Map()) {
+  if (!space || space.machine || !roots?.length) return null;
+  for (const cwd of [space.folder, ...(paneCwds ?? [])].filter(Boolean)) {
+    const commonTop = commonTops.get(pathKey(cwd)) ?? null;
+    const at = placeRoot({ cwd, commonTop }, roots);
+    if (!at) continue;
+    if (at.kind !== "tie") return null;
+    const tops = at.candidates.flatMap((r) => (at.step === 1 ? [r.home] : r.repos ?? []))
+      .filter((p) => p && (within(cwd, p) || (commonTop && pathKey(commonTop) === pathKey(p))))
+      .sort((a, b) => pathKey(b).length - pathKey(a).length);
+    return { repo: segments(tops[0]).at(-1) ?? "This space's repo", roots: at.candidates.map((r) => r.name) };
+  }
+  return null;
+}
+
+// The Focused segment's tooltip line for a tie (Q63).
+export function tieLine(tie) {
+  const n = tie.roots;
+  return `${tie.repo} is covered by ${n.slice(0, -1).join(", ")} and ${n.at(-1)}, so this space shows every Root`;
+}
+
+// What a render's focus { space, ticket, home } changes, from the one the last render saw (Q62):
+// "none" (the same focus and Home root, in any space), "view" (the same space and ticket id with its
+// Home root or focus now known otherwise, as when a late git answer moves it into a Home root: the
+// focus, and the view only when home changed) or "reset" (no state yet, or a new focus in another
+// space or with another ticket id: the default scope, view and filters).
+export function focusStep(prev, now, hasState) {
+  if (!hasState || !prev) return "reset";
+  if (sameFocus(prev.ticket, now.ticket) && prev.home === now.home) return "none";
+  return prev.space === now.space && (prev.ticket?.ticket ?? null) === (now.ticket?.ticket ?? null) ? "view" : "reset";
+}
+
+// The footer note once the Roots screen opens: the Talk line goes, any other note stays (TF2, RF24).
+// talk: the text the last Talk line put there, or null.
+export const noteOnRoots = (note, talk) => (note != null && note === talk ? null : note);
+
+// The Registers a group's walk lands, over the ones listed now (RF25): each path the walk read, except a
+// path read again since the walk started (fresh), which keeps its newer read (current, or gone).
+// -> [[path, reg]]
+export function walkLands(next, current, fresh) {
+  const out = next.filter(([path, reg]) => reg && !fresh.has(path));
+  for (const path of fresh) if (current.has(path)) out.push([path, current.get(path)]);
+  return out;
+}
