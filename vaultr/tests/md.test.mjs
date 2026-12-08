@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { transform, splitFrontmatter, parseLink, linkUrl, linkTargets, splitTarget, headingKey } from "../mods/vaultr/md.js";
+import { transform, splitFrontmatter, parseLink, linkUrl, linkTargets, splitTarget, headingKey, headingAtLine } from "../mods/vaultr/md.js";
 
 const md = (text) => transform(text).map((s) => s.text ?? `<${s.target}>`).join("\n");
 
@@ -61,4 +61,32 @@ test("the fixture's home note transforms without losing a link", () => {
   const segs = transform(body);
   assert.equal(segs.filter((s) => s.type === "image").length, 2);
   assert.ok(!segs.some((s) => s.type === "md" && /(?<!`|")\[\[(?!not a link|also not)/.test(s.text)));
+});
+
+test("a line opens at the heading at or before it", () => {
+  const text = "---\ntitle: x\n# not a heading\n---\nintro\n# First\none\n```\n# in code\n```\n## Second *part*\ntwo\n";
+  assert.equal(headingAtLine(text, 5), null, "before any heading");
+  assert.equal(headingAtLine(text, 3), null, "frontmatter lines are counted, not read as headings");
+  assert.equal(headingAtLine(text, 6), "first", "on the heading");
+  assert.equal(headingAtLine(text, 9), "first", "a # line in a fenced block is skipped");
+  assert.equal(headingAtLine(text, 11), "second part");
+  assert.equal(headingAtLine(text, 400), "second part", "past the end");
+  assert.equal(headingAtLine("# A\r\nx\r\n# B\r\n", 3), "b");
+  assert.equal(headingAtLine("# A\n", null), null);
+});
+
+// Property: on random notes over the characters that matter (#, fences, frontmatter, CRLF), the
+// heading at the last line is the last heading transform() finds.
+test("property: the heading at the last line is transform's last heading", () => {
+  let seed = 11;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const pick = (a) => a[rand(a.length)];
+  const lines = ["# A", "## B *x*", "###### C", "#no", "text", "```", "~~~", "````js", "# D #", "  # indented", "> # q", "", "#", "# ", "---"];
+  for (let i = 0; i < 3000; i++) {
+    const body = Array.from({ length: rand(14) }, () => pick(lines));
+    const front = rand(3) === 0 ? ["---", "# yaml", "k: v", "---"] : [];
+    const text = [...front, ...body].join(rand(2) ? "\r\n" : "\n");
+    const heads = transform(splitFrontmatter(text).body).filter((s) => s.heading).map((s) => s.heading);
+    assert.equal(headingAtLine(text, front.length + body.length), heads.at(-1) ?? null, JSON.stringify(text));
+  }
 });

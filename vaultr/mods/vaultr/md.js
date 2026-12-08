@@ -94,3 +94,22 @@ export function transform(body) {
   flush();
   return segs;
 }
+
+// The heading key of the last heading at or before a 1-based line of a note's whole text, or null.
+// Frontmatter lines count toward the line but are not headings, and fenced code is skipped, as in
+// transform(). A terminal link's ":40" opens the note at that heading.
+export function headingAtLine(text, line) {
+  if (!line) return null;
+  const lines = text.split(/\r?\n/);
+  const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  let found = null, fence = null;
+  for (let i = m ? m[0].split(/\r?\n/).length - 1 : 0; i < Math.min(line, lines.length); i++) {
+    const raw = lines[i];
+    const f = /^\s*(`{3,}|~{3,})/.exec(raw);
+    if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; continue; }
+    if (fence) continue;
+    const h = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(raw);
+    if (h) found = headingKey(h[1]);
+  }
+  return found;
+}

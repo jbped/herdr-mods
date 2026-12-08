@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeIndex, resolve, rows, ancestors, vaultKey, vaultList, nextVault } from "../mods/vaultr/vault.js";
+import { makeIndex, resolve, rows, ancestors, vaultKey, vaultList, nextVault, walkFiles, capped, unlisted } from "../mods/vaultr/vault.js";
 
 const index = makeIndex([
   "Home.md", "docs/readme.md", "Projects/Atlas/Atlas Overview.md", "Projects/Atlas/Decisions.md",
@@ -60,4 +60,39 @@ test("the next vault goes round in both directions", () => {
   assert.equal(nextVault(list, "a", -1), "c");
   assert.equal(nextVault(list, "gone"), "a");
   assert.equal(nextVault([], "a"), null);
+});
+
+// A made-up tree for walkFiles: folder -> entries.
+const tree = {
+  "": [{ name: "a", dir: true }, { name: "z.md", dir: false }, { name: ".obsidian", dir: true }, { name: "node_modules", dir: true }, { name: ".hidden.md", dir: false }],
+  a: [{ name: "1.md", dir: false }, { name: "2.png", dir: false }, { name: "b", dir: true }],
+  "a/b": [{ name: "3.md", dir: false }],
+};
+
+test("the walk lists every file, skipping dot names and node_modules", async () => {
+  const asked = [];
+  const r = await walkFiles(async (dir) => { asked.push(dir); return tree[dir]; });
+  assert.deepEqual(r, { files: ["a/1.md", "a/2.png", "a/b/3.md", "z.md"], cut: false });
+  assert.deepEqual(asked, ["", "a", "a/b"]);
+});
+
+test("the walk stops at the cap and reports the cut", async () => {
+  const asked = [];
+  const r = await walkFiles(async (dir) => { asked.push(dir); return tree[dir]; }, 1);
+  assert.deepEqual(r, { files: ["a/1.md"], cut: true });
+  assert.deepEqual(asked, ["", "a"], "no folder is read after the first file past the cap");
+  assert.deepEqual(await walkFiles(async (dir) => tree[dir], 4), { files: ["a/1.md", "a/2.png", "a/b/3.md", "z.md"], cut: false }, "exactly the cap is not a cut");
+});
+
+test("a listing is capped the same way", () => {
+  assert.deepEqual(capped(["a", "b", "c"], 2), { files: ["a", "b"], cut: true });
+  assert.deepEqual(capped(["a", "b"], 2), { files: ["a", "b"], cut: false });
+  assert.deepEqual(capped(["a"]), { files: ["a"], cut: false });
+});
+
+test("a note in a folder the walk skips is named", () => {
+  assert.equal(unlisted(index, "Home.md"), null);
+  assert.equal(unlisted(index, ".trash/Old.md"), "Old.md is in a folder Vaultr does not list.");
+  assert.equal(unlisted(index, "web/node_modules/pkg/readme.md"), "readme.md is in a folder Vaultr does not list.");
+  assert.equal(unlisted(index, "deep/new.md"), null, "a note the list has not caught up with");
 });
