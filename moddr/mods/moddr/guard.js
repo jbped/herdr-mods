@@ -7,12 +7,9 @@
 // is old belongs to a copy that is gone.
 //
 //   moddr.running  { id, at, beat } while a copy refreshes.
-//   moddr.work     { id, kind, name, started, beat, files, stopped } while the dialog updates
-//                  ("update"), restores ("restore"), prepares a drift space ("drift") or
-//                  stages Moddr's own update or restore ("self", with action), and for
-//                  Update all ("all") also { names, at, failed }: the mods in order, the index of the
-//                  one in hand, [[name, error]] so far. Between mods name is null: none is in hand. files: the live mod's files were being
-//                  written. stopped: the copy closed before the work ended.
+//   moddr.work     the one update, restore, Update all, drift or self job: its fields, writers
+//                  and states are described in handoff.js. leftWork, stoppedText and
+//                  stoppedBatch here read it.
 
 export const BEAT = 10e3; // how often a working copy refreshes its mark
 export const STALE = 35e3; // a mark not refreshed for this long is from a copy that went away
