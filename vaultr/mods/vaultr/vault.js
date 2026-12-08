@@ -100,3 +100,35 @@ export function nextVault(list, current, by = 1) {
   const at = list.indexOf(current);
   return at < 0 ? list[0] : list[(((at + by) % list.length) + list.length) % list.length];
 }
+
+const skipped = (name) => name.startsWith(".") || name === "node_modules";
+
+// Every file below a vault, folders first read depth first: readdir(dir) gives a folder's entries
+// as [{ name, dir }], dir "" for the vault itself. Dot names and node_modules are skipped. It
+// stops at `cap` files and reads no folder after that. -> { files, cut }
+export async function walkFiles(readdir, cap = Infinity) {
+  const files = [];
+  let cut = false;
+  const walk = async (dir) => {
+    for (const f of await readdir(dir)) {
+      if (cut) return;
+      if (skipped(f.name)) continue;
+      const path = dir ? `${dir}/${f.name}` : f.name;
+      if (f.dir) await walk(path);
+      else if (files.length >= cap) cut = true;
+      else files.push(path);
+    }
+  };
+  await walk("");
+  return { files, cut };
+}
+
+// The first `cap` files of a listing. -> { files, cut }
+export const capped = (files, cap = Infinity) => ({ files: files.length > cap ? files.slice(0, cap) : files, cut: files.length > cap });
+
+// The notice for a note shown by path that the list leaves out because a folder above it is
+// skipped, or null.
+export function unlisted(index, path) {
+  if (index.lower.has(path.toLowerCase())) return null;
+  return path.split("/").slice(0, -1).some(skipped) ? `${base(path)} is in a folder Vaultr does not list.` : null;
+}
