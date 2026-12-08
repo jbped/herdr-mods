@@ -106,6 +106,14 @@ test("stoppedBatch: stopped on the first mod while writing its files", () => {
   assert.deepEqual(b.failed, [["dockr", "Moddr was closed before it finished. Some files were already replaced"], ["gitr", "not started"]]);
 });
 
+test("stoppedBatch: why says whether the list closed or Moddr restarted", () => {
+  const w = { kind: "all", names: ["dockr", "gitr"], at: 0, name: "dockr", failed: [], files: true };
+  assert.deepEqual(stoppedBatch({ ...w, why: "restart" }).failed,
+    [["dockr", "Moddr restarted before it finished. Some files were already replaced"], ["gitr", "not started"]]);
+  assert.deepEqual(stoppedBatch({ ...w, why: "list", files: false }).failed, [["dockr", "Moddr was closed before it finished"], ["gitr", "not started"]]);
+  assert.deepEqual(stoppedBatch({ ...w, at: 0, name: null, why: "not started" }).failed, [["dockr", "not started"], ["gitr", "not started"]]);
+});
+
 test("stoppedBatch: a record past its last mod, or with bad fields, still makes a batch", () => {
   assert.deepEqual(stoppedBatch({ kind: "all", names: ["a"], at: 1, failed: [] }).failed, []);
   assert.deepEqual(stoppedBatch({ kind: "all" }), { names: [], at: 0, failed: [], done: true });
