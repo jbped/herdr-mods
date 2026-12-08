@@ -26,16 +26,18 @@ One copy can read a different vault through its props: `{ "vault": "<folder>", "
 
 ## Link clicks
 
-Ctrl-click (Cmd-click on macOS) a path to a `.md` file in a Herdr terminal and it opens in the Vaultr dialog at that note. Link clicks open the dialog whatever Open as says (Settings). `mod.json` declares the rule `{ "kind": "file", "pattern": "(?i)\\.md$" }`, and `link.js` answers the click.
+Ctrl-click (Cmd-click on macOS) a path to a `.md` file in a Herdr terminal and it opens in Vaultr at that note, where Open as says (Settings): the dialog, the Vaultr Tab of the space you clicked in, or a Vaultr Pane beside the terminal you clicked in. `mod.json` declares the rule `{ "kind": "file", "pattern": "(?i)\\.md$" }`, and `link.js` answers the click.
 
 - The first time Herdr sees the rule on a layout of your own, it adds `vaultr` to that layout's root `link_handlers`. Herdr tries the mods in that list in order. When another mod also takes `.md`, put `vaultr` first to have Vaultr open them, or remove it from the list to stop.
-- A note inside a saved vault opens in that vault. With vaults inside each other, the deepest wins. The vault is this dialog's own: other copies keep theirs.
+- A note inside a saved vault opens in that vault. With vaults inside each other, the deepest wins. The vault is that copy's own: other copies keep theirs.
 - Any other note opens as a **Temporary Vault**: the nearest folder above it that holds `.obsidian/`, up to your home folder, else the note's own folder. The tree, search, links, images and backlinks work across it. It is not added to your vaults, and Vaultr remembers nothing about it (no last note, no open folders).
 - The footer shows a "Temporary" chip after its name. Its tooltip says whether a `.obsidian/` folder chose it. Click it, or "vaults", and the vaults form opens with the folder filled in: `enter` or Add saves it, and the note stays on screen. `]`, `[` and picking a vault leave it.
 - A Temporary Vault lists at most 5,000 files. Past that the chip reads "Temporary · first 5,000 files" and a strip says the list is cut. Links to notes left out may not open, and backlinks cover the listed notes only.
 - `plan.md:40` opens at the heading at or before line 40 (frontmatter lines count). The column is ignored.
 - A note in a folder Vaultr skips (a dot folder, `node_modules`) still shows, with the line "<name> is in a folder Vaultr does not list."
-- When the dialog is already open, it shows the clicked note instead of opening another, and `backspace` goes back to the note before. A note in another vault starts a new history. A dialog takes its link through shared state `vaultr.goto`.
+- A click reuses the Vaultr that Vaultr already opened there: the open dialog, the space's Vaultr Tab, or the tab's Vaultr Pane. It shows the clicked note instead of another opening, takes the keyboard, and `backspace` goes back to the note before. A note in another vault starts a new history. The copy takes its link through shared state `vaultr.goto`.
+- With no Vaultr there yet, the tab opens in the space you clicked in, and the pane opens to the right of the pane you clicked in. `ctrl-shift-y` from it goes back to that tab or pane. When the pane cannot be split, a toast says "Vaultr could not open a pane here".
+- Herdr closes the dialog on a click outside it, so with Dialog chosen each click opens a new dialog. The reuse is for the tab and the pane.
 - A path on another machine, or one that is not there: a toast, and nothing opens. A note outside the folder Vaultr may read (your home folder, in WSL mode your Windows home or WSL's own files): a toast, and the note opens in its own app as before.
 - Herdr turns forward-slash and relative paths into links. Backslash paths (`C:\x\plan.md`) and bare file names are not links.
 
@@ -69,7 +71,7 @@ The gear at the right end of the footer, `,`, the Settings button in the vaults 
 | Row | Values | What it does |
 |---|---|---|
 | Show key hints | On (default), Off | Off hides the footer's key legend. The vault text, the gear and `?` stay. |
-| Open as | Dialog (default), Tab, Pane | Where `ctrl-shift-y` and "Vaultr: Open" open Vaultr. `space` moves Dialog, Tab, Pane, Dialog. Click a word to pick it. |
+| Open as | Dialog (default), Tab, Pane | Where `ctrl-shift-y`, "Vaultr: Open" and Ctrl-clicked notes (Link clicks) open Vaultr. `space` moves Dialog, Tab, Pane, Dialog. Click a word to pick it. |
 
 Each place, for the key:
 
@@ -89,8 +91,8 @@ The settings are kept in Herdr's shared state, so every copy reads the same ones
 | `vaultr.open-as` | `"dialog"`, `"tab"` or `"pane"`. Anything else is the dialog. |
 | `vaultr.slots` | `{ "tab:<space>": { pane, tab }, "pane:<tab>": { pane, tab } }`: the Vaultr Tab of each space and Vaultr Pane of each tab. A copy writes its own entry when it starts, and drops it when it closes. |
 | `vaultr.dialog` | `{ overlay, seen }` of the open dialog |
-| `vaultr.back` | `{ space, tab, pane }`: the tab the key came from to the Vaultr Tab |
-| `vaultr.pane-back` | the pane the key came from to the Vaultr Pane |
+| `vaultr.back` | `{ space, tab, pane }`: the tab the key or a link click came from to the Vaultr Tab |
+| `vaultr.pane-back` | the pane the key or a link click came from to the Vaultr Pane |
 
 `vaultr.focus` gives the keyboard to the Vaultr whose pane is focused (any copy Vaultr does not keep track of takes it too).
 

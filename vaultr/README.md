@@ -15,7 +15,7 @@ Read your Obsidian vault inside Herdr: the folder tree, name search, links that 
 - **Backlinks.** Every note lists the notes that link to it.
 - **Live.** A note redraws when Obsidian or an agent saves it, and new notes appear in the tree.
 - **Four places.** Open it as a dialog over the window, as a tab, beside the pane you are working in, or in your layout's side panel. A narrow one shows the note alone.
-- **Settings.** The gear or `,` chooses where `ctrl-shift-y` opens Vaultr: a dialog, a tab in this space, or a pane beside your terminal. Changing it moves an open Vaultr at once, on the same note.
+- **Settings.** The gear or `,` chooses where `ctrl-shift-y` and Ctrl-clicked notes open Vaultr: a dialog, a tab in this space, or a pane beside your terminal. A second click reuses that tab or pane. Changing it moves an open Vaultr at once, on the same note.
 - **Keyboard.** Every action has a key, and the dialog opens on the note you closed it on.
 - **Open in Obsidian.** One key or click opens the note you are reading in Obsidian to edit it.
 
