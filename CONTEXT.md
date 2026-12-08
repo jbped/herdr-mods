@@ -271,6 +271,24 @@ _Avoid_: source, proof, reference
 An Item that is new, or whose Status, date or sentence changed, since the user last had it selected in Command Centr.
 _Avoid_: unread, new, dirty
 
+### Vaultr
+
+**Saved Vault**:
+A folder the user added in Vaultr's vaults form. Kept in shared `vaultr.vaults`. `]` and `[` go round them.
+_Avoid_: vault list entry, bookmark
+
+**Temporary Vault**:
+The folder Vaultr reads for a clicked `.md` that is in no Saved Vault: the nearest folder above the file that holds `.obsidian/`, else the file's own folder. Read as a vault by the copy that opened it until the user leaves it or adds it. Nothing about it is written.
+_Avoid_: scratch vault, folder mode, ad-hoc vault
+
+**Open As**:
+Vaultr's settings row for where it opens: dialog, tab or pane in the current tab. One value, for its key and for link clicks.
+_Avoid_: open mode, placement setting
+
+**Vaultr Tab / Vaultr Pane**:
+The tab (one per space) or pane (one per tab) Vaultr opened itself for its key or a link, marked by its slot. Reused by the next key press or link click in that space or tab.
+_Avoid_: link tab, reader pane
+
 ### Tiling
 
 **Dwindle**:
