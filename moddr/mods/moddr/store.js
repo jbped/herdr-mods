@@ -33,19 +33,60 @@ export async function load() {
   }
 }
 
+/** Moddr's own pending update or restore (`self` on its entry, self.js) as the file holds it:
+ *  only claim writes it, so a save from a copy that loaded before it changed keeps it. */
+async function keepSelf(data) {
+  const e = data.mods?.moddr;
+  if (!isObj(e)) return;
+  const text = await readTextFile(filePath()).catch(() => null);
+  let disk;
+  try { disk = JSON.parse(text); } catch { return; }
+  const self = disk?.mods?.moddr?.self;
+  if (self === undefined) delete e.self;
+  else e.self = self;
+}
+
 /** Writes the data. Another writer's change since the last read is read in first: its mods stay
  *  unless this copy changed the same one. */
 export async function save(data, changed) {
   const text = () => JSON.stringify(data, null, 2) + "\n";
+  await keepSelf(data);
   try {
     await writeTextFile(filePath(), text(), known ?? null);
   } catch {
     const fresh = await load();
     for (const [name, entry] of Object.entries(fresh.data.mods)) if (!changed.has(name)) data.mods[name] = entry;
     for (const name of Object.keys(data.mods)) if (!(name in fresh.data.mods) && !changed.has(name)) delete data.mods[name];
+    await keepSelf(data);
     await writeTextFile(filePath(), text(), known ?? null);
   }
   known = text();
+}
+
+/**
+ * Changes the file as it is on disk now, and writes it only if nobody wrote it meanwhile (the
+ * expected-text guard). change(data) changes data in place and returns false to write nothing.
+ * A write that loses to another writer reads the file again and asks change again. Returns the
+ * data written, or null when change wrote nothing or the file cannot be read.
+ */
+export async function claim(change) {
+  for (let i = 0; i < 3; i++) {
+    const text = await readTextFile(filePath()).catch(() => null);
+    let data = { mods: {} };
+    if (text !== null) {
+      try { data = JSON.parse(text); } catch { return null; }
+      if (!isObj(data)) return null;
+      if (!isObj(data.mods)) data.mods = {};
+    }
+    if (!change(data)) return null;
+    const next = JSON.stringify(data, null, 2) + "\n";
+    try {
+      await writeTextFile(filePath(), next, text);
+    } catch { continue; }
+    known = next;
+    return data;
+  }
+  throw new Error("moddr.json kept changing while Moddr wrote it. Try again");
 }
 
 /** The GitHub token gh is signed in with, or null when gh is missing or signed out. Kept in

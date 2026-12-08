@@ -14,15 +14,21 @@
 // Every copy renders the job from that record. Without a badge, and for the drift space, the
 // dialog runs the work itself and beats the record; the next dialog shows work whose copy went
 // away as stopped, on its row or in the Update all banner (guard.js).
+//
+// Moddr never writes its own folder. Update and Restore on its own row stage the files in the
+// dialog, save a pending record on Moddr's entry in moddr.json, and open a space where the
+// person's agent copies them in (update.js openSelf). Every copy that loads checks whether the
+// live files now match, and the one whose write wins records it (self.js, settleSelf).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
-import { checking, closeOverlay, notify, props, run, setShared, settings, shared, theme } from "herdr";
-import { SEARCH, parseSource, resolve, sourceUrl, state } from "./track.js";
+import { checking, closeOverlay, notify, props, run, setShared, settings, shared, spaces, theme } from "herdr";
+import { SEARCH, fingerprint, parseSource, resolve, sourceUrl, state, writePlan } from "./track.js";
 import { Ctx, SUMMARY, busyElsewhere, io, settings as settings_ } from "./engine.js";
-import { backups, openDrift, restore, update } from "./update.js";
-import { openUrl } from "./store.js";
-import { batchSettled, beatDue, within } from "./guard.js";
+import { backups, openDrift, openSelf, restore, rmTree, selfDir, update } from "./update.js";
+import { claim, files, filesIn, openUrl } from "./store.js";
+import { BEAT, batchSettled, beatDue, within } from "./guard.js";
+import { backupWhen, sameFolder, selfBlockReason, selfLine, selfLive, selfState, selfTip, selfToast } from "./self.js";
 import { accept, active, ask, badgeTip, bannerView, defer, listOpen, orphaned, rowView, sweep, takeBack, toast } from "./handoff.js";
 
 const HALF_PAGE = 6;
@@ -30,6 +36,7 @@ const SHOWN_COMMITS = 8;
 const BADGE_POLL = 10 * 60e3; // how often the badge asks whether a refresh is due
 const BADGE_FIRST = 30e3; // the badge's first look, after Herdr has settled
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const SELF = "moddr"; // Moddr's own row
 // The legend: [key, what]. KEYS is the list "?" shows; the footer line is built in render.
 const KEYS = [
   ["j / k", "down / up"], ["g / G", "first / last"], ["ctrl-r", "refresh"], ["f", "find sources again"],
@@ -101,12 +108,13 @@ function ago(at, now = Date.now()) {
 
 const short = (sha) => String(sha ?? "").slice(0, 7);
 
-/** A backup's id, 20261123-191918-3ca957c, as "Nov 23, 19:19 · 3ca957c". */
+/** A backup's id, 20261123-191918-3ca957c, as "Nov 23, 19:19 · 3ca957c". The agent's backup
+ *  before Moddr's own update is labelled self-<sha>. */
 function backupName(id) {
   const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})\d{2}(?:-(.+))?$/.exec(String(id ?? ""));
   if (!m) return String(id ?? "");
-  const label = { "before-restore": "before a restore", drift: "before a drift talk" }[m[6]] ?? m[6];
-  return `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}, ${m[4]}:${m[5]}${label ? ` · ${label}` : ""}`;
+  const label = { "before-restore": "before a restore", drift: "before a drift talk" }[m[6]] ?? m[6]?.replace(/^self-/, "");
+  return `${backupWhen(id)}${label ? ` · ${label}` : ""}`;
 }
 
 export default class Moddr extends View {
@@ -144,6 +152,7 @@ export default class Moddr extends View {
     }
     cx.spawn(async (cx) => {
       await this.ctx.load();
+      await this.settleSelf(waiter(cx));
       await this.loadBackups();
       this.seen = shared(SUMMARY)?.at ?? 0;
       cx.notify();
@@ -158,7 +167,7 @@ export default class Moddr extends View {
       const at = shared(SUMMARY)?.at ?? 0;
       if (at > this.seen && !this.ctx.running) {
         this.seen = at;
-        cx.spawn(async (cx) => { await this.ctx.load(); cx.notify(); });
+        cx.spawn(async (cx) => { await this.ctx.load(); await this.settleSelf(waiter(cx)); cx.notify(); });
       }
     });
   }
@@ -168,6 +177,8 @@ export default class Moddr extends View {
     this.beatAt = 0;
     this.elsewhere = false;
     this.job = null; // the record of the job this badge runs
+    this.selfAt = 0; // when this badge last looked at Moddr's own pending change
+    this.selfBusy = true;
     setShared(BADGE, { id: this.ctx.id, at: Date.now() });
     // Work is never resumed after a restart: files may be part written, and the person did not
     // ask again. What no live copy runs is reported as stopped.
@@ -182,6 +193,15 @@ export default class Moddr extends View {
       if (held()) return; // a job was asked for meanwhile: it goes first
       await this.ctx.refresh({ onChange: () => cx.notify(), wait: waiter(cx) });
       this.seen = shared(SUMMARY)?.at ?? 0;
+    });
+    // The saved record, for Moddr's own pending change: a reload as its agent writes the last
+    // file is how that change ends, and this badge may be the copy that records it.
+    cx.spawn(async (cx) => {
+      this.seen = shared(SUMMARY)?.at ?? 0;
+      await this.ctx.load();
+      await this.settleSelf(waiter(cx));
+      this.selfBusy = false;
+      cx.notify();
     });
     cx.timer.after(BADGE_FIRST, (cx) => tick(cx));
     cx.timer.every(BADGE_POLL, (cx) => tick(cx));
@@ -199,6 +219,7 @@ export default class Moddr extends View {
   badgeTick(cx) {
     const now = Date.now();
     this.pulse(cx);
+    this.watchSelf(cx, now);
     // Two badges: the one that started last holds the hint and clears it when it closes. The
     // other takes it back here.
     if (!shared(BADGE)) setShared(BADGE, { id: this.ctx.id, at: now });
@@ -216,6 +237,89 @@ export default class Moddr extends View {
     if (taken) { this.runJob(cx, taken); return; }
     const waiting = refreshing ? defer(w, this.ctx.id, now) : null;
     if (waiting) setShared(WORK, waiting);
+  }
+
+  /** The badge loads the record again when another copy saved a check or a job (the dialog that
+   *  staged Moddr's own change shares one), and while that change is pending and its space is
+   *  open, looks every BEAT whether the live files match. An exception to CODING_STANDARDS rule
+   *  5, beside pulse's: a file the agent removes may not reload Moddr, so nothing else wakes a
+   *  copy to look. */
+  watchSelf(cx, now) {
+    if (this.selfBusy || this.job || this.ctx.running) return;
+    const at = shared(SUMMARY)?.at ?? 0;
+    const reload = at > this.seen;
+    const due = selfLive(this.selfNow()?.st) && now - this.selfAt >= BEAT;
+    if (!reload && !due) return;
+    this.seen = at;
+    this.selfAt = now;
+    this.selfBusy = true;
+    cx.spawn(async (cx) => {
+      if (reload) await this.ctx.load();
+      await this.settleSelf(waiter(cx));
+      this.selfBusy = false;
+      cx.notify();
+    });
+  }
+
+  /** Moddr's own pending change now: { pending, space, st } (selfState), or null with none. */
+  selfNow() {
+    const pending = this.ctx.entry(SELF)?.self;
+    if (!pending?.action) return null;
+    const space = spaces().find((sp) => sp.machine == null && sameFolder(sp.folder, pending.folder)) ?? null;
+    const f = this.selfFacts?.at === pending.at ? this.selfFacts : null;
+    const st = selfState(pending, { matches: Boolean(f?.matches), space: Boolean(space), agent: space?.status ?? null, fp: f?.fp ?? null }, Date.now());
+    return { pending, space, st };
+  }
+
+  /** Moddr's own change while it holds other updates (its space is open), or null. */
+  selfHeld() {
+    const now = this.selfNow();
+    return now && selfLive(now.st) ? now : null;
+  }
+
+  /** u or z on Moddr's row while its change is pending: its space, and the list closes. */
+  goSelf(held) {
+    if (!held?.space) return;
+    run("space.select", { id: held.space.id });
+    this.dismiss();
+  }
+
+  /** Looks whether Moddr's live files match its pending change's source. When they do, records
+   *  it: the copy whose moddr.json write wins sets installed, clears the change, deletes the
+   *  staged files, posts the toast and checks Moddr again. The others find the change gone. */
+  async settleSelf(wait) {
+    const pending = this.ctx.entry(SELF)?.self;
+    if (!pending?.action) { this.selfFacts = null; return; }
+    let live;
+    let want;
+    try {
+      live = await files(SELF, wait);
+      want = await filesIn(pending.source, wait);
+    } catch {
+      // The source went with a change another copy recorded, or git failed: read the record again.
+      await this.ctx.load();
+      return;
+    }
+    const { write, remove } = writePlan(live, want);
+    const matches = !write.length && !remove.length;
+    this.selfFacts = { at: pending.at, matches, fp: fingerprint(live) };
+    if (!matches) return;
+    const data = await claim((d) => {
+      const e = d.mods[SELF];
+      if (!e?.self || e.self.at !== pending.at) return false;
+      e.installed = pending.action === "restore" ? null : pending.sha;
+      delete e.self;
+      return true;
+    }).catch(() => null);
+    if (!data) { await this.ctx.load(); return; }
+    this.ctx.data = data;
+    this.selfFacts = null;
+    await rmTree(selfDir()).catch(() => {});
+    notify(selfToast(pending));
+    if (this.ctx.entry(SELF)?.source) {
+      try { await this.ctx.checkOne(SELF, () => {}, wait); } catch { /* the error is on the record */ }
+    }
+    this.ctx.share();
   }
 
   /** Changes the record of the badge's job and shares it, beaten now. */
@@ -406,6 +510,9 @@ export default class Moddr extends View {
 
   /** u: asks first. Only a tracked mod with something to take. */
   askUpdate(name) {
+    // Moddr's own change pending: u on its row goes to its space, other updates wait.
+    const held = this.selfHeld();
+    if (held) { if (name === SELF) this.goSelf(held); return; }
     const e = this.ctx.entry(name);
     const s = state(e, this.ctx.busy.has(name));
     if (!e?.source || active(shared(WORK), Date.now()) || !["updates", "edited", "unknown"].includes(s)) return;
@@ -421,7 +528,7 @@ export default class Moddr extends View {
 
   /** U: asks once, naming every mod it will update and every one it leaves. */
   askUpdateAll() {
-    if (active(shared(WORK), Date.now())) return;
+    if (active(shared(WORK), Date.now()) || this.selfHeld()) return;
     const { names, skipped } = this.updatable();
     if (!names.length) return;
     this.confirm = { name: null, kind: "all", names, skipped };
@@ -466,14 +573,17 @@ export default class Moddr extends View {
   }
 
   askRestore(name) {
+    const held = this.selfHeld();
+    if (held) { if (name === SELF) this.goSelf(held); return; }
     if (!this.saved[name]?.length || active(shared(WORK), Date.now())) return;
     this.confirm = { name, kind: "restore" };
   }
 
   /** Asks for an update or a restore: the badge runs it when one is in the layout, else this copy. */
   change(cx, name, kind) {
+    if (name === SELF) { this.selfStart(cx, kind); return; }
     this.confirm = null;
-    if (active(shared(WORK), Date.now())) return;
+    if (active(shared(WORK), Date.now()) || this.selfHeld()) return;
     const fields = kind === "restore" ? { name, backup: this.saved[name]?.[0]?.dir } : { name };
     if (kind === "restore" && !fields.backup) return;
     const record = ask(kind, fields, this.ctx.id, shared(BADGE), Date.now());
@@ -506,6 +616,53 @@ export default class Moddr extends View {
       this.saved[name] = await backups(name);
       cx.notify();
       if (e?.source) this.checkOne(name, cx);
+    });
+  }
+
+  /** Moddr's own update or restore: stages it in this copy, like the drift space, saves the
+   *  pending record and opens the agent's space, then the list closes. A close before the space
+   *  opens is reported as a stop. */
+  selfStart(cx, action) {
+    this.confirm = null;
+    if (active(shared(WORK), Date.now()) || this.selfHeld()) return;
+    const e = this.ctx.entry(SELF);
+    const from = action === "restore" ? this.saved[SELF]?.[0] : null;
+    if (action === "restore" ? !from : !e?.source) return;
+    this.work = ask("self", { name: SELF, action }, this.ctx.id, null, Date.now());
+    setShared(WORK, this.work);
+    cx.spawn(async (cx) => {
+      const keep = async (pending) => {
+        const data = await claim((d) => { d.mods[SELF] = { ...(d.mods[SELF] ?? {}), self: pending }; return true; });
+        if (data) this.ctx.data = data;
+        // A new summary makes a live badge load the record, so it follows the space too.
+        this.ctx.share();
+      };
+      try {
+        const r = await openSelf(action, e, { from, wait: waiter(cx), keep, onStep: (step) => { this.setWork({ step }); cx.notify(); } });
+        if (!r.already) {
+          this.setWork(null);
+          this.dismiss();
+          return;
+        }
+        // Nothing to copy: recorded at once.
+        const data = await claim((d) => {
+          const m = d.mods[SELF] ?? (d.mods[SELF] = {});
+          m.installed = action === "restore" ? null : r.sha;
+          delete m.self;
+          return true;
+        });
+        if (data) this.ctx.data = data;
+        const note = action === "restore" ? `Your files already match the backup from ${backupWhen(from.id)}.` : `Your files already match ${short(r.sha)}.`;
+        this.setWork({ state: "done", step: null, note, ended: Date.now() });
+        this.endedSeen = this.work.ended;
+        this.work = null;
+        if (this.ctx.entry(SELF)?.source) this.checkOne(SELF, cx);
+      } catch (err) {
+        this.setWork({ state: "failed", step: null, error: String(err?.message ?? err), ended: Date.now() });
+        this.endedSeen = this.work.ended;
+        this.work = null;
+      }
+      cx.notify();
     });
   }
 
@@ -671,7 +828,8 @@ export default class Moddr extends View {
     const sum = shared(SUMMARY);
     const updates = Array.isArray(sum?.updates) ? sum.updates : [];
     const w = shared(WORK);
-    const job = active(w, Date.now()) ? badgeTip(w) : null;
+    const own = this.selfHeld();
+    const job = active(w, Date.now()) ? badgeTip(w) : own ? selfTip(own.pending.action) : null;
     const running = Boolean(job) || this.ctx.running || busyElsewhere(this.ctx.id);
     const color = updates.length ? t.done : sum?.error ? t.working : t.muted;
     const tip = job ? job
@@ -707,6 +865,8 @@ export default class Moddr extends View {
     const w = shared(WORK);
     const held = active(w, Date.now()); // a job is queued or running in some copy
     const free = !busy && !held;
+    const own = this.selfNow(); // Moddr's own pending change
+    const ownHeld = own && selfLive(own.st) ? own : null; // ...while it holds other updates
     const sel = this.selected();
     const tracked = ctx.tracked();
     const updates = tracked.filter((n) => state(ctx.entry(n)) === "updates").length;
@@ -784,21 +944,37 @@ export default class Moddr extends View {
         return box;
       }
       if (rv) box.child(text(rv.text, 12, t[rv.tone]));
+      const self = name === SELF;
+      // Moddr's own change: who is doing it and where, or why it did not finish.
+      const line = self && !rv && own ? selfLine(own.st) : null;
+      if (line) {
+        box.child(h_flex().gap(0).min_w(0).flex_wrap().text_size(12)
+          .child(div().text_color(t[line.tone]).child(line.text))
+          .when(Boolean(line.suffix), (el) => el.child(div().text_color(t[line.suffixTone]).child(line.suffix))));
+      }
+      if (self && ownHeld) {
+        box.child(h_flex().pt(2).gap(6).items_center()
+          .child(button("moddr-self-go", "Go to the space", () => this.goSelf(ownHeld), { key: "u" })));
+        return box;
+      }
       if (ask) {
-        const q = ask === "update"
-          ? `${edits.length ? `Replace your changes to ${edits.length} ${edits.length === 1 ? "file" : "files"}?` : `Update ${name}?`} A backup is kept.`
-          : `Put back the backup from ${backupName(saved[0]?.id)}? A backup is kept.`;
+        const q = self
+          ? (ask === "update"
+            ? "Update Moddr with an agent? Your agent opens in a new space and copies the new files in one at a time. Moddr reloads as they land."
+            : `Put back the backup from ${backupWhen(saved[0]?.id)} with an agent? Your agent opens in a new space and copies the files back one at a time. Moddr reloads as they land.`)
+          : ask === "update"
+            ? `${edits.length ? `Replace your changes to ${edits.length} ${edits.length === 1 ? "file" : "files"}?` : `Update ${name}?`} A backup is kept.`
+            : `Put back the backup from ${backupName(saved[0]?.id)}? A backup is kept.`;
         box.child(h_flex().gap(8).items_center()
-          .child(div().flex_1().min_w(0).text_size(12).text_color(edits.length && ask === "update" ? t.working : t.foreground).child(q))
+          .child(div().flex_1().min_w(0).text_size(12).text_color(edits.length && ask === "update" && !self ? t.working : t.foreground).child(q))
           .child(button(`moddr-yes-${name}`, ask === "update" ? "Update" : "Restore", (cx) => this.change(cx, name, ask), { key: "y", primary: true }))
           .child(button(`moddr-no-${name}`, "Cancel", () => { this.confirm = null; }, { key: "n" })));
         return box;
       }
 
       // At most two buttons, the first solid. Every other action is a key, listed under ?.
-      const self = name === "moddr";
       const acts = [];
-      if (s === "updates" && !self) acts.push(["update", "Update", () => this.askUpdate(name), "u"]);
+      if (s === "updates") acts.push(["update", self ? "Update with an agent" : "Update", () => this.askUpdate(name), "u"]);
       if (edits.length || s === "unknown") acts.push(["drift", "Discuss drift", (cx) => this.discuss(cx, name), "a"]);
       if (s === "unknown") acts.push(["mark", "Mark installed", (cx) => this.markInstalled(name, cx), "m"]);
       if (s === "untracked") acts.push(["set", "Set source", () => this.startEdit(name), "s"]);
@@ -814,13 +990,16 @@ export default class Moddr extends View {
           .hover((x) => x.text_color(t.foreground)).tooltip(sourceUrl(src)).on_click(() => this.openSource(name))
           .child(repo).child(svg("mods/moddr/external.svg").size(10).text_color(t.dim)).child(div().text_color(t.dim).child("o"))
         : null;
-      if (!acts.length && !src && !ver) return box;
+      // While Moddr changes itself, this row's Update and Restore wait, and the row says why.
+      const waits = ownHeld && (s === "updates" || saved.length > 0);
+      const reason = () => { if (waits) box.child(text(selfBlockReason(ownHeld.pending.action), 12, t.muted)); return box; };
+      if (!acts.length && !src && !ver) return reason();
       box.child(h_flex().pt(2).gap(6).items_center()
-        .children(acts.slice(0, 2).map(([id, label, on, k], i) => button(`moddr-${id}-${name}`, label, on, { key: k, primary: i === 0, enabled: free })))
+        .children(acts.slice(0, 2).map(([id, label, on, k], i) => button(`moddr-${id}-${name}`, label, on, { key: k, primary: i === 0, enabled: free && !(ownHeld && id === "update") })))
         .child(h_flex().flex_1().min_w(0).justify_end().gap(10).items_center().text_size(11).font_family(mono)
           .when(Boolean(ver), (el) => el.child(div().min_w(0).truncate().text_color(t.dim).child(ver)))
           .when(Boolean(open), (el) => el.child(open))));
-      return box;
+      return reason();
     };
 
     const row = (name) => {
@@ -852,12 +1031,13 @@ export default class Moddr extends View {
     for (const g of groups(ctx.names, (n) => ctx.entry(n), this.sort)) {
       const names = g.names;
       const all = g.key === "updates" && this.sort === "state" && this.updatable().names.length >= 2;
+      const allFree = free && !ownHeld;
       children.push(h_flex().flex_none().px(16).pt(children.length ? 14 : 10).pb(4).gap(6).items_center()
         .child(div().text_size(11).font_semibold().text_color(t.muted).child(g.title))
         .child(div().text_size(11).text_color(t.dim).child(String(names.length)))
         .when(all, (el) => el.child(div().flex_1()).child(h_flex().id("moddr-update-all").flex_none().gap(5).items_center().text_size(11)
-          .text_color(free ? t.muted : t.dim)
-          .when(free, (x) => x.cursor_pointer().hover((y) => y.text_color(t.foreground)).on_click((_e, cx) => { this.askUpdateAll(); cx.notify(); }))
+          .text_color(allFree ? t.muted : t.dim)
+          .when(allFree, (x) => x.cursor_pointer().hover((y) => y.text_color(t.foreground)).on_click((_e, cx) => { this.askUpdateAll(); cx.notify(); }))
           .child("Update all").child(keyHint("U")))));
       // The first row of a section scrolls to its heading, so the heading stays in view.
       names.forEach((n, i) => { index[n] = i === 0 ? children.length - 1 : children.length; children.push(row(n)); });
@@ -909,6 +1089,7 @@ export default class Moddr extends View {
           .child(button("moddr-all-yes", "Update all", (cx) => this.updateAll(cx, ask.names), { key: "y", primary: true }))
           .child(button("moddr-all-no", "Cancel", () => { this.confirm = null; }, { key: "n" })))
         .when(ask.skipped.length > 0, (el) => el.child(text(`Leaves ${list(ask.skipped)}: changed here. a on a mod talks its changes through with an agent.`, 11.5, t.working)))
+        .when(state(ctx.entry(SELF)) === "updates", (el) => el.child(text("Leaves moddr: it updates through an agent. u on its row starts it.", 11.5, t.muted)))
       : bv?.spin
         ? h_flex().flex_none().mx(12).mt(10).px(10).py(7).gap(8).items_center().rounded(6).bg(t.raised).text_size(12).text_color(t.accent)
           .child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90))

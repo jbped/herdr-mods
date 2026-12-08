@@ -14,7 +14,8 @@
 import { appHome, exec, knownAgents, machines, run, focused, spaces } from "herdr";
 import * as fs from "fs/promises";
 import * as store from "./store.js";
-import { sourceUrl, writePlan } from "./track.js";
+import { fingerprint, sourceUrl, writePlan } from "./track.js";
+import { SPACE, backupWhen, selfBrief, selfTask } from "./self.js";
 import { argPath, copyCommand, herdrAppCommands, placePath } from "./platform.js";
 import { within } from "./guard.js";
 
@@ -146,13 +147,13 @@ export async function restore(name, from, { wait, onStep = () => {} }) {
 // ---- The drift space ----
 
 /** Where an agent can run for the person: the focused space's machine first, then this
- *  computer, then the others. A machine counts when an agent is installed there and it can see
- *  this computer's files (this computer, or WSL on it). In WSL mode this computer is Linux and
- *  gets the /mnt/<d>/ path. Returns { machine, agent, path } or null. */
-async function agentPlace(wait) {
+ *  computer, then the others. here: this computer only. A machine counts when an agent is
+ *  installed there and it can see this computer's files (this computer, or WSL on it). In WSL
+ *  mode this computer is Linux and gets the /mnt/<d>/ path. Returns { machine, agent, path } or null. */
+async function agentPlace(wait, here = false) {
   const dir = appHome();
   const focusedMachine = spaces().find((s) => s.id === focused()?.space)?.machine ?? null;
-  const order = [focusedMachine, null, ...machines().map((m) => m.name).filter(Boolean)];
+  const order = here ? [null] : [focusedMachine, null, ...machines().map((m) => m.name).filter(Boolean)];
   const tried = new Set();
   for (const machine of order) {
     if (tried.has(machine)) continue;
@@ -252,4 +253,56 @@ export async function openDrift(name, entry, { wait = null, onStep = () => {} } 
     task: `Read BRIEF.md in this folder. It is about the drift of my Herdr mod "${name}" from its source. Walk me through it and recommend what to do. Do not change the live mod folder until I say so.`,
   });
   return { agent: place.agent.name, machine: place.machine };
+}
+
+// ---- Moddr's own update or restore ----
+
+export const selfDir = () => `${dataDir()}/self`;
+
+/**
+ * Stages Moddr's own update (action "update", from its source) or restore ("restore", from the
+ * backup `from` { id, dir }), writes <data>/self/BRIEF.md and opens a space on this computer
+ * where the person's agent copies the files in. keep(pending) saves the pending record before
+ * the space opens. Returns { already: true, sha } when the live files already match, without
+ * opening a space, else { already: false, sha }. Throws a message fit to show.
+ */
+export async function openSelf(action, entry, { from = null, wait = null, onStep = () => {}, keep }) {
+  const restore = action === "restore";
+  const dir = selfDir();
+  onStep("Finding an agent");
+  const place = await agentPlace(wait, true);
+  if (!place) throw new Error("No agent is installed on this computer. Install one from Herdr's + menu first");
+  await rmTree(dir);
+  let source = from?.dir;
+  let sha = null;
+  let message = null;
+  if (!restore) {
+    onStep("Downloading the source");
+    const staged = await stage(entry.source, `${dir}/source`, wait);
+    source = staged.root;
+    sha = staged.sha;
+    const c = entry.check ?? {};
+    message = [c.latest, ...(c.behind ?? [])].find((x) => x?.sha === sha)?.message ?? null;
+  }
+  onStep("Writing the brief");
+  const live = `${store.modsDir()}/moddr`;
+  const have = await store.files("moddr", wait);
+  const plan = writePlan(have, await store.filesIn(source, wait));
+  if (!plan.write.length && !plan.remove.length) return { already: true, sha };
+  const label = restore ? "before-restore" : `self-${(entry?.installed ?? "unknown").slice(0, 7)}`;
+  const backupDir = `${backupsDir("moddr")}/${stamp()}-${label}`;
+  const conv = (p) => placePath(p, null, windowsHere());
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(`${dir}/BRIEF.md`, selfBrief({
+    action, sha, message, backupName: restore ? backupWhen(from.id) : null,
+    paths: { live: conv(live), source: conv(source), backup: conv(backupDir), agents: conv(`${appHome()}/AGENTS.md`) },
+    plan, files: Object.keys(have),
+    herdrApp: herdrAppCommands(live, null, windowsHere(), appOnWindows()),
+    windowsHere: windowsHere(),
+  }));
+  const folder = conv(dir);
+  await keep({ action, sha, message, source, backup: restore ? from.id : null, at: Date.now(), folder, fp: fingerprint(have), plan });
+  onStep("Opening the space");
+  run("space.new", { name: SPACE[action], folder, machine: "", argv: place.agent.run, task: selfTask(action, sha, restore ? from.id : null) });
+  return { already: false, sha };
 }
