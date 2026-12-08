@@ -60,6 +60,6 @@ Press `ctrl-shift-y`. It opens a dialog until you choose a tab or a pane in the 
 | `]` / `[` | switch to the next / previous vault |
 | `o` | open the note in Obsidian |
 | `,` | settings |
-| `q` | close Vaultr. Not in the vaults form, or in a copy opened from the palette's tab and pane entries |
+| `q` | close Vaultr. Not in the vaults form, or in a copy opened from the palette's tab and pane entries or a layout block |
 
 Every key, the settings, the tab and pane commands, link clicks, what is not drawn and the limits: [`mods/vaultr/README.md`](mods/vaultr/README.md).
