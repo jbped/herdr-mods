@@ -1058,6 +1058,24 @@ test("Q68: a short id stops the dry run, --write and --delete-source when the Ho
   assert.deepEqual(bytes(dir), before);
 });
 
+test("F2: without --repo, a short id whose vault folder is in another repo folder exits 2 in the dry run, --write and --delete-source", (t) => {
+  const dir = roots(t);
+  const other = join(dir, "home-a", "docs", "12-other-short", "decisions.md");
+  const short = (...args) => withRoots(dir, dir, "migrate", "12", "--to", "home-a", ...args);
+  // home-a's 12-other-short with repo: repo-b, then with none: neither is a copy of the vault's 12.
+  for (const strip of [false, true]) {
+    if (strip) writeFileSync(other, readFileSync(other, "utf8").replace("repo: repo-b\n", ""));
+    const before = bytes(dir);
+    for (const mode of [[], ["--write"], ["--delete-source"]]) {
+      const r = short(...mode);
+      assert.equal(r.code, 2, `${strip} ${mode}: ${r.out}${r.err}`);
+      assert.match(r.err, /pass --repo <name>/, `${mode}`);
+      assert.doesNotMatch(r.out, /already moved/, `${mode}`);
+    }
+    assert.deepEqual(bytes(dir), before);
+  }
+});
+
 test("Q71: migrate fills an empty repo: line in the copied Register, and the dry run says so", (t) => {
   const dir = migrateRoots(t);
   const reg = join(SRC(dir), "decisions.md");

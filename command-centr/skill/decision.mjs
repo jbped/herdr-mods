@@ -784,13 +784,15 @@ function migrate(ctx, o, args, emit) {
   const all = rootFolders(from, ticket, ctx.only);
   const found = short && ctx.only == null ? all.filter((f) => folderRepo(from, f) === ctx.here) : all;
   if (!found.length) {
-    const moved = rootFolders(to, ticket, short ? (ctx.only ?? ctx.here) : null);
-    if (o["delete-source"] && moved.length) {
-      return { ok: true, action: "migrate", mode: "delete", ticket, state: "moved", target: moved[0], lines: [`already moved: ${moved[0]} (no folder for ${ticket} in ${from.name})`] };
-    }
+    // A folder for the id in another repo folder: every mode asks for --repo, --delete-source too (F2).
     if (all.length) {
       throw new Exit(2, `ticket ${ticket} has 1 to 3 digits, so its folder in ${from.name} must be the git repo's here (${ctx.here ?? "not a git repo"}). Ask the person which, then pass --repo <name>:\n${all.map((f) => `${folderRepo(from, f) ?? "no repo:"}  ${f}`).join("\n")}`,
         { candidates: all });
+    }
+    // Already moved: no source folder for the id and repo, and the target holds the copy.
+    const moved = rootFolders(to, ticket, short ? (ctx.only ?? ctx.here) : null);
+    if (o["delete-source"] && moved.length) {
+      return { ok: true, action: "migrate", mode: "delete", ticket, state: "moved", target: moved[0], lines: [`already moved: ${moved[0]} (no folder for ${ticket} in ${from.name})`] };
     }
     throw new Exit(2, `no ticket folder for ${ticket} in ${from.name} (${from.docs})`, { missing: true });
   }
