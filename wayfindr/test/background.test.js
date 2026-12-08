@@ -296,3 +296,32 @@ test("fetchPrList: a fetch started during another keeps the older fetch's landed
   assert.deepEqual(state.prs.data, [a1, b1]);
   assert.deepEqual(rb.toasts.map((x) => x.prs), [["k2"]]);
 });
+
+import { layCachedPrs } from "../mods/wayfindr/background.js";
+
+// #100: a newer cache laid over the list (reloadModel) replaces the next fetch's baseline when the state keeps one.
+test("layCachedPrs: a newer cache over a state with landed makes the cache the baseline, status cached", () => {
+  const l0 = [w(acct([pr(1)]))], c = [w(acct([pr(1), pr(2)]))];
+  const next = layCachedPrs({ status: "cached", data: [w(acct([pr(3)]))], at: 5, tried: 4, landed: l0 }, { data: c, at: 9 });
+  assert.deepEqual(next, { status: "cached", data: c, at: 9, tried: 4, landed: c });
+});
+
+test("layCachedPrs: an ok state stays ok", () => {
+  const c = [w(acct([pr(2)]))];
+  assert.deepEqual(layCachedPrs({ status: "ok", data: [], at: 5, tried: 4 }, { data: c, at: 9 }), { status: "ok", data: c, at: 9, tried: 4 });
+  assert.deepEqual(layCachedPrs(null, { data: c, at: 9 }), { status: "cached", data: c, at: 9 });
+});
+
+test("layCachedPrs: a loading state, an older cache and no cache leave the state as it is", () => {
+  const loading = { status: "loading", data: [], at: 5, tried: 6, landed: [] };
+  assert.equal(layCachedPrs(loading, { data: [], at: 9 }), loading);
+  const ok = { status: "ok", data: [], at: 9 };
+  assert.equal(layCachedPrs(ok, { data: [], at: 9 }), ok);
+  assert.equal(layCachedPrs(ok, { data: [], at: 3 }), ok);
+  assert.equal(layCachedPrs(ok, null), ok);
+});
+
+test("layCachedPrs: a state without landed gains none", () => {
+  const next = layCachedPrs({ status: "cached", data: [], at: 5 }, { data: [], at: 9 });
+  assert.equal("landed" in next, false);
+});

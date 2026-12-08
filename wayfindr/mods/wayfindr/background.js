@@ -102,6 +102,19 @@ export function startPrFetch(prs, tried) {
 }
 
 /**
+ * A newer cached list laid over the list state, as a UI copy taking the lease reads it (D5, #100). Skipped, returning
+ * `prs` itself, when there is no cache, a fetch is loading, or the cache is not newer. Else "ok" stays "ok" and any
+ * other status becomes "cached". A state with `landed` (a fetch's, marked "cached" by a Settings save) takes the
+ * cache as the next fetch's baseline.
+ * @param {{ status: string, data: any, at: number | null, landed?: any } | null} prs the list state now
+ * @param {{ data: any, at: number } | null} cp the cached list
+ */
+export function layCachedPrs(prs, cp) {
+  if (!cp || prs?.status === "loading" || (prs?.at && cp.at <= prs.at)) return prs;
+  return { ...(prs ?? {}), status: prs?.status === "ok" ? "ok" : "cached", ...cp, ...(prs && "landed" in prs ? { landed: cp.data } : {}) };
+}
+
+/**
  * One Pull Request list fetch (#102), without Herdr so its baseline and its race are tested (#100).
  * `prev`: the last list that landed, the toast diff's baseline. `shown`: the list shown when the fetch starts, which
  * may hold an older fetch's parts; the per-Account parts start from it (#100). Defaults to `prev`.

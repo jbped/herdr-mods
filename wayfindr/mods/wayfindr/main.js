@@ -20,7 +20,7 @@ import { sameRepo, scanRoots } from "./clones.js";
 import { diffRows, longestLine, loadBranchDiff, firstWorktree, branchScope } from "./prdiff.js";
 import { groupFiles, viewedKey, applyViewed, threadsOn, unplacedThreads, barePath } from "./prfiles.js";
 import { COMMENTS_DIR, parseComments, commentsOn, coveredRows, openAt, extendOpen, saveComment, removeComment, linesOf, rowOf, verdictsFor, verdictLabel, canPost, toReview, confirmText } from "./prcomments.js";
-import { newItems, toastsFor, fetchPrList, startPrFetch } from "./background.js";
+import { newItems, toastsFor, fetchPrList, startPrFetch, layCachedPrs } from "./background.js";
 import { byColumn, byRepo, initials, trackColumns, can, repoFilter, moveTarget, NO_COLUMN } from "./providers/contract.js";
 import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, recordedPanes, remakePlan } from "./panes.js";
 import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, due, POLL_MS, cachedOpened, withOpened, prunedOpened, withPaneOpened, mergeOpened } from "./cache.js";
@@ -562,11 +562,8 @@ export default class Wayfindr extends View {
       if (c && e?.status !== "loading" && (!e?.at || c.at > e.at)) this.boards[b.id] = { ...(e ?? {}), status: e?.status === "ok" ? "ok" : "cached", ...c };
     }
     const cp = cachedPrs(cache, prsKey(p.accounts));
-    if (cp && this.prs?.status !== "loading" && (!this.prs?.at || cp.at > this.prs.at)) {
-      // A state a Settings save marked "cached" mid-fetch keeps `landed`, the next fetch's baseline: the cache is now it (#100).
-      this.prs = { ...(this.prs ?? {}), status: this.prs?.status === "ok" ? "ok" : "cached", ...cp, ...(this.prs && "landed" in this.prs ? { landed: cp.data } : {}) };
-      this.prsWhole = cp.data;
-    }
+    const laid = layCachedPrs(this.prs, cp);
+    if (laid !== this.prs) { this.prs = laid; this.prsWhole = cp.data; }
     this.opened = cachedOpened(cache);
     this.publishReview();
   }
