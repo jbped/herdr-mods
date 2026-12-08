@@ -21,7 +21,7 @@ import { parse, registerPlace, keepGood, nextCode } from "./register.js";
 import {
   spaceTicket, spaceNames, inFocus, initialState, cycleStatus, toggleScope, toggleType, clearFilters, isFiltered, filtered,
   view, cursorStart, stepTicket, headerCount, toggleUnseen, setQuery, clearSearch, isSearched, TYPE_NAMES,
-  spaceRoot, setRoots, shownRegisters, pickSel, restoreFrom, reusable, rootAt, saveLands, asksGit,
+  spaceRoot, setRoots, shownRegisters, pickSel, restoreFrom, reusable, rootAt, saveLands, asksGit, gitRetryIn,
   spaceTie, tieLine, focusStep, noteOnRoots, walkLands,
 } from "./scope.js";
 import { makeSeen } from "./seen.js";
@@ -291,6 +291,7 @@ export default class CommandCentr extends View {
     this.commonTops = new Map();
     this.topsFailed = new Map(); // pathKey(folder) -> when git failed to answer: asked again 30 s later
     this.asking = new Set();
+    this.topsRetry = null;  // { at, timer }: the render that asks a failed folder's git again (F3)
     this.scopeRootsOf = null; // [rootList, fallbackName, the Roots with the fallback marked]
     this.loading = true;
     bindEscape(cx);
@@ -1098,7 +1099,8 @@ export default class CommandCentr extends View {
   // space: those map to the Fallback root.
   learnTops(space, cwds, cx) {
     if (checking() || !space || space.machine || this.rootList.length < 2) return;
-    for (const folder of [space.folder, ...cwds]) {
+    const folders = [space.folder, ...cwds];
+    for (const folder of folders) {
       const key = folder && pathKey(folder);
       if (!asksGit(key, this.commonTops, this.asking, this.topsFailed, Date.now())) continue;
       this.asking.add(key);
@@ -1113,9 +1115,24 @@ export default class CommandCentr extends View {
         // A failed answer is "not known yet": prefix matching decides, and git is asked again later.
         this.commonTops.set(key, top);
         if (top == null) this.topsFailed.set(key, Date.now()); else this.topsFailed.delete(key);
+        this.retryTops([key], cx);
         cx.notify();
       });
     }
+    this.retryTops(folders.map((f) => f && pathKey(f)), cx);
+  }
+
+  // A failed git answer is asked again 30 s later even when nothing else renders (F3): a timer renders
+  // when the first of keys is due, and that render's learnTops asks. Only while the window is visible:
+  // a hidden window drops the timer, and its next render asks whatever is due.
+  retryTops(keys, cx) {
+    if (!win()?.visible) return;
+    const ms = gitRetryIn(keys, this.commonTops, this.asking, this.topsFailed, Date.now());
+    if (ms == null) return;
+    const at = Date.now() + ms;
+    if (this.topsRetry && this.topsRetry.at <= at) return;
+    try { this.topsRetry?.timer.cancel(); } catch {}
+    this.topsRetry = { at, timer: cx.timer.after(ms, (cx) => { this.topsRetry = null; if (win()?.visible) cx.notify(); }) };
   }
 
   // The focused space's id, its focus { root, ticket, repo } when a Register has it, its Home root's

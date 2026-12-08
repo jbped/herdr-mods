@@ -7,7 +7,7 @@ import {
   view, cursorStart, stepTicket, headerCount, toggleUnseen, isFiltered,
   matches, setQuery, clearSearch, isSearched, spaceRoot, setRoots,
   pickSel, restoreFrom, reusable, rootAt, saveLands, asksGit, GIT_RETRY,
-  spaceTie, tieLine, focusStep, noteOnRoots, walkLands,
+  spaceTie, tieLine, focusStep, noteOnRoots, walkLands, gitRetryIn,
 } from "../mods/command-centr/scope.js";
 import { parseRoots, pathKey } from "../mods/command-centr/roots.js";
 
@@ -658,6 +658,20 @@ test("RF17: a failed git answer is asked again after 30 s, a good one never, one
   tops.set("c:/y", "c:/repo");
   assert.equal(asksGit("c:/y", tops, asking, failed, 1e12), false);
   assert.equal(asksGit(null, tops, asking, failed, 0), false);
+});
+
+test("F3: a failed git answer is due again GIT_RETRY after it came, for the keys still in view only", () => {
+  const tops = new Map([["c:/x", null], ["c:/y", null], ["c:/k", "c:/repo"]]);
+  const failed = new Map([["c:/x", 1000], ["c:/y", 5000]]);
+  const asking = new Set();
+  assert.equal(gitRetryIn(["c:/x", "c:/y"], tops, asking, failed, 2000), GIT_RETRY - 1000);
+  assert.equal(gitRetryIn(["c:/y"], tops, asking, failed, 2000), GIT_RETRY + 3000);
+  assert.equal(gitRetryIn(["c:/x"], tops, asking, failed, 1000 + GIT_RETRY + 5), 0);
+  // Known, not asked yet, being asked, or out of view: no wait.
+  assert.equal(gitRetryIn(["c:/k", "c:/new", null], tops, asking, failed, 2000), null);
+  asking.add("c:/x");
+  assert.equal(gitRetryIn(["c:/x"], tops, asking, failed, 2000), null);
+  assert.equal(gitRetryIn([], tops, asking, failed, 2000), null);
 });
 
 test("Q63: a space in repo-b, which home-a and home-b both cover, names the tie; a picked Root or none names none", () => {

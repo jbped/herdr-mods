@@ -341,6 +341,18 @@ export function asksGit(key, tops, asking, failed, now, wait = GIT_RETRY) {
   return tops.get(key) == null && failed.has(key) && now - failed.get(key) >= wait;
 }
 
+// The ms until the first of keys whose git answer failed is due to be asked again (F3), or null when
+// none is waiting: a key not asked yet, known, or being asked has no wait.
+export function gitRetryIn(keys, tops, asking, failed, now, wait = GIT_RETRY) {
+  let due = null;
+  for (const key of keys) {
+    if (!key || asking.has(key) || !tops.has(key) || tops.get(key) != null || !failed.has(key)) continue;
+    const at = Math.max(0, failed.get(key) + wait - now);
+    if (due == null || at < due) due = at;
+  }
+  return due;
+}
+
 // The tie the space's folders meet first, as spaceRoot walks them: two or more Home roots that hold the
 // same folder (step 1) or cover the same repo (step 2) at the same depth. -> { repo, roots: [name] }, repo
 // the tied folder's name, or null when the first folder that matches picks one Root, or none matches.
