@@ -89,7 +89,7 @@ export class Ctx {
   untracked() { return this.names.filter((n) => !this.entry(n)?.source && !this.entry(n)?.ignored); }
 
   async persist(names) {
-    try { this.known = await store.save(this.data, new Set(names), this.known); } catch (e) { this.error = `moddr.json could not be saved: ${e?.message ?? e}`; }
+    try { await store.persist(this, new Set(names)); } catch (e) { this.error = `moddr.json could not be saved: ${e?.message ?? e}`; }
   }
 
   /** store.claim, and this copy holds what it wrote. Returns the data, or null. */

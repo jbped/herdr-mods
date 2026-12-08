@@ -8,7 +8,7 @@ import * as fs from "fs/promises";
 import { ignored } from "./track.js";
 import { argPath, isWindowsHere, openCommand } from "./platform.js";
 import { within } from "./guard.js";
-import { claimIn, saveTo } from "./jsonfile.js";
+import { claimIn, persistIn } from "./jsonfile.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 export const filePath = () => `${appHome()}/moddr.json`;
@@ -37,9 +37,10 @@ export async function load() {
   }
 }
 
-/** Writes the data, with another writer's change since `base` read in first (jsonfile.js
- *  saveTo). Returns the text written, the copy's next base. */
-export const save = (data, changed, base) => saveTo(io, data, changed, base);
+/** Writes a copy's { data, known }, with another writer's change since its base `known` read in
+ *  first (jsonfile.js persistIn). The base moves to the text written only when the copy's data
+ *  is still the object saved. */
+export const persist = (copy, changed) => persistIn(io, copy, changed);
 
 /** Changes the file as it is on disk now, written only if nobody wrote it meanwhile (jsonfile.js
  *  claimIn). Returns { data, text } as written, or null. */

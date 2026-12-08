@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BEAT, STALE } from "../mods/moddr/guard.js";
 import {
-  ACCEPT, ANSWER, WAIT_BADGE, WAIT_CHECK, accept, active, ask, badgeLive, badgeTip, bannerView, defer, leftQueued, listOpen, orphaned, rowView, stepText, sweep, takeBack, toast,
+  ACCEPT, ANSWER, WAIT_BADGE, WAIT_CHECK, accept, active, ask, badgeLive, badgeTip, bannerView, defer, hintBeat, leftQueued, listOpen, orphaned, rowView, stepText, sweep, takeBack, toast,
 } from "../mods/moddr/handoff.js";
 
 const now = 1_000_000_000;
@@ -338,6 +338,34 @@ test("badgeLive: a hint beaten within STALE; an old hint without beats counts fr
   assert.equal(badgeLive({ id: "B", at: now - 1e3 }, now), true);
   assert.equal(badgeLive({ id: "B", at: now - STALE }, now), false);
   assert.equal(badgeLive(null, now), false);
+});
+
+test("hintBeat: a badge takes an empty or dead hint, beats its own when due, and leaves another live badge's", () => {
+  const taken = hintBeat(null, "B", now);
+  assert.deepEqual(taken, { id: "B", at: now, beat: now });
+  assert.equal(badgeLive(taken, now), true);
+  // Its own: beaten every BEAT, nothing written in between.
+  const mine = { id: "B", at: now - 60e3, beat: now - 2e3 };
+  assert.equal(hintBeat(mine, "B", now), null);
+  assert.deepEqual(hintBeat(mine, "B", now - 2e3 + BEAT), { id: "B", at: now - 60e3, beat: now - 2e3 + BEAT });
+  // Another badge's live hint is left alone.
+  assert.equal(hintBeat({ id: "A", at: now - 60e3, beat: now - 2e3 }, "B", now), null);
+  assert.equal(hintBeat({ id: "A", at: now - 2e3 }, "B", now), null);
+});
+
+test("RF16: a second badge takes over the hint of one gone without closing, so the hint stays live", () => {
+  // A held the hint and went away at t0 without closing. B ticks every second.
+  const t0 = now;
+  let hint = { id: "A", at: t0 - 60e3, beat: t0 };
+  for (let t = t0 + 1e3; t <= t0 + 2 * STALE; t += 1e3) {
+    const next = hintBeat(hint, "B", t);
+    if (next) hint = next;
+    assert.equal(badgeLive(hint, t), true, `live at +${t - t0} ms`);
+  }
+  assert.equal(hint.id, "B");
+  // A list that asks and closes at once, with B live, leaves its request for B.
+  const q = ask("update", { name: "dockr" }, "L", hint, t0 + 2 * STALE);
+  assert.equal(leftQueued(q, "L", hint, t0 + 2 * STALE + 500), null);
 });
 
 test("leftQueued: a list closing on its own unanswered request stops it when no live badge took it", () => {
