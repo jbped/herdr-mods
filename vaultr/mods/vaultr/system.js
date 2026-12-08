@@ -6,7 +6,8 @@
 
 // True when programs on this computer are Windows programs. False in WSL mode.
 export const windowsHere = (env) => env.platform === "windows" && !env.wsl;
-const wslMode = (env) => env.platform === "windows" && Boolean(env.wsl);
+// True in Herdr's WSL mode.
+export const wslMode = (env) => env.platform === "windows" && Boolean(env.wsl);
 
 // Separators turn into "/" only in a Windows-form path ("C:\x", "\\server\x"): a "\" in a Linux
 // path is part of a name.

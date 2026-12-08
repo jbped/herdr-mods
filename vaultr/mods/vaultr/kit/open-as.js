@@ -24,7 +24,7 @@
 import { shared, setShared, focused, spaces, panes, run, props, openOverlay, closeOverlay } from "herdr";
 import { liveSlot, slotOf } from "../place.js";
 import { splitPane, togglePane, closePane, paneIn, paneBack, setPaneBack } from "../openpane.js";
-import { keys } from "../state.js";
+import { stateKeys, FAILED } from "../state.js";
 
 /** The settings row's id. */
 export const OPEN_AS = "open-as";
@@ -32,15 +32,15 @@ export const OPEN_AS = "open-as";
 const CHOICES = [{ value: "dialog", label: "Dialog" }, { value: "tab", label: "Tab" }, { value: "pane", label: "Pane" }];
 
 /** @param {string} mod */
-const openAsKey = (mod) => keys(mod).openAs;
+const openAsKey = (mod) => stateKeys(mod).openAs;
 /** The tab to go back to: `{ space, tab, pane }`. @param {string} mod */
-const backKey = (mod) => keys(mod).back;
+const backKey = (mod) => stateKeys(mod).back;
 /** The open dialog: `{ overlay, seen }`, written by the dialog itself. @param {string} mod */
-const dialogKey = (mod) => keys(mod).dialog;
+const dialogKey = (mod) => stateKeys(mod).dialog;
 /** Each slotted tab or pane copy: `{ [slot]: { pane, tab } }`. @param {string} mod */
-const slotsKey = (mod) => keys(mod).slots;
+const slotsKey = (mod) => stateKeys(mod).slots;
 /** The note a reused copy shows next (main.js takes it in render). @param {string} mod */
-const gotoKey = (mod) => keys(mod).goto;
+const gotoKey = (mod) => stateKeys(mod).goto;
 
 /**
  * localStorage's getItem and setItem, kept in Herdr's shared state under `<mod>.saved.<key>`,
@@ -255,15 +255,14 @@ export function onOpenAsChange(mod, id, value, how) {
   const here = focused();
   /** @param {string} title @param {unknown} why */
   const fail = (title, why) => { how.say(title, String(/** @type {any} */ (why)?.message ?? why)); return false; };
-  const PANE = "Vaultr could not open a pane here", TAB = "Vaultr could not open a tab here";
   if (from === "dialog") {
     const overlay = props()?.overlay;
     if (to === "tab") {
-      try { openTab(mod, how.name, /** @type {string} */ (here?.space), open); } catch (e) { return fail(TAB, e); }
+      try { openTab(mod, how.name, /** @type {string} */ (here?.space), open); } catch (e) { return fail(FAILED.tab, e); }
       rememberBack(mod, here);
     } else {
-      if (!here?.tab) return fail(PANE, "No tab has the focus.");
-      try { openPane(mod, { tab: here.tab, pane: here.pane }, open); } catch (e) { return fail(PANE, e); }
+      if (!here?.tab) return fail(FAILED.pane, "No tab has the focus.");
+      try { openPane(mod, { tab: here.tab, pane: here.pane }, open); } catch (e) { return fail(FAILED.pane, e); }
     }
     setOpenAs(mod, to);
     // Closing the dialog ends this copy, so it goes last.
@@ -273,21 +272,27 @@ export function onOpenAsChange(mod, id, value, how) {
   }
   if (from === "tab") {
     const own = modTab(mod);
-    if (to === "dialog") { openOverlay(how.dialog(open)); setOpenAs(mod, to); closeTab(mod); return true; }
+    if (to === "dialog") {
+      try { openOverlay(how.dialog(open)); } catch (e) { return fail(FAILED.dialog, e); }
+      setOpenAs(mod, to); closeTab(mod); return true;
+    }
     // The pane goes beside the pane you came from, in the tab you came from.
     const back = shared(backKey(mod));
-    if (!own || !stillOpen(back) || back.tab === own.tab) return fail(PANE, "There is no tab to go back to, to open it beside.");
+    if (!own || !stillOpen(back) || back.tab === own.tab) return fail(FAILED.pane, "There is no tab to go back to, to open it beside.");
     const pane = typeof back.pane === "string" && panes().some((p) => p.pane === back.pane && p.tab === back.tab) ? back.pane
       : panes().find((p) => p.tab === back.tab && p.mod !== mod)?.pane ?? null;
     show(back);
-    try { openPane(mod, { tab: back.tab, pane }, open); } catch (e) { show(own); return fail(PANE, e); }
+    try { openPane(mod, { tab: back.tab, pane }, open); } catch (e) { show(own); return fail(FAILED.pane, e); }
     setOpenAs(mod, to);
     run("tab.close", { id: own.tab, confirmed: true });
     return true;
   }
   // From the Vaultr Pane.
-  if (to === "dialog") { openOverlay(how.dialog(open)); setOpenAs(mod, to); closePane(mod); return true; }
-  try { openTab(mod, how.name, /** @type {string} */ (here?.space), open); } catch (e) { return fail(TAB, e); }
+  if (to === "dialog") {
+    try { openOverlay(how.dialog(open)); } catch (e) { return fail(FAILED.dialog, e); }
+    setOpenAs(mod, to); closePane(mod); return true;
+  }
+  try { openTab(mod, how.name, /** @type {string} */ (here?.space), open); } catch (e) { return fail(FAILED.tab, e); }
   if (here) rememberBack(mod, { space: here.space, tab: here.tab, pane: paneBack(mod) });
   setOpenAs(mod, to);
   closePane(mod, false);
@@ -311,7 +316,7 @@ export function launch(mod, how, cx) {
       if (shared(dialogKey(mod)) != null) setShared(dialogKey(mod), null);
       if (open) closeOverlay(open.overlay);
       else if (choice === "tab") toggleTab(mod, how.name);
-      else if (choice === "pane") { try { togglePane(mod); } catch (e) { how.say("Vaultr could not open a pane here", String(e?.message ?? e)); } }
+      else if (choice === "pane") { try { togglePane(mod); } catch (e) { how.say(FAILED.pane, String(e?.message ?? e)); } }
       else openOverlay(how.dialog(null));
     } catch {
       // Nothing to show: the launcher closes either way.

@@ -1,7 +1,8 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { state, ran, overlays, closed } from "./herdr-shim.mjs";
-import { openAs, setOpenAs, openAsOption, OPEN_AS, onOpenAsChange, claimSlot, isLauncher, openFor, launch, liveDialog } from "../mods/vaultr/kit/open-as.js";
+import { openAs, setOpenAs, openAsOption, OPEN_AS, onOpenAsChange, claimSlot, isLauncher, openFor, launch, liveDialog, sharedStorage } from "../mods/vaultr/kit/open-as.js";
+import { Shortcuts } from "../mods/vaultr/kit/shortcuts.js";
 import { paneIn, keyAction } from "../mods/vaultr/openpane.js";
 
 const vaultr = (pane, tab, focused = false) => ({ pane, tab, focused, mod: "vaultr" });
@@ -163,6 +164,58 @@ test("open as: a failed move from the tab to a pane goes back to the tab and sav
   try { assert.equal(onOpenAsChange("vaultr", OPEN_AS, "pane", how()), false); } finally { delete ran.push; }
   assert.equal(openAs("vaultr"), "tab");
   assert.deepEqual(ran, [{ name: "tab.select", args: { id: "t1" } }, { name: "tab.select", args: { id: "t9" } }], "back on the Vaultr Tab, not closed");
+});
+
+// The shim's openOverlay records into overlays: make the next one throw.
+const failOverlay = () => { overlays.push = () => { throw new Error("no overlay"); }; };
+// The settings row as main.js wires it: a move that returns false puts the row back.
+const row = (said) => {
+  let s, reverting = false;
+  s = new Shortcuts({
+    mod: "vaultr", keys: [], storage: sharedStorage("vaultr"), options: [openAsOption("vaultr")],
+    onChange: (id, value) => {
+      if (reverting || onOpenAsChange("vaultr", id, value, { ...how(), say: (t, b) => said.push([t, b]) }) !== false) return;
+      reverting = true;
+      try { s.setOption(OPEN_AS, openAs("vaultr")); } finally { reverting = false; }
+    },
+  });
+  return s;
+};
+const savedRow = () => JSON.parse(state.shared["vaultr.saved.settings"])[OPEN_AS];
+
+test("open as: a move from the tab to a dialog that cannot open saves nothing, and the row matches", () => {
+  state.props = { tab: true, slot: "tab:s1" };
+  state.shared["vaultr.open-as"] = "tab";
+  state.focused = { space: "s1", tab: "t9", pane: "v1" };
+  state.panes = [term("p1", "t1"), vaultr("v1", "t9", true)];
+  state.spaces = [{ id: "s1", tabs: [{ id: "t1" }, { id: "t9" }] }];
+  state.shared["vaultr.slots"] = { "tab:s1": { pane: "v1", tab: "t9" } };
+  state.shared["vaultr.back"] = { space: "s1", tab: "t1", pane: "p1" };
+  const said = [];
+  const s = row(said);
+  failOverlay();
+  try { s.setOption(OPEN_AS, "dialog"); } finally { delete overlays.push; }
+  assert.equal(openAs("vaultr"), "tab");
+  assert.equal(savedRow(), "tab", "the row's saved copy equals vaultr.open-as");
+  assert.equal(s.choice(OPEN_AS), "tab");
+  assert.deepEqual(ran, [], "the tab stays");
+  assert.deepEqual(said, [["Vaultr could not open the dialog", "no overlay"]]);
+});
+
+test("open as: a move from the pane to a dialog that cannot open saves nothing, and the row matches", () => {
+  state.props = { pane: true, slot: "pane:t1" };
+  state.shared["vaultr.open-as"] = "pane";
+  state.focused = { space: "s1", tab: "t1", pane: "v1" };
+  state.panes = [term("p1", "t1"), vaultr("v1", "t1", true)];
+  state.shared["vaultr.slots"] = { "pane:t1": { pane: "v1", tab: "t1" } };
+  const said = [];
+  const s = row(said);
+  failOverlay();
+  try { s.setOption(OPEN_AS, "dialog"); } finally { delete overlays.push; }
+  assert.equal(openAs("vaultr"), "pane");
+  assert.equal(savedRow(), "pane", "the row's saved copy equals vaultr.open-as");
+  assert.deepEqual(ran, [], "the pane stays");
+  assert.deepEqual(said, [["Vaultr could not open the dialog", "no overlay"]]);
 });
 
 test("open as: a move that works saves the choice", () => {
