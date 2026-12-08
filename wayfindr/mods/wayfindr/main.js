@@ -128,7 +128,7 @@ function button(id, label, t, onClick, { on = false, inert = false } = {}) {
 }
 
 // A header chip (Needs you, Review): a dot and text on the color's tint, bordered in it. `onClick(cx)`; `tooltip` optional.
-function chip(id, color, text, onClick, tooltip, t) {
+function chip(id, color, text, t, onClick, { tooltip = null } = {}) {
   return h_flex().id(id).h(24).px(10).flex_none().items_center().gap(6).rounded(12)
     .bg(tint(color) ?? t.raised).border_1().border_color(color).text_size(12).text_color(t.foreground).cursor_pointer()
     .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => onClick(cx))
@@ -432,10 +432,10 @@ export default class Wayfindr extends View {
     this.draftKey = null; // the Ticket whose draft is in the box
     this.commenting = null; // { key, status, error }
     this.prs = null; // { status, data: loadPullRequests()'s list, at, tried, error }
-    this.prsSeq = 0; // the newest list fetch's number: an older one landing later is dropped (T2 RF2)
+    this.prsSeq = 0; // the newest list fetch's number: an older one landing later is dropped (#100)
     this.opened = {}; // the Review chip's memory (#103): pr key -> the list row's head when last opened, from the cache
-    this.openedSeq = 0; this.openedMarks = new Map(); // key -> the recordOpened() number that last set it (T3 RF5)
-    this.prsWhole = null; // the last list that landed with no failed Account, or the cached one: the count when all fail (T3 RF3)
+    this.openedSeq = 0; this.openedMarks = new Map(); // key -> the recordOpened() number that last set it (#100)
+    this.prsWhole = null; // the last list that landed with no failed Account, or the cached one: the count when all fail (#100)
     this.reviewMemo = null; // { profile, data, opened, w }: reviewNow()'s last answer
     this.found = {}; // settings: account id -> { boards: { status, data, error }, repos: { ... } }
     this.statusLists = {}; // settings: board id -> { status, data, error }
@@ -1416,7 +1416,7 @@ export default class Wayfindr extends View {
 
   // After a list fetch (#103): the open Pull Request's opened head follows its new row, entries no longer listed go
   // (not when an Account failed, as prunePrFiles), then the cache's opened map is the count's, with what this copy
-  // recorded since the fetch began (`since`, an openedSeq) laid over it (T3 RF5), and the count is shared.
+  // recorded since the fetch began (`since`, an openedSeq) laid over it (#100), and the count is shared.
   async afterPrList(profile, data, since, cx) {
     if (this.profile?.name !== profile.name || !Array.isArray(data)) return;
     const listed = listedPrs(data), sel = this.selectedPr?.pr.key ?? null, row = sel ? listed.find((r) => r.key === sel) : null;
@@ -1436,8 +1436,8 @@ export default class Wayfindr extends View {
 
   // Records a Pull Request as opened at its list row's head (#103), in memory at once and in the cache. The detail's
   // head is not used: the list is what the count compares against. `pane`: a Review pane's row, which may be older
-  // than the cache's (withPaneOpened, T3 RF2); the pane keeps no count, so only the cache changes. The write is
-  // retried up to 6 times against the other copies' writes, then logged (T3 RF5).
+  // than the cache's (withPaneOpened, #100); the pane keeps no count, so only the cache changes. The write is
+  // retried up to 6 times against the other copies' writes, then logged (#100).
   recordOpened(pr, cx, { pane = false } = {}) {
     const profile = this.profile, key = pr?.key, head = pr?.head ?? null;
     if (!profile || typeof key !== "string" || checking()) return;
@@ -1454,7 +1454,7 @@ export default class Wayfindr extends View {
   }
 
   // The Review chip's count (#103): null before a list has landed. When every Account failed, the count of the last
-  // whole list stays (T3 RF3). Signed-out Accounts, which the list leaves out, don't count (T3 RF7).
+  // whole list stays (#100). Signed-out Accounts, which the list leaves out, don't count.
   reviewNow() {
     const data = this.prs?.data ?? null, profile = this.profile?.name ?? null;
     if (!Array.isArray(data)) return null;
@@ -1466,7 +1466,7 @@ export default class Wayfindr extends View {
   }
 
   // wayfindr.review (#103): written by the copy doing the model work only, skipped when nothing changed lately. With
-  // no list known, or before the first sign-in check lands (R5), a count of 0 for a new Profile and nothing for the same.
+  // no list known, or before the first sign-in check lands (#100), a count of 0 for a new Profile and nothing for the same.
   publishReview() {
     if (!this.holdsWork() || checking()) return;
     const p = this.profile, w = this.reviewNow();
@@ -1486,7 +1486,7 @@ export default class Wayfindr extends View {
   // `n`, the chip and the palette (#103): in the overlay, the next counted Pull Request's detail; in the list, the
   // cursor to the next counted row after it, wrapping; elsewhere the list, its cursor on the first counted row. With no
   // counted row drawn (every Account failed, the chip on the last whole list's count) the list still shows, with its
-  // errors, except from the list or the overlay (R10).
+  // errors, except from the list or the overlay (#100).
   nextReview(layer, cx) {
     const rows = this.prListRows(), w = this.reviewNow();
     const from = layer === "prs" ? this.prCursor : layer === "pr" ? this.selectedPr?.pr.key ?? null : null;
@@ -1497,7 +1497,8 @@ export default class Wayfindr extends View {
     if (layer !== "prs") this.closePr();
     if (this.view !== "prs") this.showView("prs", cx);
     if (!row) return;
-    this.prCursor = key; this.prReveal = { key, draws: 2 };
+    // From the list the row is drawn already, so one reveal; from another view the list's first layout may still change (#100).
+    this.prCursor = key; this.prReveal = { key, draws: layer === "prs" ? 1 : 2 };
   }
 
   // The palette's Wayfindr: Next review: as n in the layer now, vim keys on or off.
@@ -1532,7 +1533,7 @@ export default class Wayfindr extends View {
   // The view's data, when it has none yet, only a cached copy, or one older than a minute.
   showView(key, cx) {
     this.view = key; save(VIEW_KEY, key);
-    this.prLand = null; this.prReveal = null; // a view switch drops a pending landing (T2 RF3) or reveal; callers set theirs after
+    this.prLand = null; this.prReveal = null; // a view switch drops a pending landing (#100) or reveal; callers set theirs after
     if (!this.profile) return;
     const e = key === "prs" ? this.prs : this.board && this.boards[this.board.id];
     const stale = !e || e.status === "cached" || (e.status !== "loading" && due(e.tried, Date.now(), { showing: true }));
@@ -1559,7 +1560,7 @@ export default class Wayfindr extends View {
       const states = await signInStates(profile, io);
       if (this.profile?.name !== profile.name) return; // a reload replaced the Profile meanwhile
       this.signIn = states;
-      this.publishReview(); // the count waits for the first sign-in states (R5)
+      this.publishReview(); // the count waits for the first sign-in states (#100)
       if (toast) {
         for (const [id, st] of Object.entries(states ?? {})) {
           if (st?.ok !== false || this.signInToasted.has(id)) continue;
@@ -1987,7 +1988,7 @@ export default class Wayfindr extends View {
   }
 
   // A toast's click (#102): the cursor goes to the first toasted Pull Request still listed, in list order. Tried at
-  // the list's first draw that has data, landed or not (R9: a draw before the cache read keeps it); a view switch or a
+  // the list's first draw that has data, landed or not (#100, a draw before the cache read keeps it); a view switch or a
   // cursor key before then drops it. The landed key, for the draw to reveal.
   landPr(rows) {
     const land = this.prLand;
@@ -2997,7 +2998,7 @@ export default class Wayfindr extends View {
       .child(segmented("wf-view", [["board", "Board"], ["tasks", "Tasks"], ["prs", "Pull Requests"]], this.view, t, (key, cx) => {
         this.showView(key, cx); cx.notify();
       }))
-      .when(needs > 0, (el) => el.child(chip("wf-needs", t.blocked, `Needs you ${needs}`, (cx) => { this.needsFilter = true; this.showView("tasks", cx); cx.notify(); }, null, t)))
+      .when(needs > 0, (el) => el.child(chip("wf-needs", t.blocked, `Needs you ${needs}`, t, (cx) => { this.needsFilter = true; this.showView("tasks", cx); cx.notify(); })))
       .when((this.reviewNow()?.count ?? 0) > 0, (el) => el.child(this.reviewChip(t)))
       .child(div().flex_1())
       .when(Boolean(this.profile) && this.state.profileNames.length > 1, (el) => el.child(segmented("wf-profiles",
@@ -3011,8 +3012,8 @@ export default class Wayfindr extends View {
   // The Review chip (#103): Needs my review Pull Requests changed since last opened. Its click lands on the first.
   reviewChip(t) {
     const n = this.reviewNow()?.count ?? 0;
-    return chip("wf-review", t.accent, `Review ${reviewLabel(n)}`, (cx) => { this.gone = false; this.handle.focus(); this.nextReview("board", cx); cx.notify(); },
-      `${n} Pull Requests ask for your review and changed since you opened them (n)`, t);
+    return chip("wf-review", t.accent, `Review ${reviewLabel(n)}`, t, (cx) => { this.gone = false; this.handle.focus(); this.nextReview("board", cx); cx.notify(); },
+      { tooltip: `${n} Pull Requests ask for your review and changed since you opened them (n)` });
   }
 
   message(t, title, lines) {
@@ -4262,22 +4263,26 @@ export default class Wayfindr extends View {
     // The list fills the view; with a Pull Request open, the scrim covers the list and the overlay
     // covers the scrim's right part. A click on the scrim closes the overlay. Fullscreen (#29): the overlay
     // alone, with no list or scrim under it.
-    // Again at the next draw: the first draw of a just-opened Wayfindr lays out before the key legend shows.
+    // A reveal scrolls the row into view at every draw until it has done so at `draws` draws that count. A draw counts
+    // only with the row indexed (the list loaded) and the key legend drawn (#100): a just-opened Wayfindr draws its
+    // first frames before it has the keyboard, and the legend that comes then shortens the list, which would leave a
+    // row revealed at the bottom under it. A cursor key, a wheel scroll over the list, a view switch or a reload drops
+    // it (ownPrMove, the list's on_scroll_wheel, showView, reload).
     if (landed) this.prReveal = { key: landed, draws: 2 };
-    // A draw that has no row index for it yet (the list not loaded) doesn't count (T3 RF1); a cursor key, a view switch
-    // or a reload drops it (ownPrMove, showView, reload), so it never undoes the person's own move.
     if (this.prReveal) {
       const at = this.prRowAt.get(this.prReveal.key);
       if (typeof at === "number") {
         this.scrolls.get("wf-prs").scroll_to_item(at);
-        if (--this.prReveal.draws <= 0) this.prReveal = null;
+        if (this.kb && --this.prReveal.draws <= 0) this.prReveal = null;
       }
     }
     if (this.selectedPr && this.prFull) return div().id("wf-prs-wrap").relative().size_full().child(this.prPanel(t));
     return div().id("wf-prs-wrap").relative().size_full()
       .child(v_flex().id("wf-prs-area").size_full().min_h(0)
         .child(bar)
-        .child(v_flex().id("wf-prs").flex_1().min_h(0).px(16).pb(16).overflow_y_scrollbar().track_scroll(this.scrolls.get("wf-prs")).children(parts)))
+        .child(v_flex().id("wf-prs").flex_1().min_h(0).px(16).pb(16).overflow_y_scrollbar().track_scroll(this.scrolls.get("wf-prs"))
+          .on_scroll_wheel(() => { this.prReveal = null; }) // the person's own scroll: a pending reveal must not undo it (#100)
+          .children(parts)))
       .when(Boolean(this.selectedPr), (el) => el.child(this.prScrim(t)).child(this.prPanel(t)));
   }
 

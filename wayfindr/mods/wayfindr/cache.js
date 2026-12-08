@@ -114,7 +114,7 @@ function listedHead(cache, key) {
   return undefined;
 }
 
-// A Review pane's record (T3 RF2). Its row is the one Review was pressed on, kept across restarts, so its head may be
+// A Review pane's record (#100). Its row is the one Review was pressed on, kept across restarts, so its head may be
 // old: it writes only when the cache has no entry for the key, or when the cached list's row is at the pane's head.
 export function withPaneOpened(cache, key, head) {
   const o = cachedOpened(cache);
@@ -122,7 +122,7 @@ export function withPaneOpened(cache, key, head) {
   return withOpened(cache, { [key]: head });
 }
 
-// A list fetch's opened snapshot with the entries recorded in memory since that fetch began laid over it (T3 RF5):
+// A list fetch's opened snapshot with the entries recorded in memory since that fetch began laid over it (#100):
 // a click while the fetch wrote keeps its dot off. `keys`: the keys recorded since.
 export function mergeOpened(snapshot, memory, keys) {
   const out = { ...snapshot };

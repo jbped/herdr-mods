@@ -209,7 +209,7 @@ export function recentChunks(login, watch, date) {
   return out;
 }
 
-// "Couldn't search <repos>: <messages>", each message once (R12). Pure.
+// "Couldn't search <repos>: <messages>", each message once (#100). Pure.
 export const searchFailed = (repos, messages) => `Couldn't search ${repos.join(", ")}: ${[...new Set(messages)].join("; ")}`;
 
 // The recent* fields' answers into { recent, more, recentError }: merged, own rows dropped, the newest PAGE

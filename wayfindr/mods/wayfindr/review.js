@@ -10,8 +10,8 @@ export const REVIEW_KEY = "wayfindr.review";
  * @param {Array<object> | null} prsData loadPullRequests()'s answer
  * @param {Record<string, string | null> | null} opened Pull Request key -> the list row's head when last opened
  * @param {{ last?: Array<object> | null, hidden?: (account: string) => boolean }} [opts] `last`: the last list that
- *   landed with no failed Account (or the cached one), counted instead when every Account in `prsData` failed (T3 RF3).
- *   `hidden`: Accounts the list leaves out (signed out), never counted (T3 RF7).
+ *   landed with no failed Account (or the cached one), counted instead when every Account in `prsData` failed (#100).
+ *   `hidden`: Accounts the list leaves out (signed out), never counted (#100).
  * @returns {{ count: number, keys: string[] }}
  */
 export function reviewWaiting(prsData, opened, { last = null, hidden = () => false } = {}) {
@@ -48,7 +48,7 @@ export function nextWaiting(rowKeys, waitingKeys, from) {
  * The value to write under REVIEW_KEY, or null to skip the write: the profile and count are unchanged and less than
  * a quarter of the old value's span has passed (D18), so a steady count is rewritten at every check. `until` is two
  * missed checks and a minute after `at`. A null count (no list known yet) writes 0 when the value names another
- * Profile, so the badge never shows the old Profile's count (T3 RF6), and nothing when it names this one.
+ * Profile, so the badge never shows the old Profile's count (#100), and nothing when it names this one.
  * @param {any} prev the key's value now
  * @param {{ profile: string, count: number | null, now: number, minutes: number }} next
  */
@@ -64,7 +64,7 @@ export function reviewShare(prev, { profile, count, now, minutes }) {
 
 /**
  * The count the lease holder shares: null (no count known, see reviewShare) until the first sign-in check has landed,
- * since before it a signed-out Account's rows would count (R5).
+ * since before it a signed-out Account's rows would count (#100).
  * @param {{ count: number } | null} waiting reviewWaiting's answer @param {object | null} signIn the sign-in states
  */
 export const sharedCount = (waiting, signIn) => (signIn ? waiting?.count ?? null : null);

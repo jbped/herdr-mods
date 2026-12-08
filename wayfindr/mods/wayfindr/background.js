@@ -16,7 +16,7 @@ const created = (pr) => { const t = Date.parse(pr?.createdAt); return Number.isF
 // Next Recent rows first seen, in a repo the previous answer already watched, that don't ask for review
 // (those toast once, as a review). A previous answer without `watched` is no baseline. When the previous Recent
 // list was capped, a row it left out may be an old one coming back, so only rows created after its newest count (D17),
-// and none when it has no dated row to compare with (R11).
+// and none when it has no dated row to compare with (#100).
 function newRecent(prev, next, seen) {
   if (!Array.isArray(prev?.watched)) return [];
   const watched = new Set(prev.watched), asked = new Set((next.needsReview ?? []).map((pr) => pr.key));
@@ -89,7 +89,7 @@ export function toastsFor(items, { maxEach = 5 } = {}) {
 }
 
 /**
- * The start of a Pull Request list fetch (R8): `prev` is its toast baseline, the last list that landed (ok or cached),
+ * The start of a Pull Request list fetch (#100): `prev` is its toast baseline, the last list that landed (ok or cached),
  * never another fetch's parts; `loading` is the state to show meanwhile, the parts so far in `data` and the baseline
  * kept beside them in `landed`.
  * @param {{ status: string, data: any, at: number | null, landed?: any } | null} prs the list state now
@@ -101,7 +101,7 @@ export function startPrFetch(prs, tried) {
 }
 
 /**
- * One Pull Request list fetch (#102), without Herdr so its baseline and its race are tested (T2 RF2, RF6).
+ * One Pull Request list fetch (#102), without Herdr so its baseline and its race are tested (#100).
  * `prev`: the list captured before the fetch, the toast diff's baseline; the per-Account parts start from it.
  * `load(onAccount)`: loadPullRequests with its per-Account callback. `order`: the Profile's Account ids.
  * `current()`: this fetch is still the newest for the same Profile. `onPart(list)`: the list so far, as each Account
