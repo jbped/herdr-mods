@@ -26,7 +26,7 @@ import { checking, closeOverlay, notify, props, run, setShared, settings, shared
 import { SEARCH, fingerprint, parseSource, resolve, sourceUrl, state, writePlan } from "./track.js";
 import { Ctx, SUMMARY, busyElsewhere, io, settings as settings_ } from "./engine.js";
 import { backups, openDrift, openSelf, restore, rmTree, selfDir, update } from "./update.js";
-import { claim, files, filesIn, openUrl } from "./store.js";
+import { files, filesIn, openUrl } from "./store.js";
 import { BEAT, batchSettled, beatDue, within } from "./guard.js";
 import { backupWhen, sameFolder, selfBlockReason, selfLine, selfLive, selfState, selfTip, selfToast } from "./self.js";
 import { accept, active, ask, badgeTip, bannerView, defer, listOpen, orphaned, rowView, sweep, takeBack, toast } from "./handoff.js";
@@ -304,7 +304,7 @@ export default class Moddr extends View {
     const matches = !write.length && !remove.length;
     this.selfFacts = { at: pending.at, matches, fp: fingerprint(live) };
     if (!matches) return;
-    const data = await claim((d) => {
+    const data = await this.ctx.claim((d) => {
       const e = d.mods[SELF];
       if (!e?.self || e.self.at !== pending.at) return false;
       e.installed = pending.action === "restore" ? null : pending.sha;
@@ -312,7 +312,6 @@ export default class Moddr extends View {
       return true;
     }).catch(() => null);
     if (!data) { await this.ctx.load(); return; }
-    this.ctx.data = data;
     this.selfFacts = null;
     await rmTree(selfDir()).catch(() => {});
     notify(selfToast(pending));
@@ -634,8 +633,7 @@ export default class Moddr extends View {
     setShared(WORK, this.work);
     cx.spawn(async (cx) => {
       const keep = async (pending) => {
-        const data = await claim((d) => { d.mods[SELF] = { ...(d.mods[SELF] ?? {}), self: pending }; return true; });
-        if (data) this.ctx.data = data;
+        await this.ctx.claim((d) => { d.mods[SELF] = { ...(d.mods[SELF] ?? {}), self: pending }; return true; });
         // A new summary makes a live badge load the record, so it follows the space too.
         this.ctx.share();
       };
@@ -647,13 +645,12 @@ export default class Moddr extends View {
           return;
         }
         // Nothing to copy: recorded at once.
-        const data = await claim((d) => {
+        await this.ctx.claim((d) => {
           const m = d.mods[SELF] ?? (d.mods[SELF] = {});
           m.installed = action === "restore" ? null : r.sha;
           delete m.self;
           return true;
         });
-        if (data) this.ctx.data = data;
         const note = action === "restore" ? `Your files already match the backup from ${backupWhen(from.id)}.` : `Your files already match ${short(r.sha)}.`;
         this.setWork({ state: "done", step: null, note, ended: Date.now() });
         this.endedSeen = this.work.ended;

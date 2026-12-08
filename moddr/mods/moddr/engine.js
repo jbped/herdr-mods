@@ -56,6 +56,7 @@ export class Ctx {
     this.running = false; // this copy is refreshing
     this.phase = null; // "finding" or "checking" while running
     this.id = copyId(); // this copy's, in its running mark
+    this.known = null; // moddr.json's text as this copy last read or wrote it: its next save's base
   }
 
   /** Refreshes this copy's running mark. Called from the copy's timer while it runs. */
@@ -72,8 +73,9 @@ export class Ctx {
   }
 
   async load() {
-    const { data, error } = await store.load();
+    const { data, error, text } = await store.load();
     this.data = data;
+    this.known = text;
     this.error = error;
     try { this.names = await store.localMods(); } catch (e) { this.error = `The mods folder could not be read: ${e?.message ?? e}`; }
     for (const n of this.names) if (!(n in this.readmes)) this.readmes[n] = sourcesIn(await store.readme(n));
@@ -87,7 +89,16 @@ export class Ctx {
   untracked() { return this.names.filter((n) => !this.entry(n)?.source && !this.entry(n)?.ignored); }
 
   async persist(names) {
-    try { await store.save(this.data, new Set(names)); } catch (e) { this.error = `moddr.json could not be saved: ${e?.message ?? e}`; }
+    try { this.known = await store.save(this.data, new Set(names), this.known); } catch (e) { this.error = `moddr.json could not be saved: ${e?.message ?? e}`; }
+  }
+
+  /** store.claim, and this copy holds what it wrote. Returns the data, or null. */
+  async claim(change) {
+    const r = await store.claim(change);
+    if (!r) return null;
+    this.data = r.data;
+    this.known = r.text;
+    return r.data;
   }
 
   /** True when the last refresh is older than the setting (an hour after one GitHub cut short). */
