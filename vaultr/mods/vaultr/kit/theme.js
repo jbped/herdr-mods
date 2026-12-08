@@ -1,8 +1,8 @@
 // The kit: the look and the building blocks every mod in this repo shares.
 //
-// This folder at the repo root is the one place to edit. A mod can only import from its own
-// folder, so `node scripts/sync-kit.mjs` copies it into each mod as `mods/<name>/kit/`, and
-// mods import from "./kit/...". Never edit a copy: the next sync overwrites it.
+// Vaultr's copy, from Brunr's copy of CodeyPacker/herdr-mods' kit/ (MIT, see LICENSE and
+// README.md here). A mod can only import from its own folder, so each mod keeps its own copy and
+// imports from "./kit/...". Nothing syncs it. Apart from this note, the file is as in Brunr's copy.
 //
 // This file: the theme's colors and the sizes the other kit files draw with.
 import { theme, layout, props, shared } from "herdr";
