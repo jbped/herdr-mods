@@ -122,6 +122,50 @@ test("rootFor: a target with no roots is unchanged", async () => {
 
 // Property: for random names over the special characters, the vault and note put back together
 // give the clicked file, and a temporary note is a bare file name.
+// Herdr joins a relative link to the terminal's folder without collapsing it (review RF2).
+test("Windows mode: . and .. segments are collapsed before matching a vault", () => {
+  const saved = ["C:/Users/x/vault"];
+  assert.deepEqual(linkTarget(WIN, file("C:\\Users\\x\\vault\\./plan.md"), HERE, saved), open("C:/Users/x/vault", "plan.md", false));
+  assert.deepEqual(linkTarget(WIN, file("C:\\Users\\x\\vault\\sub/../plan.md"), HERE, saved), open("C:/Users/x/vault", "plan.md", false));
+  assert.deepEqual(linkTarget(WIN, file("C:\\Users\\x\\proj\\../vault/docs/./plan.md"), HERE, saved), open("C:/Users/x/vault", "docs/plan.md", false));
+  assert.deepEqual(linkTarget(WIN, file("C:/Users/x/vault/./a/.//b/../n.md"), HERE, ["C:/Users/x/./vault/"]), open("C:/Users/x/./vault/", "a/n.md", false), "the stored vault string is returned");
+});
+
+test("Windows mode: a temporary folder from a dotted path is the real folder, its roots too", () => {
+  assert.deepEqual(linkTarget(WIN, file("C:\\Users\\x\\proj\\../notes/./a.md"), HERE, []),
+    open("C:/Users/x/notes", "a.md", true, { roots: ["C:/Users/x/notes", "C:/Users/x"] }));
+  assert.deepEqual(linkTarget(WIN, file("C:/Users/x/../../../a.md"), HERE, ["C:/"]), open("C:/", "a.md", false), ".. stops at the drive");
+});
+
+test("WSL mode: . and .. segments are collapsed, guest and /mnt/c paths alike", () => {
+  assert.deepEqual(linkTarget(WSL, file("/home/x/proj/./../gvault/Sub/n.md"), HERE, ["//wsl.localhost/Ubuntu/home/x/gvault"]),
+    open("//wsl.localhost/Ubuntu/home/x/gvault", "Sub/n.md", false));
+  assert.deepEqual(linkTarget(WSL, file("/mnt/c/Users/x/proj/../vault/a.md"), HERE, ["C:/Users/x/vault"]), open("C:/Users/x/vault", "a.md", false));
+  assert.deepEqual(linkTarget(WSL, file("/home/x/a/../b/./n.md"), HERE, []), open("/home/x/b", "n.md", true, { roots: ["/home/x/b", "/home/x"] }));
+});
+
+// Property: a link with "." and "x/.." segments put in at random gives the same target as without.
+test("property: dot segments never change the target", () => {
+  let seed = 3;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const chars = "aZ09 .-_#()[]é~";
+  const name = () => Array.from({ length: 1 + rand(6) }, () => chars[rand(chars.length)]).join("").replace(/^\.+|[ .]+$/g, "") || "n";
+  for (let i = 0; i < 3000; i++) {
+    const wsl = i % 2 === 1;
+    const env = wsl ? WSL : WIN;
+    const parts = ["Users", "x", ...Array.from({ length: rand(4) }, name), `${name()}.md`];
+    const vaults = rand(2) ? [`C:/Users/x/${parts[2] ?? "v"}`] : [];
+    const plain = (wsl ? "/mnt/c/" : "C:/") + parts.join("/");
+    const dotted = (wsl ? "/mnt/c/" : "C:/") + parts.flatMap((p, k) => {
+      const extra = [];
+      if (k >= 2 && rand(3) === 0) extra.push(".");
+      if (k >= 2 && rand(3) === 0) extra.push(name(), "..");
+      return [...extra, p];
+    }).join(rand(2) && !wsl ? "\\" : "/");
+    assert.deepEqual(linkTarget(env, file(dotted), HERE, vaults), linkTarget(env, file(plain), HERE, vaults), dotted);
+  }
+});
+
 test("property: vault + note give back the file, in Windows and WSL mode", () => {
   let seed = 7;
   const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };

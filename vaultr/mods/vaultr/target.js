@@ -9,8 +9,24 @@ const MD = /\.md$/i;
 const SUFFIX = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/;
 const wslMode = (env) => env.platform === "windows" && Boolean(env.wsl);
 
+// "." and ".." segments taken out, and empty ones: Herdr joins a relative link ("./a.md",
+// "../v/a.md") to the terminal's folder as it is. The root ("C:/", "//host/share", "/") stays, and
+// ".." never climbs above it.
+function collapse(p) {
+  const root = /^(?:[A-Za-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/.exec(p)?.[0] ?? "";
+  const out = [];
+  for (const seg of p.slice(root.length).split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg !== "..") out.push(seg);
+    else if (out.length && out.at(-1) !== "..") out.pop();
+    else if (!root) out.push(seg);
+  }
+  if (!root) return out.join("/") || ".";
+  return out.length ? `${root.replace(/\/$/, "")}/${out.join("/")}` : root;
+}
+
 // The one form paths are compared in: in Windows mode "C:/x" with "/" ("/mnt/c/x" too), in WSL
-// mode the Linux form, elsewhere as given. Never ends in "/".
+// mode the Linux form, elsewhere as given. No "." or ".." segments. Never ends in "/".
 function form(env, path) {
   let p = String(path).trim();
   if (wslMode(env)) p = linuxForm(p, env.wsl);
@@ -19,6 +35,7 @@ function form(env, path) {
     const m = /^\/mnt\/([a-z])(\/|$)/.exec(p);
     if (m) p = `${m[1].toUpperCase()}:/${p.slice(m[0].length)}`;
   }
+  p = collapse(p);
   return p.length > 1 ? p.replace(/\/+$/, "") : p;
 }
 // Windows mode ignores case.
