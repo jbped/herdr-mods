@@ -9,9 +9,9 @@
 // The record is <appHome>/moddr.json (store.js). The comparison is track.js.
 //
 // Herdr drops a copy's pending calls when the copy closes or reloads. So with a badge in the
-// layout, the dialog hands an update or a restore to the badge's copy, which stays alive while
-// the dialog opens and closes, through the shared record moddr.work (handoff.js). Every copy
-// renders the job from that record. Without a badge, and for Update all and the drift space, the
+// layout, the dialog hands an update, a restore or Update all to the badge's copy, which stays
+// alive while the dialog opens and closes, through the shared record moddr.work (handoff.js).
+// Every copy renders the job from that record. Without a badge, and for the drift space, the
 // dialog runs the work itself and beats the record; the next dialog shows work whose copy went
 // away as stopped, on its row or in the Update all banner (guard.js).
 
@@ -22,8 +22,8 @@ import { SEARCH, parseSource, resolve, sourceUrl, state } from "./track.js";
 import { Ctx, SUMMARY, busyElsewhere, io, settings as settings_ } from "./engine.js";
 import { backups, openDrift, restore, update } from "./update.js";
 import { openUrl } from "./store.js";
-import { batchSettled, beatDue, stoppedBatch, within } from "./guard.js";
-import { accept, active, ask, badgeTip, defer, listOpen, orphaned, rowView, stepText, sweep, takeBack, toast } from "./handoff.js";
+import { batchSettled, beatDue, within } from "./guard.js";
+import { accept, active, ask, badgeTip, bannerView, defer, listOpen, orphaned, rowView, sweep, takeBack, toast } from "./handoff.js";
 
 const HALF_PAGE = 6;
 const SHOWN_COMMITS = 8;
@@ -122,8 +122,6 @@ export default class Moddr extends View {
     this.editError = null;
     this.resolving = false;
     this.confirm = null; // { name, kind: "update" | "restore" } or { kind: "all", names, skipped } waiting for y
-    this.op = null; // { name, kind, step } Update all's mod in hand
-    this.batch = null; // U: { names, at, failed: [[name, error]], done } while and after it runs
     this.work = null; // the record of the work this copy runs, as shared in moddr.work
     this.endedSeen = 0; // the end time of the last job this copy loaded the results of
     this.beatAt = 0;
@@ -227,17 +225,16 @@ export default class Moddr extends View {
     setShared(WORK, this.job);
   }
 
-  /** Runs an update or a restore the dialog asked for, checks the mod again, and posts the result
-   *  as a toast when no dialog is open. */
+  /** Runs an update, a restore or Update all the dialog asked for, checks each mod again, and
+   *  posts the result as a toast when no dialog is open. */
   runJob(cx, record) {
     this.job = record;
     setShared(WORK, record);
     cx.spawn(async (cx) => {
       const wait = waiter(cx);
       const { name, kind } = record;
-      // The saved entry, not the dialog's copy of it.
+      // The saved entries, not the dialog's copy of them.
       await this.ctx.load();
-      const e = this.ctx.entry(name);
       // Signed in, for the check after it: the badge signs in only before a refresh.
       if (this.ctx.gh === null) await within(this.ctx.signIn(), SIGN_IN_LIMIT, wait, "gh").catch(() => {});
       const onStep = (step) => {
@@ -245,17 +242,34 @@ export default class Moddr extends View {
         if (/^(Writing|Removing) /.test(step) && !this.job.files) change.files = true;
         this.setJob(change);
       };
+      const checkAgain = async (n) => {
+        if (!this.ctx.entry(n)?.source) return;
+        try { await this.ctx.checkOne(n, () => {}, wait); } catch { /* the error is on the record */ }
+        this.ctx.share();
+      };
       let end;
-      try {
-        if (kind === "update") await update(name, e, { wait, onStep });
-        else await restore(name, record.backup, { wait, onStep });
+      if (kind === "all") {
+        // A failure does not stop the rest. Each mod is settled before its check, so a stop
+        // during the check reports it as it ended.
+        const failed = [];
+        for (const [i, n] of record.names.entries()) {
+          this.setJob({ at: i, name: n, step: "Starting", files: false });
+          try { await update(n, this.ctx.entry(n), { wait, onStep }); } catch (err) { failed.push([n, String(err?.message ?? err)]); }
+          this.setJob(batchSettled(i, failed));
+          await checkAgain(n);
+        }
         end = { state: "done" };
-      } catch (err) {
-        end = { state: "failed", error: String(err?.message ?? err) };
-      }
-      if (e?.source) {
-        this.setJob({ step: "Checking it again" });
-        try { await this.ctx.checkOne(name, () => {}, wait); } catch { /* the error is on the record */ }
+      } else {
+        const e = this.ctx.entry(name);
+        try {
+          if (kind === "update") await update(name, e, { wait, onStep });
+          else await restore(name, record.backup, { wait, onStep });
+          end = { state: "done" };
+        } catch (err) {
+          end = { state: "failed", error: String(err?.message ?? err) };
+        }
+        if (e?.source) this.setJob({ step: "Checking it again" });
+        await checkAgain(name);
       }
       this.ctx.share();
       this.setJob({ ...end, step: null, ended: Date.now() });
@@ -306,21 +320,18 @@ export default class Moddr extends View {
     const ended = Number(w?.ended) || 0;
     if (ended > this.endedSeen) {
       this.endedSeen = ended;
-      const name = w.name;
+      const names = w.kind === "all" ? (Array.isArray(w.names) ? w.names : []) : [w.name].filter(Boolean);
       cx.spawn(async (cx) => {
         await this.ctx.load();
-        if (name) this.saved[name] = await backups(name);
+        for (const n of names) this.saved[n] = await backups(n);
         cx.notify();
       });
     }
   }
 
-  /** Shows a stopped record: Update all's as the finished banner (the record then goes), single
-   *  work's on its row from the record, which stays until the dialog closes. */
+  /** Shares a stopped record. Rows and the Update all banner show it until the dialog closes. */
   takeLeft(left) {
-    if (!left) return;
-    if (left.kind === "all") { this.batch = stoppedBatch(left); setShared(WORK, null); return; }
-    setShared(WORK, left);
+    if (left) setShared(WORK, left);
   }
 
   /** Herdr's last call when a copy closes. The dialog: work it runs stops here, so say so in the
@@ -345,7 +356,6 @@ export default class Moddr extends View {
   /** The onStep of an update or restore: shows the step and notes when live files start to change. */
   stepper(cx) {
     return (step) => {
-      if (this.op) this.op.step = step;
       if (this.work) {
         const change = { step };
         if (/^(Writing|Removing) /.test(step) && !this.work.files) change.files = true;
@@ -398,7 +408,7 @@ export default class Moddr extends View {
   askUpdate(name) {
     const e = this.ctx.entry(name);
     const s = state(e, this.ctx.busy.has(name));
-    if (!e?.source || this.op || this.batch?.done === false || active(shared(WORK), Date.now()) || !["updates", "edited", "unknown"].includes(s)) return;
+    if (!e?.source || active(shared(WORK), Date.now()) || !["updates", "edited", "unknown"].includes(s)) return;
     this.confirm = { name, kind: "update" };
   }
 
@@ -411,53 +421,59 @@ export default class Moddr extends View {
 
   /** U: asks once, naming every mod it will update and every one it leaves. */
   askUpdateAll() {
-    if (this.op || this.batch?.done === false || active(shared(WORK), Date.now())) return;
+    if (active(shared(WORK), Date.now())) return;
     const { names, skipped } = this.updatable();
     if (!names.length) return;
-    this.batch = null;
     this.confirm = { name: null, kind: "all", names, skipped };
   }
 
-  /** Updates each mod in turn, a backup first, then checks it again. A failure does not stop the rest. */
+  /** Asks for Update all: the badge runs it when one is in the layout, else this copy. */
   updateAll(cx, names) {
     this.confirm = null;
-    this.batch = { names, at: 0, failed: [], done: false };
-    const now = Date.now();
-    this.work = { id: this.ctx.id, by: this.ctx.id, runner: "list", state: "running", kind: "all", names, at: 0, failed: [], files: false, asked: now, started: now };
+    if (active(shared(WORK), Date.now())) return;
+    const record = ask("all", { names, at: 0, name: null, failed: [] }, this.ctx.id, shared(BADGE), Date.now());
+    if (record.state === "running") this.runHere(cx, record);
+    else setShared(WORK, record);
+  }
+
+  /** Updates each mod in turn in this copy, a backup first, then checks it again. A failure does
+   *  not stop the rest. Closing the dialog stops it (close marks the record). */
+  runBatchHere(cx, record) {
+    this.work = record;
+    setShared(WORK, record);
     cx.spawn(async (cx) => {
       const wait = waiter(cx);
-      for (const [i, name] of names.entries()) {
+      const failed = [];
+      for (const [i, name] of record.names.entries()) {
         const e = this.ctx.entry(name);
-        this.batch.at = i;
-        this.setWork({ at: i, name, failed: this.batch.failed, files: false });
-        this.op = { name, kind: "update", step: "Starting", error: null };
+        this.setWork({ at: i, name, step: "Starting", files: false });
         cx.notify();
         try {
           await update(name, e, { wait, onStep: this.stepper(cx) });
         } catch (err) {
-          this.batch.failed.push([name, String(err?.message ?? err)]);
+          failed.push([name, String(err?.message ?? err)]);
         }
         // Settled: a close from here on reports this mod as it ended, not as stopped.
-        this.setWork(batchSettled(i, this.batch.failed));
-        this.op = null;
+        this.setWork(batchSettled(i, failed));
         this.saved[name] = await backups(name);
         if (e?.source) this.checkOne(name, cx);
       }
-      this.batch.done = true;
-      this.setWork(null);
+      this.setWork({ state: "done", step: null, ended: Date.now() });
+      this.endedSeen = this.work.ended;
+      this.work = null;
       cx.notify();
     });
   }
 
   askRestore(name) {
-    if (!this.saved[name]?.length || this.op || active(shared(WORK), Date.now())) return;
+    if (!this.saved[name]?.length || active(shared(WORK), Date.now())) return;
     this.confirm = { name, kind: "restore" };
   }
 
   /** Asks for an update or a restore: the badge runs it when one is in the layout, else this copy. */
   change(cx, name, kind) {
     this.confirm = null;
-    if (this.op || active(shared(WORK), Date.now())) return;
+    if (active(shared(WORK), Date.now())) return;
     const fields = kind === "restore" ? { name, backup: this.saved[name]?.[0]?.dir } : { name };
     if (kind === "restore" && !fields.backup) return;
     const record = ask(kind, fields, this.ctx.id, shared(BADGE), Date.now());
@@ -466,8 +482,9 @@ export default class Moddr extends View {
   }
 
   /** Runs an update or a restore in this copy, then checks the mod again. Closing the dialog
-   *  stops it (close marks the record). */
+   *  stops it (close marks the record). Update all goes to runBatchHere. */
   runHere(cx, record) {
+    if (record.kind === "all") { this.runBatchHere(cx, record); return; }
     const { name, kind } = record;
     this.work = record;
     setShared(WORK, record);
@@ -495,7 +512,7 @@ export default class Moddr extends View {
   /** d: a new space where an agent walks the person through the mod's drift. */
   discuss(cx, name) {
     const e = this.ctx.entry(name);
-    if (!e?.source || !e.check?.latest || this.op || active(shared(WORK), Date.now())) return;
+    if (!e?.source || !e.check?.latest || active(shared(WORK), Date.now())) return;
     this.work = ask("drift", { name }, this.ctx.id, null, Date.now());
     setShared(WORK, this.work);
     cx.spawn(async (cx) => {
@@ -689,7 +706,7 @@ export default class Moddr extends View {
     const busy = ctx.running || elsewhere;
     const w = shared(WORK);
     const held = active(w, Date.now()); // a job is queued or running in some copy
-    const free = !this.op && !busy && !held && !(this.batch && !this.batch.done);
+    const free = !busy && !held;
     const sel = this.selected();
     const tracked = ctx.tracked();
     const updates = tracked.filter((n) => state(ctx.entry(n)) === "updates").length;
@@ -724,7 +741,6 @@ export default class Moddr extends View {
     const details = (name, e, s) => {
       const c = e?.check;
       const box = v_flex().gap(8).pt(6);
-      const op = this.op?.name === name ? this.op : null;
       const ask = this.confirm?.name === name ? this.confirm.kind : null;
       const saved = this.saved[name] ?? [];
       const edits = c?.edited ?? [];
@@ -759,9 +775,8 @@ export default class Moddr extends View {
         box.child(text(`${e.installed ? "You changed" : "Differs in"} ${shown}`, 12, t.working));
       }
 
-      // Progress, a question, or the actions. Update all's mod in hand is in this.op, single
-      // work in the shared record.
-      const rv = op?.step ? { spin: true, text: stepText(op), tone: "accent", close: false } : rowView(w, name);
+      // Progress, a question, or the actions, from the shared record.
+      const rv = rowView(w, name);
       if (rv?.spin) {
         box.child(h_flex().gap(8).items_center().text_size(12).text_color(t.accent)
           .child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90))
@@ -886,7 +901,7 @@ export default class Moddr extends View {
     // ---- update all: the question, then progress, then what happened ----
     const list = (ns) => ns.length > 3 ? `${ns.slice(0, 3).join(", ")} and ${ns.length - 3} more` : ns.join(", ");
     const ask = this.confirm?.kind === "all" ? this.confirm : null;
-    const b = this.batch;
+    const bv = ask ? null : bannerView(w);
     const allBox = ask
       ? v_flex().flex_none().mx(12).mt(10).p(10).gap(6).rounded(6).bg(t.raised).border(1).border_color(t.border)
         .child(h_flex().gap(8).items_center()
@@ -894,18 +909,16 @@ export default class Moddr extends View {
           .child(button("moddr-all-yes", "Update all", (cx) => this.updateAll(cx, ask.names), { key: "y", primary: true }))
           .child(button("moddr-all-no", "Cancel", () => { this.confirm = null; }, { key: "n" })))
         .when(ask.skipped.length > 0, (el) => el.child(text(`Leaves ${list(ask.skipped)}: changed here. a on a mod talks its changes through with an agent.`, 11.5, t.working)))
-      : b && !b.done
+      : bv?.spin
         ? h_flex().flex_none().mx(12).mt(10).px(10).py(7).gap(8).items_center().rounded(6).bg(t.raised).text_size(12).text_color(t.accent)
           .child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90))
-          .child(`Updating ${b.at + 1} of ${b.names.length} · ${b.names[b.at]}${this.op?.step ? ` · ${this.op.step}` : ""}`)
-        : b?.done
+          .child(h_flex().flex_1().min_w(0).gap(4).child(bv.text).when(bv.close, (el) => el.child(div().text_color(t.dim).child("· you can close this list"))))
+        : bv?.done
           ? h_flex().flex_none().mx(12).mt(10).px(10).py(7).gap(8).items_center().rounded(6).bg(t.raised).text_size(11.5)
-            .child(div().flex_none().size(6).rounded(3).bg(b.failed.length ? t.blocked : t.done))
-            .child(div().flex_1().min_w(0).text_color(t.muted).child(b.failed.length
-              ? `Updated ${b.names.length - b.failed.length} of ${b.names.length}. ${b.failed.map(([n, err]) => `${n}: ${err}`).join(" · ")}`
-              : `Updated ${b.names.length} mods. A backup of each is kept.`))
+            .child(div().flex_none().size(6).rounded(3).bg(t[bv.tone]))
+            .child(div().flex_1().min_w(0).text_color(t.muted).child(bv.text))
             .child(div().id("moddr-all-done").flex_none().text_color(t.dim).cursor_pointer().hover((x) => x.text_color(t.foreground))
-              .on_click((_e, cx) => { this.batch = null; cx.notify(); }).child("✕"))
+              .on_click((_e, cx) => { setShared(WORK, null); cx.notify(); }).child("✕"))
           : null;
 
     // ---- footer ----
