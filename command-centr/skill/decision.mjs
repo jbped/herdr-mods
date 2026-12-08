@@ -754,11 +754,13 @@ function planLines(p) {
   const cw = pad(p.links.map((l) => l.codes.join(", ")));
   for (const l of p.links) out.push(`${l.state.padEnd(9)}${cw(l.codes.join(", "))}  ${l.evidence}${l.state === "outside" ? `  ${l.path}` : ""}`);
   for (const i of p.inbound) out.push(`inbound  ${i.note}  ${i.link}`);
-  if (p.repo) out.push(`front    ${REGISTER} gains "repo: ${p.repo}"`);
+  if (p.repo) out.push(p.filled ? `front    ${REGISTER}'s empty repo: becomes "repo: ${p.repo}"` : `front    ${REGISTER} gains "repo: ${p.repo}"`);
   const n = (s) => p.links.filter((l) => l.state === s).length;
   out.push(`${plural(p.files.length, "file")}, ${p.total} bytes. Links: ${n("ok")} ok, ${n("outside")} outside, ${n("missing")} missing. `
     + (p.inbound.length ? `${plural(p.inbound.length, "inbound link")} from outside the folder will not follow it (R1).` : "No note outside the folder links into it."));
-  out.push(`Add --write to copy. The ${p.from.name} copy stays until --delete-source.`);
+  out.push(p.skipped.length
+    ? `Add --write to copy. The ${p.from.name} copy stays: --delete-source refuses while the folder holds ${plural(p.skipped.length, "skipped link")} (D10).`
+    : `Add --write to copy. The ${p.from.name} copy stays until --delete-source.`);
   return out;
 }
 
@@ -801,6 +803,12 @@ function migrate(ctx, o, args, emit) {
   const counts = `${plural(p.files.length, "file")}, ${p.total} bytes in ${p.target}`;
 
   if (o["delete-source"]) {
+    // D10: a link below the folder is never copied, so deleting the folder would lose it.
+    if (p.skipped.length) {
+      throw new Exit(1, `${p.source} holds ${plural(p.skipped.length, "link")} that migrate does not copy:\n${p.skipped.join("\n")}\nNothing was deleted. Move or remove ${p.skipped.length === 1 ? "it" : "them"} by hand, then --delete-source again.`,
+        { ...base, mode: "delete" });
+    }
+    if (p.clash) throw new Exit(1, `${p.clash}\nNothing was deleted.`, { ...base, mode: "delete" });
     const bad = readBack(realFs, p);
     if (bad.length) throw readBackError(p, bad, "Nothing was deleted. Run --write, or fix the target, then --delete-source again.");
     try { migrateRemove(realFs, p); } catch (e) { throw new Exit(3, `the copy is verified, but ${p.source} could not be deleted: ${e.message}. Check both folders.`, { source: p.source }); }

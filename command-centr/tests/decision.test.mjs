@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { realpathSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync, symlinkSync, renameSync } from "node:fs";
+import { realpathSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync, symlinkSync, renameSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1016,6 +1016,58 @@ test("migrate: links below the folder are not followed and are listed as skipped
   assert.equal(existsSync(join(DST(dir), "linked-notes")), false);
   assert.equal(mig(dir, "--write", "--delete-source").code, 1);
   assert.equal(withRoots(dir, dir, "migrate", "51234").code, 1);
+});
+
+test("D10: --delete-source exits 1 while the folder holds a skipped link, naming it, and deletes nothing; the dry run says so", (t) => {
+  const dir = migrateRoots(t);
+  symlinkSync(join(dir, "vault", "docs", "notes"), join(SRC(dir), "linked-notes"));
+  assert.equal(mig(dir).out.trimEnd().split("\n").at(-1),
+    "Add --write to copy. The vault copy stays: --delete-source refuses while the folder holds 1 skipped link (D10).");
+  assert.equal(mig(dir, "--write").code, 0);
+  // bytes() would follow the link, so the source is checked without it.
+  const reg = readFileSync(join(SRC(dir), "decisions.md"));
+  const home = bytes(join(dir, "home-a"));
+  const del = mig(dir, "--delete-source");
+  assert.equal(del.code, 1);
+  assert.match(del.err, /holds 1 link that migrate does not copy:\nlinked-notes\nNothing was deleted\./);
+  assert.deepEqual(readFileSync(join(SRC(dir), "decisions.md")), reg);
+  assert.ok(lstatSync(join(SRC(dir), "linked-notes")).isSymbolicLink());
+  assert.deepEqual(bytes(join(dir, "home-a")), home);
+  // With the link removed by hand, the delete goes ahead.
+  rmSync(join(SRC(dir), "linked-notes"));
+  assert.equal(mig(dir, "--delete-source").code, 0);
+  assert.equal(existsSync(SRC(dir)), false);
+});
+
+test("Q68: a short id stops the dry run, --write and --delete-source when the Home root has a folder with that id and no repo:", (t) => {
+  const dir = roots(t);
+  const other = join(dir, "home-a", "docs", "12-other-short", "decisions.md");
+  const short = (...args) => withRoots(dir, dir, "--repo", "sample-repo", "migrate", "12", "--to", "home-a", ...args);
+  // 12-other-short has repo: repo-b, so it is told apart: the copy goes ahead.
+  assert.equal(short().code, 0, short().err);
+  assert.equal(short("--write").code, 0);
+  // Its repo: line removed: every run stops and changes nothing.
+  writeFileSync(other, readFileSync(other, "utf8").replace("repo: repo-b\n", ""));
+  const before = bytes(dir);
+  for (const mode of [[], ["--write"], ["--delete-source"]]) {
+    const r = short(...mode);
+    assert.equal(r.code, 1, `${mode}: ${r.err}`);
+    assert.match(r.err, /home-a already has a folder for 12 with repo: sample-repo or no repo:/, `${mode}`);
+    assert.match(r.err, /12-other-short  \(no repo:\)/, `${mode}`);
+  }
+  assert.deepEqual(bytes(dir), before);
+});
+
+test("Q71: migrate fills an empty repo: line in the copied Register, and the dry run says so", (t) => {
+  const dir = migrateRoots(t);
+  const reg = join(SRC(dir), "decisions.md");
+  writeFileSync(reg, readFileSync(reg, "utf8").replace("type: decisions\n", "type: decisions\r\nrepo:\r\n"));
+  const src = readFileSync(reg, "utf8");
+  assert.ok(mig(dir).out.includes("front    decisions.md's empty repo: becomes \"repo: sample-repo\""), mig(dir).out);
+  const r = mig(dir, "--write");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readFileSync(join(DST(dir), "decisions.md"), "utf8"), src.replace("repo:\r\n", "repo: sample-repo\r\n"));
+  assert.equal(mig(dir, "--delete-source").code, 0);
 });
 
 test("migrate --write: 300 random folder trees read back byte for byte, the Register aside", async (t) => {
