@@ -68,11 +68,14 @@ export function leftWork(work, id, now = Date.now()) {
 
 const CLOSED = "Moddr was closed before it finished";
 
-/** What the mod's row says about single work that stopped with its copy. */
+/** What the mod's row says about single work that stopped with its copy. work.why (handoff.js):
+ *  "list" or none, the list closed; "restart", the badge's copy went away; "not started". */
 export function stoppedText(work) {
   if (work.kind === "drift") return "Moddr was closed before the drift space was ready. a starts again.";
   const what = work.kind === "restore" ? "restore" : "update";
-  return `The ${what} stopped: ${CLOSED}. ${work.files ? "Some files were already replaced." : "Your files were not changed."}`;
+  if (work.why === "not started") return `The ${what} did not start: Moddr restarted first.`;
+  const cause = work.why === "restart" ? "Moddr restarted before it finished" : CLOSED;
+  return `The ${what} stopped: ${cause}. ${work.files ? "Some files were already replaced." : "Your files were not changed."}`;
 }
 
 /** Update all, stopped with its copy, as the dialog's finished batch: the mod in hand and every
