@@ -123,6 +123,8 @@ export default class Wranglr extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.dialog = p.overlay ? p.dialog ?? "none" : null;
+    // The open Move dialog's overlay id, so wranglr.move closes it instead of opening another.
+    if (this.dialog === "move") setShared("wranglr.move", p.overlay);
     if (this.dialog === "move" || this.dialog === "input") this.initInput(cx);
     else if (this.dialog === "settings") this.initSettings(cx);
     else if (this.dialog === "group") this.initGroup(cx);
@@ -218,6 +220,7 @@ export default class Wranglr extends View {
   }
 
   async close() {
+    if (this.dialog === "move" && shared("wranglr.move") === props()?.overlay) setShared("wranglr.move", null);
     if (!this.dialog && this.saver) await this.saver.flush();
   }
 
@@ -617,7 +620,14 @@ export default class Wranglr extends View {
     cx.notify();
   }
 
+  // Again while a Move dialog is open: closes it, as Herdr's own palette key does.
   openMove(space) {
+    const open = shared("wranglr.move");
+    if (open != null) {
+      setShared("wranglr.move", null);
+      closeOverlay(open);
+      return;
+    }
     openOverlay({ mod: "wranglr", kind: "dialog", width: 420, props: { dialog: "move", space, at: this.placeOf(space) } });
   }
 

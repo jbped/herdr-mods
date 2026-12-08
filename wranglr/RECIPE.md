@@ -97,7 +97,7 @@ Hovering the marks lists each agent as "label: needs you", "working", "done" or 
 
 **Machines.** A space on a Machine that is not ready stays in its place at 50% opacity, with no clicks, no git detail and no marks. The keys skip it.
 
-**Keys and commands.** `alt-1` to `alt-9` (`wranglr.select1` to `wranglr.select9`) go to the space at that position in the list. `ctrl-shift-pagedown` and `ctrl-shift-pageup` (`wranglr.next`, `wranglr.prev`) step through the list's order and wrap. `ctrl-shift-m` (`wranglr.move`) opens Move for the focused space. Unbound: `wranglr.new` ("+" of the focused space's Group), `wranglr.name` (name the focused space again), `wranglr.fold`, `wranglr.sort`, `wranglr.group` (that Group's settings) and `wranglr.settings`.
+**Keys and commands.** `alt-1` to `alt-9` (`wranglr.select1` to `wranglr.select9`) go to the space at that position in the list. `ctrl-shift-pagedown` and `ctrl-shift-pageup` (`wranglr.next`, `wranglr.prev`) step through the list's order and wrap. `ctrl-shift-m` (`wranglr.move`) opens Move for the focused space, and closes it when pressed again. Unbound: `wranglr.new` ("+" of the focused space's Group), `wranglr.name` (name the focused space again), `wranglr.fold`, `wranglr.sort`, `wranglr.group` (that Group's settings) and `wranglr.settings`.
 
 **The config file**, `~/.config/herdr-app/wranglr.json`, is optional and read again every 5 seconds:
 
