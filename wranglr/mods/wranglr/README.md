@@ -45,7 +45,7 @@ New spaces are named `<ticket id> <one to four words>` from their branch. When t
 | `alt-1` to `alt-9` | `wranglr.select1` to `wranglr.select9` | Go to the space at that position in the list |
 | `ctrl-shift-pagedown` | `wranglr.next` | Next space in the list's order |
 | `ctrl-shift-pageup` | `wranglr.prev` | Previous space in the list's order |
-| `ctrl-shift-m` | `wranglr.move` | Move the focused space to a Group or Subgroup. Again: closes the Move dialog |
+| `ctrl-shift-m` | `wranglr.move` | Move the focused space to a Group or Subgroup. Pressed again, it closes the Move dialog. |
 | `alt-s` | `wranglr.keys` | Give the list the keyboard (see below) |
 | | `wranglr.new` | New space in the focused space's Group |
 | | `wranglr.name` | Name the focused space again |
