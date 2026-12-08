@@ -10,6 +10,8 @@
 //                              while no list is open.
 //   moddr.work   the one job:  { id, by, runner, kind, name, backup, state, step, error, why,
 //                files, asked, started, beat, ended, heard } and Update all's { names, at, failed }.
+//                Moddr's own staging (kind "self", self.js) adds action and, done with nothing
+//                to do, note.
 //                id: the copy holding it (the list while queued, the runner after). by: the list
 //                that asked. runner: "list" or "badge". state: queued, running, done, failed,
 //                stopped. why (stopped): "list" (the list closed), "restart" (the badge closed or
@@ -103,10 +105,10 @@ export function active(record, now) {
 /** True when a list copy beat within OPEN_STALE. */
 export const listOpen = (open, now) => Boolean(open?.id) && now - (Number(open.beat) || 0) < OPEN_STALE;
 
-const VERB = { update: "Updating", restore: "Restoring", drift: "Preparing the drift space" };
+const VERB = { update: "Updating", restore: "Restoring", drift: "Preparing the drift space", self: "Updating" };
 
-/** "Updating · Writing main.js (3 of 6)". */
-export const stepText = (r) => `${VERB[r.kind] ?? "Updating"} · ${r.step || "Starting"}`;
+/** "Updating · Writing main.js (3 of 6)". Moddr's own staging (kind self) reads its action. */
+export const stepText = (r) => `${r.kind === "self" && r.action === "restore" ? "Restoring" : VERB[r.kind] ?? "Updating"} · ${r.step || "Starting"}`;
 
 /** What the selected row shows about work on mod `name`: { spin, text, tone, close } or null.
  *  tone is a theme color name. close: the line adds "you can close this list". Update all shows
@@ -124,6 +126,8 @@ export function rowView(record, name) {
   }
   if (state === "failed") return { spin: false, text: String(record.error ?? "It failed"), tone: "blocked", close: false };
   if (state === "stopped") return { spin: false, text: stoppedText({ ...record, why: record.why ?? "list" }), tone: "blocked", close: false };
+  // Moddr's own staging that found nothing to do says so.
+  if (state === "done" && record.note) return { spin: false, text: String(record.note), tone: "muted", close: false };
   return null;
 }
 

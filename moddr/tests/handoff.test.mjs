@@ -313,3 +313,21 @@ test("toast: Update all, none failed, some failed, a stop", () => {
   assert.equal(toast({ ...allR(), state: "stopped", why: "restart" }), null);
   assert.equal(toast(allR()), null);
 });
+
+test("rowView, stepText, badgeTip and toast for Moddr's own staging (kind self)", () => {
+  const r = ask("self", { name: "moddr", action: "update" }, "L", null, now);
+  assert.equal(r.runner, "list");
+  assert.equal(stepText({ ...r, step: "Finding an agent" }), "Updating · Finding an agent");
+  assert.equal(stepText({ ...r, action: "restore", step: "Writing the brief" }), "Restoring · Writing the brief");
+  assert.deepEqual(rowView({ ...r, step: "Downloading the source" }, "moddr"), { spin: true, text: "Updating · Downloading the source", tone: "accent", close: false });
+  assert.equal(rowView(r, "dockr"), null);
+  assert.deepEqual(rowView({ ...r, state: "failed", error: "No agent is installed on this computer." }, "moddr"),
+    { spin: false, text: "No agent is installed on this computer.", tone: "blocked", close: false });
+  assert.equal(rowView({ ...r, state: "stopped", why: "list" }, "moddr").text, "Moddr was closed before the update space was ready. u starts again.");
+  // Nothing to do: the row says so once.
+  assert.deepEqual(rowView({ ...r, state: "done", note: "Your files already match 0bbc8bc." }, "moddr"),
+    { spin: false, text: "Your files already match 0bbc8bc.", tone: "muted", close: false });
+  assert.equal(rowView({ ...r, state: "done" }, "moddr"), null);
+  assert.equal(badgeTip(r), null);
+  assert.equal(toast({ ...r, state: "done" }), null);
+});
