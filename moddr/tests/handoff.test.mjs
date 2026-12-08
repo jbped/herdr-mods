@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BEAT, STALE } from "../mods/moddr/guard.js";
 import {
-  ACCEPT, WAIT_BADGE, WAIT_CHECK, accept, active, ask, badgeTip, defer, listOpen, orphaned, rowView, stepText, sweep, takeBack, toast,
+  ACCEPT, WAIT_BADGE, WAIT_CHECK, accept, active, ask, badgeTip, bannerView, defer, listOpen, orphaned, rowView, stepText, sweep, takeBack, toast,
 } from "../mods/moddr/handoff.js";
 
 const now = 1_000_000_000;
@@ -203,7 +203,6 @@ test("rowView: every state of single work, on its own row only", () => {
   // Drift, Update all and unknown kinds
   assert.equal(rowView({ ...l, kind: "drift", step: "Finding an agent" }, "dockr").text, "Preparing the drift space · Finding an agent");
   assert.match(rowView({ ...l, kind: "drift", state: "stopped", why: "list" }, "dockr").text, /drift space/);
-  assert.equal(rowView({ ...l, kind: "all", names: ["dockr"] }, "dockr"), null);
   assert.equal(rowView(null, "dockr"), null);
 });
 
@@ -231,4 +230,86 @@ test("toast: one for single work that ended, none for a stop", () => {
   assert.equal(toast({ ...r, state: "stopped", why: "restart" }), null);
   assert.equal(toast(r), null);
   assert.equal(toast(null), null);
+});
+
+// Update all (#129)
+const NAMES = ["dockr", "gitr", "vaultr"];
+const allQ = () => ask("all", { names: NAMES, at: 0, name: null, failed: [] }, "L", { id: "B" }, now);
+const allR = (fields = {}) => ({ ...accept(allQ(), "B", false, now), at: 1, name: "gitr", step: "Writing main.js (3 of 6)", ...fields });
+
+test("ask: Update all, queued with a badge hint, running in the list without one", () => {
+  const q = allQ();
+  assert.equal(q.state, "queued");
+  assert.equal(q.kind, "all");
+  assert.deepEqual(q.names, NAMES);
+  assert.equal(q.at, 0);
+  assert.equal(q.name, null);
+  assert.deepEqual(q.failed, []);
+  const l = ask("all", { names: NAMES, at: 0, name: null, failed: [] }, "L", null, now);
+  assert.equal(l.state, "running");
+  assert.equal(l.runner, "list");
+});
+
+test("rowView: Update all shows on the row of the mod in hand only, while it runs", () => {
+  const r = allR();
+  assert.deepEqual(rowView(r, "gitr"), { spin: true, text: "Updating · Writing main.js (3 of 6)", tone: "accent", close: true });
+  assert.equal(rowView(r, "dockr"), null);
+  assert.equal(rowView(r, "vaultr"), null);
+  const l = { ...ask("all", { names: NAMES, at: 0, name: null, failed: [] }, "L", null, now), at: 0, name: "dockr", step: "Downloading the source" };
+  assert.deepEqual(rowView(l, "dockr"), { spin: true, text: "Updating · Downloading the source", tone: "accent", close: false });
+  // Queued, between mods, and ended: the banner says it, not a row.
+  assert.equal(rowView(allQ(), "dockr"), null);
+  assert.equal(rowView({ ...r, name: null }, "gitr"), null);
+  for (const state of ["done", "failed", "stopped"]) assert.equal(rowView({ ...r, state }, "gitr"), null);
+});
+
+test("bannerView: Update all queued, running in the list and in the badge", () => {
+  assert.deepEqual(bannerView(allQ()), { spin: true, text: "Update all · waiting for the badge", close: false });
+  assert.deepEqual(bannerView(defer(allQ(), "B", now)), { spin: true, text: "Update all · waiting for the check to finish", close: false });
+  assert.deepEqual(bannerView(allR()), { spin: true, text: "Updating 2 of 3 · gitr · Writing main.js (3 of 6)", close: true });
+  const l = { ...ask("all", { names: NAMES, at: 0, name: null, failed: [] }, "L", null, now), name: "dockr", step: "Starting" };
+  assert.deepEqual(bannerView(l), { spin: true, text: "Updating 1 of 3 · dockr · Starting", close: false });
+  // Between mods: the next one, no step.
+  assert.deepEqual(bannerView({ ...allR(), at: 2, name: null }), { spin: true, text: "Updating 3 of 3 · vaultr", close: true });
+  // Past the last mod, before the end is written.
+  assert.equal(bannerView({ ...allR(), at: 3, name: null }).text, "Updating 3 of 3 · vaultr");
+  // Just accepted, before the first mod.
+  assert.equal(bannerView({ ...accept(allQ(), "B", false, now) }).text, "Updating 1 of 3 · dockr");
+});
+
+test("bannerView: Update all ended, done or with failures, and stopped", () => {
+  assert.deepEqual(bannerView({ ...allR(), state: "done", at: 3, name: null, failed: [] }),
+    { spin: false, done: true, text: "Updated 3 mods. A backup of each is kept.", tone: "done" });
+  assert.deepEqual(bannerView({ ...allR(), state: "done", at: 3, name: null, failed: [["gitr", "Copying x failed: y"]] }),
+    { spin: false, done: true, text: "Updated 2 of 3. gitr: Copying x failed: y", tone: "blocked" });
+  const stopped = (why, files) => bannerView({ ...allR(), state: "stopped", why, files, failed: [["dockr", "e"]] }).text;
+  assert.equal(stopped("restart", true), "Updated 0 of 3. dockr: e · gitr: Moddr restarted before it finished. Some files were already replaced · vaultr: not started");
+  assert.equal(stopped("list", false), "Updated 0 of 3. dockr: e · gitr: Moddr was closed before it finished · vaultr: not started");
+  assert.equal(bannerView({ ...allQ(), state: "stopped", why: "not started" }).text,
+    "Updated 0 of 3. dockr: not started · gitr: not started · vaultr: not started");
+  assert.equal(bannerView({ ...allR(), state: "stopped", why: "restart" }).tone, "blocked");
+  // An old record from before states
+  assert.equal(bannerView({ id: "c", kind: "all", names: NAMES, at: 0, name: "dockr", failed: [], stopped: true }).text,
+    "Updated 0 of 3. dockr: Moddr was closed before it finished · gitr: not started · vaultr: not started");
+  // Not Update all
+  assert.equal(bannerView(ask("update", { name: "dockr" }, "L", null, now)), null);
+  assert.equal(bannerView(null), null);
+});
+
+test("badgeTip: Update all queued and running", () => {
+  assert.equal(badgeTip(allQ()), "Moddr is updating 3 mods · Waiting for the badge");
+  assert.equal(badgeTip(defer(allQ(), "B", now)), "Moddr will update 3 mods after the check");
+  assert.equal(badgeTip(allR()), "Moddr is updating 2 of 3 mods · gitr · Writing main.js (3 of 6)");
+  assert.equal(badgeTip({ ...allR(), at: 2, name: null }), "Moddr is updating 3 of 3 mods · vaultr");
+  for (const state of ["done", "failed", "stopped"]) assert.equal(badgeTip({ ...allR(), state }), null);
+});
+
+test("toast: Update all, none failed, some failed, a stop", () => {
+  const end = { ...allR(), state: "done", at: 3, name: null };
+  assert.deepEqual(toast({ ...end, failed: [] }), { title: "3 mods updated", body: "dockr, gitr, vaultr", level: "info", action: OPEN });
+  assert.deepEqual(toast({ ...end, failed: [["gitr", "a"], ["vaultr", "b"]] }),
+    { title: "Updated 1 of 3 mods", body: "gitr: a · vaultr: b", level: "warning", action: OPEN });
+  assert.deepEqual(toast({ ...end, names: ["dockr"], failed: [] }), { title: "1 mod updated", body: "dockr", level: "info", action: OPEN });
+  assert.equal(toast({ ...allR(), state: "stopped", why: "restart" }), null);
+  assert.equal(toast(allR()), null);
 });

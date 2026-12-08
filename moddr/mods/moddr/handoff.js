@@ -17,7 +17,7 @@
 //
 // Every copy runs in one JS runtime (probed for #128), so a read of moddr.work and a write in the
 // same synchronous block cannot interleave with another copy: the first accept or takeBack wins.
-import { STALE, beatDue, stoppedText } from "./guard.js";
+import { STALE, beatDue, stoppedBatch, stoppedText } from "./guard.js";
 
 export const ACCEPT = 5e3; // a queued job no badge took by then goes back to the list
 const OPEN_STALE = 10e3; // a list that has not beaten for this long is closed
@@ -108,11 +108,17 @@ const VERB = { update: "Updating", restore: "Restoring", drift: "Preparing the d
 /** "Updating · Writing main.js (3 of 6)". */
 export const stepText = (r) => `${VERB[r.kind] ?? "Updating"} · ${r.step || "Starting"}`;
 
-/** What the selected row shows about single work on mod `name`: { spin, text, tone, close } or
- *  null. tone is a theme color name. close: the line adds "you can close this list". */
+/** What the selected row shows about work on mod `name`: { spin, text, tone, close } or null.
+ *  tone is a theme color name. close: the line adds "you can close this list". Update all shows
+ *  on the row of the mod in hand while it runs; its banner says the rest. */
 export function rowView(record, name) {
-  if (!record?.kind || !VERB[record.kind] || record.name !== name) return null;
+  if (!record?.kind || record.name !== name || !name) return null;
   const state = stateOf(record);
+  if (record.kind === "all") {
+    if (state !== "running") return null;
+    return { spin: true, text: stepText(record), tone: "accent", close: record.runner === "badge" };
+  }
+  if (!VERB[record.kind]) return null;
   if (state === "queued" || state === "running") {
     return { spin: true, text: stepText(record), tone: "accent", close: state === "running" && record.runner === "badge" };
   }
@@ -121,19 +127,66 @@ export function rowView(record, name) {
   return null;
 }
 
-/** The badge's tooltip while an update or restore is queued or running, without the click hint.
- *  Null otherwise. */
+/** Update all's mods, the index of the one in hand or next (clamped to the last), and its name. */
+function batchAt(r) {
+  const names = Array.isArray(r.names) ? r.names : [];
+  const at = Math.max(0, Math.min(Number(r.at) || 0, names.length - 1));
+  return { names, at, next: names[at] ?? "" };
+}
+
+/** The finished line of Update all: { text, tone }. */
+function finished(names, failed) {
+  if (!failed.length) return { text: `Updated ${names.length} mods. A backup of each is kept.`, tone: "done" };
+  return { text: `Updated ${names.length - failed.length} of ${names.length}. ${failed.map(([n, err]) => `${n}: ${err}`).join(" · ")}`, tone: "blocked" };
+}
+
+/** What the Update all banner shows, or null when the record is not Update all. Queued or
+ *  running: { spin: true, text, close }. Ended: { spin: false, done: true, text, tone }, the
+ *  finished banner, a stop naming the mod in hand and the ones not started. */
+export function bannerView(record) {
+  if (record?.kind !== "all") return null;
+  const state = stateOf(record);
+  const { names, at, next } = batchAt(record);
+  if (state === "queued") {
+    const step = String(record.step || WAIT_BADGE);
+    return { spin: true, text: `Update all · ${step[0].toLowerCase()}${step.slice(1)}`, close: false };
+  }
+  if (state === "running") {
+    const step = record.name && record.step ? ` · ${record.step}` : "";
+    return { spin: true, text: `Updating ${at + 1} of ${names.length} · ${next}${step}`, close: record.runner === "badge" };
+  }
+  const failed = state === "stopped"
+    ? stoppedBatch({ ...record, why: record.why ?? "list" }).failed
+    : (Array.isArray(record.failed) ? record.failed : []);
+  return { spin: false, done: true, ...finished(names, failed) };
+}
+
+/** The badge's tooltip while an update, a restore or Update all is queued or running, without the
+ *  click hint. Null otherwise. */
 export function badgeTip(record) {
-  if (!record?.kind || (record.kind !== "update" && record.kind !== "restore")) return null;
+  if (!record?.kind || !["update", "restore", "all"].includes(record.kind)) return null;
   const state = stateOf(record);
   if (state !== "queued" && state !== "running") return null;
+  if (record.kind === "all") {
+    const { names, at, next } = batchAt(record);
+    if (state === "queued" && record.step === WAIT_CHECK) return `Moddr will update ${names.length} mods after the check`;
+    if (state === "queued") return `Moddr is updating ${names.length} mods · ${record.step || WAIT_BADGE}`;
+    return `Moddr is updating ${at + 1} of ${names.length} mods · ${next}${record.name && record.step ? ` · ${record.step}` : ""}`;
+  }
   const verb = record.kind === "restore" ? "restore" : "update";
   if (state === "queued" && record.step === WAIT_CHECK) return `Moddr will ${verb} ${record.name} after the check`;
   return `Moddr is ${verb === "restore" ? "restoring" : "updating"} ${record.name} · ${record.step || "Starting"}`;
 }
 
-/** The notification for single work that ended, or null (a stop, or work still going). */
+/** The notification for work that ended, or null (a stop, or work still going). */
 export function toast(record) {
+  if (record?.kind === "all") {
+    if (record.state !== "done") return null;
+    const names = Array.isArray(record.names) ? record.names : [];
+    const failed = Array.isArray(record.failed) ? record.failed : [];
+    if (!failed.length) return { title: `${names.length} ${names.length === 1 ? "mod" : "mods"} updated`, body: names.join(", "), level: "info", action: OPEN };
+    return { title: `Updated ${names.length - failed.length} of ${names.length} mods`, body: failed.map(([n, err]) => `${n}: ${err}`).join(" · "), level: "warning", action: OPEN };
+  }
   if (!record?.kind || (record.kind !== "update" && record.kind !== "restore")) return null;
   const restore = record.kind === "restore";
   if (record.state === "done") {

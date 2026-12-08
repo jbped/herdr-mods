@@ -79,14 +79,15 @@ export function stoppedText(work) {
 }
 
 /** Update all, stopped with its copy, as the dialog's finished batch: the mod in hand and every
- *  later one fail with why. */
+ *  later one fail with why. work.why "restart": the badge's copy went away (handoff.js). */
 export function stoppedBatch(work) {
   const names = Array.isArray(work.names) ? work.names : [];
   const at = Math.max(0, Math.min(Number(work.at) || 0, names.length));
   const failed = (Array.isArray(work.failed) ? work.failed : []).filter((f) => names.indexOf(f[0]) < at);
   // The mod at `at` is in hand only while the record names it: batchSettled clears the name.
   const inHand = at < names.length && work.name === names[at];
-  if (inHand) failed.push([names[at], `${CLOSED}${work.files ? ". Some files were already replaced" : ""}`]);
+  const cause = work.why === "restart" ? "Moddr restarted before it finished" : CLOSED;
+  if (inHand) failed.push([names[at], `${cause}${work.files ? ". Some files were already replaced" : ""}`]);
   for (const n of names.slice(inHand ? at + 1 : at)) failed.push([n, "not started"]);
   return { names, at, failed, done: true };
 }
