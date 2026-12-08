@@ -1,7 +1,7 @@
 // guard.js: deadlines and the marks of copies that went away. node --test moddr/tests/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BEAT, STALE, copyId, leftWork, othersMark, stoppedBatch, stoppedText, within } from "../mods/moddr/guard.js";
+import { BEAT, STALE, batchSettled, beatDue, copyId, fetchWithin, leftWork, othersMark, stoppedBatch, stoppedText, within } from "../mods/moddr/guard.js";
 
 // A stand-in for cx.timer: wait(ms) settles when fire() is called, like a timer that ran out.
 function timer() {
@@ -90,7 +90,7 @@ test("stoppedText: says whether files were already replaced", () => {
 });
 
 test("stoppedBatch: the mod in hand and every later one fail, earlier failures stay", () => {
-  const b = stoppedBatch({ kind: "all", names: ["dockr", "gitr", "moddr2", "vaultr"], at: 2, failed: [["dockr", "Downloading the source failed: x"]] });
+  const b = stoppedBatch({ kind: "all", names: ["dockr", "gitr", "moddr2", "vaultr"], at: 2, name: "moddr2", failed: [["dockr", "Downloading the source failed: x"]] });
   assert.equal(b.done, true);
   assert.deepEqual(b.failed, [
     ["dockr", "Downloading the source failed: x"],
@@ -102,11 +102,65 @@ test("stoppedBatch: the mod in hand and every later one fail, earlier failures s
 });
 
 test("stoppedBatch: stopped on the first mod while writing its files", () => {
-  const b = stoppedBatch({ kind: "all", names: ["dockr", "gitr"], at: 0, failed: [], files: true });
+  const b = stoppedBatch({ kind: "all", names: ["dockr", "gitr"], at: 0, name: "dockr", failed: [], files: true });
   assert.deepEqual(b.failed, [["dockr", "Moddr was closed before it finished. Some files were already replaced"], ["gitr", "not started"]]);
 });
 
 test("stoppedBatch: a record past its last mod, or with bad fields, still makes a batch", () => {
   assert.deepEqual(stoppedBatch({ kind: "all", names: ["a"], at: 1, failed: [] }).failed, []);
   assert.deepEqual(stoppedBatch({ kind: "all" }), { names: [], at: 0, failed: [], done: true });
+});
+
+test("fetchWithin: a body that never arrives fails on the deadline", async () => {
+  const t = timer();
+  const fetch = async () => ({ ok: true, status: 200, text: never });
+  const p = fetchWithin(fetch, "https://api.github.com/x", {}, 30e3, t.wait, "GitHub");
+  await new Promise((r) => setImmediate(r));
+  t.fire();
+  await assert.rejects(p, { message: "GitHub did not answer in 30 s" });
+});
+
+test("fetchWithin: a whole answer passes through with its body", async () => {
+  const t = timer();
+  const fetch = async () => ({ ok: false, status: 404, text: async () => "{\"message\":\"Not Found\"}" });
+  const r = await fetchWithin(fetch, "u", {}, 30e3, t.wait, "GitHub");
+  assert.equal(r.ok, false);
+  assert.equal(r.status, 404);
+  assert.equal(await r.text(), "{\"message\":\"Not Found\"}");
+});
+
+test("batchSettled: a close right after a mod settles reports it as done or with its own error", () => {
+  const names = ["dockr", "gitr", "vaultr"];
+  const start = { id: "c1", kind: "all", names, at: 1, name: "gitr", failed: [["dockr", "x"]], files: true };
+  // gitr failed with its own error, then the list closed before the next mod started.
+  const failed = [["dockr", "x"], ["gitr", "Checking out the source failed: y"]];
+  const left = { ...start, ...batchSettled(1, failed), stopped: true };
+  assert.deepEqual(stoppedBatch(left).failed, [["dockr", "x"], ["gitr", "Checking out the source failed: y"], ["vaultr", "not started"]]);
+  // gitr updated, then the list closed: gitr is not reported as closed.
+  const ok = { ...start, ...batchSettled(1, [["dockr", "x"]]), stopped: true };
+  assert.deepEqual(stoppedBatch(ok).failed, [["dockr", "x"], ["vaultr", "not started"]]);
+  // The last mod settled: nothing is reported as closed.
+  const last = { ...start, ...batchSettled(2, [["dockr", "x"]]), stopped: true };
+  assert.deepEqual(stoppedBatch(last).failed, [["dockr", "x"]]);
+});
+
+test("batchSettled: the record holds a copy of the failures, not the live list", () => {
+  const failed = [["a", "x"]];
+  const r = batchSettled(0, failed);
+  failed.push(["b", "y"]);
+  assert.deepEqual(r.failed, [["a", "x"]]);
+});
+
+test("beatDue: a timer that fires a little early still beats, so beats stay well under STALE", () => {
+  assert.equal(beatDue(0, BEAT), true);
+  assert.equal(beatDue(0, BEAT - 500), true);
+  assert.equal(beatDue(0, 3e3), false);
+  // The badge's timer every BEAT, each tick 500 ms early: every tick beats.
+  let last = 0, gap = 0;
+  for (let k = 1, prev = 0; k <= 20; k++) {
+    const now = k * (BEAT - 500);
+    if (beatDue(last, now)) { gap = Math.max(gap, now - prev); prev = now; last = now; }
+  }
+  assert.ok(gap <= BEAT, `beats ${gap} ms apart`);
+  assert.ok(STALE - gap >= 2 * BEAT);
 });

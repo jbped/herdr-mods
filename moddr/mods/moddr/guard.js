@@ -10,11 +10,16 @@
 //   moddr.work     { id, kind, name, started, beat, files, stopped } while the dialog updates
 //                  ("update"), restores ("restore") or prepares a drift space ("drift"), and for
 //                  Update all ("all") also { names, at, failed }: the mods in order, the index of the
-//                  one in hand, [[name, error]] so far. files: the live mod's files were being
+//                  one in hand, [[name, error]] so far. Between mods name is null: none is in hand. files: the live mod's files were being
 //                  written. stopped: the copy closed before the work ended.
 
 export const BEAT = 10e3; // how often a working copy refreshes its mark
 export const STALE = 35e3; // a mark not refreshed for this long is from a copy that went away
+const EARLY = 1e3; // a timer may fire this much early and still beat
+
+/** True when a mark last beaten at `last` is due a beat. A tick of the BEAT timer that fires a
+ *  little early still beats, so beats stay about BEAT apart, well under STALE. */
+export const beatDue = (last, now = Date.now()) => now - last >= BEAT - EARLY;
 
 /** An id for one copy, so a copy knows its own mark. */
 export const copyId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -35,6 +40,23 @@ export function within(promise, ms, wait, what) {
   const late = wait(ms).then(() => { throw new Error(`${what} did not answer in ${Math.round(ms / 1000)} s`); });
   return Promise.race([promise, late]);
 }
+
+/**
+ * fetch(url, opts) with one deadline over the request and its body: a server that sends the
+ * headers and then stalls the body fails too. Answers { ok, status, text } with the body read.
+ */
+export function fetchWithin(fetch, url, opts, ms, wait, what) {
+  const whole = Promise.resolve().then(() => fetch(url, opts)).then(async (r) => {
+    const body = await r.text();
+    return { ok: r.ok, status: r.status, text: async () => body };
+  });
+  return within(whole, ms, wait, what);
+}
+
+/** The change to an Update all record once the mod at `at` has settled: the next one is not in
+ *  hand yet, and `failed` (copied) holds the settled mod's error if it had one. A close now
+ *  reports the settled mod as it ended, not as stopped. */
+export const batchSettled = (at, failed) => ({ at: at + 1, name: null, files: false, failed: failed.map((f) => [...f]) });
 
 /** The work record left by a copy that went away before its work ended, or null: this copy's own,
  *  and one still beating, are not left. */
@@ -59,7 +81,9 @@ export function stoppedBatch(work) {
   const names = Array.isArray(work.names) ? work.names : [];
   const at = Math.max(0, Math.min(Number(work.at) || 0, names.length));
   const failed = (Array.isArray(work.failed) ? work.failed : []).filter((f) => names.indexOf(f[0]) < at);
-  if (at < names.length) failed.push([names[at], `${CLOSED}${work.files ? ". Some files were already replaced" : ""}`]);
-  for (const n of names.slice(at + 1)) failed.push([n, "not started"]);
+  // The mod at `at` is in hand only while the record names it: batchSettled clears the name.
+  const inHand = at < names.length && work.name === names[at];
+  if (inHand) failed.push([names[at], `${CLOSED}${work.files ? ". Some files were already replaced" : ""}`]);
+  for (const n of names.slice(inHand ? at + 1 : at)) failed.push([n, "not started"]);
   return { names, at, failed, done: true };
 }

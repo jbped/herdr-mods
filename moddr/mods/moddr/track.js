@@ -59,8 +59,13 @@ async function get(io, url, token) {
   const headers = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "herdr-moddr" };
   if (token) headers.Authorization = `Bearer ${token}`;
   let res;
-  try { res = await io.fetch(url, { method: "GET", headers }); } catch { throw new Error("GitHub could not be reached"); }
-  const text = await res.text();
+  let text;
+  try {
+    res = await io.fetch(url, { method: "GET", headers });
+    text = await res.text();
+  } catch (e) {
+    throw new Error(/did not answer/.test(String(e?.message)) ? e.message : "GitHub could not be reached");
+  }
   let body = null;
   try { body = JSON.parse(text); } catch { /* not JSON */ }
   if (!res.ok) {

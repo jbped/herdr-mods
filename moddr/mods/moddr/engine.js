@@ -13,7 +13,7 @@
 import { notify, setShared, shared } from "herdr";
 import * as store from "./store.js";
 import { check, discover, repoKey, repoOf, sourcesIn, state } from "./track.js";
-import { copyId, othersMark, within } from "./guard.js";
+import { copyId, fetchWithin, othersMark, within } from "./guard.js";
 
 export const RUNNING = "moddr.running";
 export const SUMMARY = "moddr.summary";
@@ -26,7 +26,7 @@ export const io = { fetch: (url, opts) => fetch(url, opts), files: (name) => sto
 
 /** io with a deadline on each call, on the timer `wait`. */
 const bounded = (wait) => ({
-  fetch: (url, opts) => within(io.fetch(url, opts), FETCH_LIMIT, wait, "GitHub"),
+  fetch: (url, opts) => (wait ? fetchWithin(io.fetch, url, opts, FETCH_LIMIT, wait, "GitHub") : io.fetch(url, opts)),
   files: (name) => within(io.files(name), FILES_LIMIT, wait, "git hash-object"),
 });
 
