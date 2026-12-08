@@ -4,7 +4,7 @@ What the twelve shares do today, so a new mod looks and behaves like its neighbo
 
 Paths are relative to the repo root. `t` is `theme()`. "Shipped" means Herdr's own mods in `~/.config/herdr-app/mods/` (`menu`, `prompt`, `confirm`, `spaces`, `agents`, `tabs`), which are the baseline.
 
-Three shares carry a copy of CodeyPacker's kit (`<mod>/kit/`): dockr and wayfindr import only `letters.js` and `legend.js`, brunr imports all of it, including `SIZE` and the frame (`brunr/mods/brunr/kit/theme.js:83`). The kit's `SIZE` table is the only written spacing scale. No other share uses it.
+Four shares carry a copy of CodeyPacker's kit (`<mod>/kit/`): dockr and wayfindr import only `letters.js` and `legend.js`, brunr imports all of it, including `SIZE` and the frame (`brunr/mods/brunr/kit/theme.js:83`), and vaultr imports `shortcuts.js` for its settings panel, which draws with `SIZE` (`vaultr/mods/vaultr/kit/shortcuts.js:20`), and `open-as.js`, which is Vaultr's own (`vaultr/mods/vaultr/kit/README.md`). The kit's `SIZE` table is the only written spacing scale. Brunr uses it throughout, Vaultr only in that panel. No other share uses it.
 
 ## 1. Placement and opening
 
