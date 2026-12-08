@@ -107,6 +107,15 @@ export function active(record, now) {
 /** True when the badge hint was beaten within STALE. A hint from before beats counts from `at`. */
 export const badgeLive = (hint, now) => Boolean(hint?.id) && now - (Number(hint.beat) || Number(hint.at) || 0) < STALE;
 
+/** The badge hint a badge's tick writes, or null to write nothing. A badge takes the hint when
+ *  there is none or no badge beats it (its holder went away without closing), and beats its own
+ *  every BEAT, so the hint stays live while any badge is. */
+export function hintBeat(hint, id, now) {
+  if (!badgeLive(hint, now)) return { id, at: now, beat: now };
+  if (hint.id === id && beatDue(Number(hint.beat) || Number(hint.at) || 0, now)) return { ...hint, beat: now };
+  return null;
+}
+
 /** The stopped record a list writes as it closes on its own request that no badge took or heard,
  *  when no badge is live: the hint stopped beating, or nothing answered within ANSWER. Null
  *  otherwise: the request is left for the badge. Reads as stopped because the list closed. */

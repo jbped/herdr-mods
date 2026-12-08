@@ -2,10 +2,11 @@
 // store.js calls these with io { read(): text or null, write(text, expected) }, where write
 // fails when the file no longer holds `expected` (Herdr's writeTextFile).
 //
-// Every copy keeps its own base: the text it last read or wrote (Ctx.known). A save that finds
-// other text on disk merges it in. Moddr's own pending change (`self` on its entry) is written
-// only by claim, and its `installed` by claim or by this copy's own change to it, so a save never
-// puts back a value another copy wrote after this copy's read.
+// Every copy keeps its own base: the text its current data was read from or written as
+// (Ctx.known, kept paired by persistIn). A save that finds other text on disk merges it in.
+// Moddr's own pending change (`self` on its entry) is written only by claim, and its `installed`
+// by claim or by this copy's own change to it, so a save never puts back a value another copy
+// wrote after this copy's read.
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const SELF = "moddr";
@@ -67,6 +68,17 @@ export async function saveTo(io, data, changed, base) {
     return next;
   }
   throw new Error("moddr.json kept changing while Moddr wrote it. Try again");
+}
+
+/** saveTo for a copy { data, known }: saves copy.data on the base copy.known, and sets known to
+ *  the text written only when copy.data is still the object it saved. A load or claim that
+ *  replaced copy.data meanwhile set known to the text that data came from, and that stays, so
+ *  known always names the text the copy's current data was read from or written as. */
+export async function persistIn(io, copy, changed) {
+  const data = copy.data;
+  const text = await saveTo(io, data, changed, copy.known);
+  if (copy.data === data) copy.known = text;
+  return text;
 }
 
 /**

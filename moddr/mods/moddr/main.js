@@ -29,7 +29,7 @@ import { backups, openDrift, openSelf, restore, rmTree, selfSource, update } fro
 import { files, filesIn, openUrl } from "./store.js";
 import { BEAT, batchSettled, beatDue, within } from "./guard.js";
 import { backupWhen, sameFolder, selfBlockReason, selfLine, selfLive, selfState, selfTip, selfToast } from "./self.js";
-import { accept, active, ask, badgeTip, bannerView, defer, leftQueued, listOpen, orphaned, rowView, sweep, takeBack, toast } from "./handoff.js";
+import { accept, active, ask, badgeTip, bannerView, defer, hintBeat, leftQueued, listOpen, orphaned, rowView, sweep, takeBack, toast } from "./handoff.js";
 
 const HALF_PAGE = 6;
 const SHOWN_COMMITS = 8;
@@ -222,10 +222,10 @@ export default class Moddr extends View {
     this.pulse(cx);
     this.watchSelf(cx, now);
     // Two badges: the one that started last holds the hint and clears it when it closes. The
-    // other takes it back here. The holder beats it, so a list can tell a badge that went away.
-    const hint = shared(BADGE);
-    if (!hint) setShared(BADGE, { id: this.ctx.id, at: now, beat: now });
-    else if (hint.id === this.ctx.id && beatDue(Number(hint.beat) || Number(hint.at) || 0, now)) setShared(BADGE, { ...hint, beat: now });
+    // other takes it back here, or takes it over when the holder went away without closing. The
+    // holder beats it, so a list can tell a badge that went away.
+    const hint = hintBeat(shared(BADGE), this.ctx.id, now);
+    if (hint) setShared(BADGE, hint);
     if (this.job) {
       if (beatDue(Number(this.job.beat) || 0, now)) this.setJob({});
       return;
