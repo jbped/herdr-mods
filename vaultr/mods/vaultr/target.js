@@ -1,13 +1,12 @@
 // Which vault and note a terminal link names. Pure, so node can test it. env is { platform, wsl,
 // homes }: window().platform, settings().wsl, and the home folders Vaultr may read (in WSL mode the
 // distro's and the Windows one), in any path form.
-import { linuxForm } from "./system.js";
+import { linuxForm, wslMode, windowsHere } from "./system.js";
 
 const PASS = { do: "pass" };
 const MD = /\.md$/i;
 // What Herdr may leave on a link's raw text: ":40", ":40:2", ":5-12", "#L5", "#L5-L12".
 const SUFFIX = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/;
-const wslMode = (env) => env.platform === "windows" && Boolean(env.wsl);
 
 // The root of a path in form()'s form. Windows mode: "C:/", "//host/share/" or "/". WSL mode: a
 // "//" is a root only as "//wsl.localhost/<distro>/" or "//wsl$/<distro>/" (another distro), any
@@ -17,7 +16,7 @@ const ROOT = {
   wsl: /^(?:\/\/(?:wsl\.localhost|wsl\$)\/[^/]+\/?|\/)/i,
   other: /^\//,
 };
-const rootOf = (env) => ROOT[wslMode(env) ? "wsl" : env.platform === "windows" ? "windows" : "other"];
+const rootOf = (env) => ROOT[wslMode(env) ? "wsl" : windowsHere(env) ? "windows" : "other"];
 
 // "." and ".." segments taken out, and empty ones: Herdr joins a relative link ("./a.md",
 // "../v/a.md") to the terminal's folder as it is. The root stays, and ".." never climbs above it.
@@ -39,7 +38,7 @@ function collapse(env, p) {
 function form(env, path) {
   let p = String(path).trim();
   if (wslMode(env)) p = linuxForm(p, env.wsl);
-  else if (env.platform === "windows") {
+  else if (windowsHere(env)) {
     p = p.replace(/\\/g, "/");
     const m = /^\/mnt\/([a-z])(\/|$)/.exec(p);
     if (m) p = `${m[1].toUpperCase()}:/${p.slice(m[0].length)}`;
@@ -48,7 +47,7 @@ function form(env, path) {
   return p.length > 1 ? p.replace(/\/+$/, "") : p;
 }
 // Windows mode ignores case.
-const caseKey = (env, p) => (env.platform === "windows" && !wslMode(env) ? p.toLowerCase() : p);
+const caseKey = (env, p) => (windowsHere(env) ? p.toLowerCase() : p);
 const under = (env, path, folder) => caseKey(env, path).startsWith(`${caseKey(env, folder)}/`);
 
 // link, source: LinkClick's. vaults: the saved vaults as main.js keeps them. -> one of

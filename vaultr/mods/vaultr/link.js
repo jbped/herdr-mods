@@ -11,7 +11,7 @@ import { vaultReader } from "./platform.js";
 import { wslMode } from "./system.js";
 import { placeFor } from "./place.js";
 import { openAs, openFor, liveDialog, sendTo } from "./kit/open-as.js";
-import { MOD, TAB_NAME, STATE, FAILED, dialogSpec } from "./state.js";
+import { MOD, TAB_NAME, STATE, FAIL_TITLES, dialogSpec } from "./state.js";
 
 // The Windows home, which the mod's fs reads in WSL mode. Asked of Windows once, then kept.
 async function windowsHome() {
@@ -49,7 +49,7 @@ export function openNote(open, source) {
     try { openFor(MOD, TAB_NAME, place, from, open); }
     catch (e) {
       if (place.do !== "new" || place.kind !== "pane") throw e;
-      notify({ title: FAILED.pane, body: String(e?.message ?? e), level: "warning" });
+      notify({ title: FAIL_TITLES.pane, body: String(e?.message ?? e), level: "warning" });
     }
     return;
   }

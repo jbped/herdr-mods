@@ -206,6 +206,14 @@ test("WSL mode: a leading // is / unless it names a distro", () => {
     open("//wsl.localhost/Debian/srv", "a.md", true), "another distro keeps its root");
 });
 
+// macOS and Linux read a leading "//" as "/" too (re-review 2 RF24).
+test("macOS and Linux: a leading // is /", () => {
+  for (const platform of ["macos", "linux"]) {
+    const env = { platform, homes: ["/Users/me"] };
+    assert.deepEqual(linkTarget(env, file("//Users/me/notes/a.md"), HERE, ["/Users/me/notes"]), open("/Users/me/notes", "a.md", false), platform);
+  }
+});
+
 test("each form joined at a root folder matches its vault, in both modes", () => {
   const rel = ["a.md", "./a.md", "x/../a.md", "../a.md"];
   const roots = [
