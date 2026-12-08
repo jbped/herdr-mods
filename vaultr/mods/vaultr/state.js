@@ -1,4 +1,4 @@
-// Vaultr's shared state key names, its dialog and the titles of its failed moves, in one place for
+// Vaultr's shared state key names, its dialog and the toast titles of its failed moves, in one place for
 // main.js, link.js, openpane.js and kit/open-as.js. Pure: no herdr imports.
 
 export const MOD = "vaultr";
@@ -23,11 +23,12 @@ export const stateKeys = (mod) => ({
 /** Vaultr's shared state keys. */
 export const STATE = stateKeys(MOD);
 
-/** The toast titles of a place that could not open. */
-export const FAILED = {
+/** The toast titles of a failed move: a place that could not open, or an old copy that could not close. */
+export const FAIL_TITLES = {
   pane: "Vaultr could not open a pane here",
   tab: "Vaultr could not open a tab here",
   dialog: "Vaultr could not open the dialog",
+  close: "Vaultr could not close the old copy",
 };
 
 /** The dialog's OverlaySpec, on `open` ({ vault, note, ... }) when given. @param {any} [open] */

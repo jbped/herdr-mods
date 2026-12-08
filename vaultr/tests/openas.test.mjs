@@ -218,6 +218,81 @@ test("open as: a move from the pane to a dialog that cannot open saves nothing, 
   assert.deepEqual(said, [["Vaultr could not open the dialog", "no overlay"]]);
 });
 
+// RF22, RF23: whatever throws during a move, vaultr.open-as and the row's saved copy agree, and a
+// toast names what failed. Each case starts in one place, makes one Herdr call throw, and moves.
+const inDialog = () => {
+  state.props = { overlay: "o1", dialog: true, slot: "dialog" };
+  state.shared["vaultr.dialog"] = { overlay: "o1", seen: 0 };
+  state.shared["vaultr.open-as"] = "dialog";
+  state.focused = { space: "s1", tab: "t1", pane: "p1" };
+  state.panes = [term("p1", "t1", true)];
+  state.spaces = [{ id: "s1", tabs: [{ id: "t1" }] }];
+};
+const inTab = () => {
+  state.props = { tab: true, slot: "tab:s1" };
+  state.shared["vaultr.open-as"] = "tab";
+  state.focused = { space: "s1", tab: "t9", pane: "v1" };
+  state.panes = [term("p1", "t1"), vaultr("v1", "t9", true)];
+  state.spaces = [{ id: "s1", tabs: [{ id: "t1" }, { id: "t9" }] }];
+  state.shared["vaultr.slots"] = { "tab:s1": { pane: "v1", tab: "t9" } };
+  state.shared["vaultr.back"] = { space: "s1", tab: "t1", pane: "p1" };
+};
+const inPane = () => {
+  state.props = { pane: true, slot: "pane:t1" };
+  state.shared["vaultr.open-as"] = "pane";
+  state.focused = { space: "s1", tab: "t1", pane: "v2" };
+  state.panes = [term("p1", "t1"), vaultr("v2", "t1", true)];
+  state.shared["vaultr.slots"] = { "pane:t1": { pane: "v2", tab: "t1" } };
+  state.shared["vaultr.pane-back"] = "p1";
+};
+// Makes run throw for the named commands, closeOverlay throw, or openOverlay throw.
+const breakRun = (...names) => () => { ran.push = function (r) { if (names.includes(r.name)) throw new Error(`no ${r.name}`); return Array.prototype.push.call(this, r); }; };
+const breakCloseOverlay = () => { closed.push = () => { throw new Error("no closeOverlay"); }; };
+const breakOpenOverlay = () => { overlays.push = () => { throw new Error("no openOverlay"); }; };
+const mend = () => { delete ran.push; delete closed.push; delete overlays.push; };
+const OPEN = { tab: "Vaultr could not open a tab here", pane: "Vaultr could not open a pane here", dialog: "Vaultr could not open the dialog" };
+const CLOSE = "Vaultr could not close the old copy";
+
+for (const [where, start, to, what, broken, failsAt] of [
+  ["dialog", inDialog, "tab", "tab.new", breakRun("tab.new"), "open"],
+  ["dialog", inDialog, "tab", "closeOverlay", breakCloseOverlay, "close"],
+  ["dialog", inDialog, "pane", "pane.split", breakRun("pane.split"), "open"],
+  ["dialog", inDialog, "pane", "closeOverlay", breakCloseOverlay, "close"],
+  ["tab", inTab, "dialog", "openOverlay", breakOpenOverlay, "open"],
+  ["tab", inTab, "dialog", "closeTab's tab.select", breakRun("tab.select"), "close"],
+  ["tab", inTab, "dialog", "closeTab's tab.close", breakRun("tab.close"), "close"],
+  ["tab", inTab, "pane", "show(back)'s tab.select (RF22)", breakRun("tab.select"), "open"],
+  ["tab", inTab, "pane", "pane.split, then show(own)'s tab.select", breakRun("pane.split", "tab.select"), "open"],
+  ["tab", inTab, "pane", "tab.close", breakRun("tab.close"), "close"],
+  ["pane", inPane, "dialog", "openOverlay", breakOpenOverlay, "open"],
+  ["pane", inPane, "dialog", "closePane's pane.close", breakRun("pane.close"), "close"],
+  ["pane", inPane, "dialog", "closePane's pane.focus", breakRun("pane.focus"), "close"],
+  ["pane", inPane, "tab", "tab.new", breakRun("tab.new"), "open"],
+  ["pane", inPane, "tab", "closePane's pane.close", breakRun("pane.close"), "close"],
+]) {
+  test(`open as: ${where} to ${to} with ${what} throwing: the row and the choice agree, and a toast says what failed`, () => {
+    start();
+    const said = [];
+    const s = row(said);
+    broken();
+    assert.doesNotThrow(() => { try { s.setOption(OPEN_AS, to); } finally { mend(); } });
+    const kept = failsAt === "open" ? where : to;
+    assert.equal(openAs("vaultr"), kept);
+    assert.equal(savedRow(), kept, "the row's saved copy equals vaultr.open-as");
+    assert.equal(s.choice(OPEN_AS), kept);
+    assert.equal(said.length, 1);
+    assert.equal(said[0][0], failsAt === "open" ? OPEN[to] : CLOSE);
+    assert.match(said[0][1], /^no /);
+  });
+}
+
+test("open as: a say that throws still gives false, so the row goes back", () => {
+  inDialog();
+  breakRun("pane.split")();
+  try { assert.equal(onOpenAsChange("vaultr", OPEN_AS, "pane", { ...how(), say: () => { throw new Error("no toast"); } }), false); } finally { mend(); }
+  assert.equal(openAs("vaultr"), "dialog");
+});
+
 test("open as: a move that works saves the choice", () => {
   state.props = { overlay: "o1", dialog: true, slot: "dialog" };
   state.focused = { space: "s1", tab: "t1", pane: "p1" };
