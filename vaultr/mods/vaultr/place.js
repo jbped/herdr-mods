@@ -15,23 +15,23 @@ export function slotOf(slot) {
 }
 
 /**
- * A slot's { pane, tab } while that pane is still Vaultr's and still in that tab, else null.
- * @param {any} slots shared "vaultr.slots" @param {string} slot
- * @param {{ pane: string, tab: string, mod?: string }[]} panes
+ * A slot's { pane, tab } while that pane is still the mod's and still in that tab, else null.
+ * @param {any} slots shared "<mod>.slots" @param {string} slot
+ * @param {{ pane: string, tab: string, mod?: string }[]} panes @param {string} mod
  */
-export function liveSlot(slots, slot, panes) {
+export function liveSlot(slots, slot, panes, mod) {
   const at = slots && typeof slots === "object" ? slots[slot] : null;
   if (!at || typeof at.pane !== "string" || typeof at.tab !== "string") return null;
-  return panes.some((p) => p.pane === at.pane && p.tab === at.tab && p.mod === "vaultr") ? { pane: at.pane, tab: at.tab } : null;
+  return panes.some((p) => p.pane === at.pane && p.tab === at.tab && p.mod === mod) ? { pane: at.pane, tab: at.tab } : null;
 }
 
 /**
  * Where a copy goes for a choice.
  * @param {string} choice "dialog" | "tab" | "pane". Anything else is the dialog.
- * @param {{ dialog: any, slots: any, panes: { pane: string, tab: string, mod?: string }[],
+ * @param {{ mod: string, dialog: any, slots: any, panes: { pane: string, tab: string, mod?: string }[],
  *   source?: { space?: string | null, tab?: string | null, pane?: string | null } | null,
  *   focused?: { space?: string | null, tab?: string | null, pane?: string | null } | null }} facts
- *   `dialog`: the open dialog, or null. `source`: the clicked terminal, or null for the key.
+ *   `mod`: whose slots. `dialog`: the open dialog, or null. `source`: the clicked terminal, or null for the key.
  *   Each part `source` lacks comes from `focused` (a terminal in a window has no pane).
  * @returns {{ do: "reuse", slot: string, pane?: string, tab?: string } | { do: "new", kind: string, slot: string, space?: string | null, pane?: string | null }}
  */
@@ -40,12 +40,12 @@ export function placeFor(choice, facts) {
   if (choice === "tab") {
     const space = here("space");
     const slot = `tab:${space}`;
-    const live = liveSlot(facts.slots, slot, facts.panes);
+    const live = liveSlot(facts.slots, slot, facts.panes, facts.mod);
     return live ? { do: "reuse", slot, ...live } : { do: "new", kind: "tab", slot, space };
   }
   if (choice === "pane") {
     const slot = `pane:${here("tab")}`;
-    const live = liveSlot(facts.slots, slot, facts.panes);
+    const live = liveSlot(facts.slots, slot, facts.panes, facts.mod);
     return live ? { do: "reuse", slot, ...live } : { do: "new", kind: "pane", slot, pane: here("pane") };
   }
   return facts.dialog ? { do: "reuse", slot: "dialog" } : { do: "new", kind: "dialog", slot: "dialog" };
