@@ -159,13 +159,25 @@ test("setNotifications writes only the given fields and drops the object at the 
   valid(r1);
   const r2 = e.setNotifications(r1, "work", { minutes: 10 });
   assert.deepEqual(r2.profiles.work.notifications, { enabled: false, minutes: 10 });
-  assert.deepEqual(parseConfig(JSON.stringify(r2), "linux").profile.notifications, { enabled: false, minutes: 10 });
+  assert.deepEqual(parseConfig(JSON.stringify(r2), "linux").profile.notifications, { enabled: false, minutes: 10, newPullRequests: true });
   const r3 = e.setNotifications(e.setNotifications(r2, "work", { enabled: true }), "work", { minutes: 5 });
   assert.equal("notifications" in r3.profiles.work, false);
   assert.equal("notifications" in r2.profiles.home, false);
   assert.deepEqual(r1.profiles.work.notifications, { enabled: false }); // the input is untouched
   assert.equal(parseConfig(JSON.stringify(e.setNotifications(raw(), "work", { minutes: 0 })), "linux").errors.length, 1);
   assert.throws(() => e.setNotifications(raw(), "nope", { enabled: false }), /No profile/);
+});
+
+test("setNotifications writes newPullRequests and drops the object only when all three are at the defaults", () => {
+  const r1 = e.setNotifications(raw(), "work", { newPullRequests: false });
+  assert.deepEqual(r1.profiles.work.notifications, { newPullRequests: false });
+  assert.deepEqual(parseConfig(JSON.stringify(r1), "linux").profile.notifications, { enabled: true, minutes: 5, newPullRequests: false });
+  const r2 = e.setNotifications(r1, "work", { enabled: false });
+  assert.deepEqual(r2.profiles.work.notifications, { newPullRequests: false, enabled: false });
+  const r3 = e.setNotifications(r2, "work", { enabled: true });
+  assert.deepEqual(r3.profiles.work.notifications, { newPullRequests: false, enabled: true });
+  assert.equal("notifications" in e.setNotifications(r3, "work", { newPullRequests: true }).profiles.work, false);
+  assert.equal(e.NOTIFY_DEFAULTS.newPullRequests, true);
 });
 
 test("setRepoCheckout writes branch and removes the field for worktree, the default", () => {
@@ -201,4 +213,45 @@ test("removeRepo removes the Repo and its id from every Board", () => {
   valid(r1);
   assert.equal(r0.profiles.p.repos.length, 2);
   assert.throws(() => e.removeRepo(r0, "p", "nope"), /No repo "nope"/);
+});
+
+// Watched repos (#101)
+test("toggleWatch adds names sorted, removes them, and drops the field when it empties", () => {
+  let r = e.toggleWatch(raw(), "work", "gh", "o/web");
+  r = e.toggleWatch(r, "work", "gh", "O/api");
+  r = e.toggleWatch(r, "work", "gh", "o/Zed");
+  assert.deepEqual(r.profiles.work.accounts[0].watch, ["O/api", "o/web", "o/Zed"]);
+  valid(r);
+  r = e.toggleWatch(r, "work", "gh", "o/web");
+  assert.deepEqual(r.profiles.work.accounts[0].watch, ["O/api", "o/Zed"]);
+  r = e.toggleWatch(e.toggleWatch(r, "work", "gh", "o/api"), "work", "gh", "o/zed"); // case ignored
+  assert.equal("watch" in r.profiles.work.accounts[0], false);
+  assert.deepEqual(r.profiles.home, raw().profiles.home);
+});
+
+test("RF4: toggleWatch refuses a name part equal to . or .. with the validation text", () => {
+  for (const [acc, name] of [["gh", "o/.."], ["gh", "o/."], ["ado", "../x"], ["ado", "P/.."], ["ado", "./y"]]) {
+    assert.throws(() => e.toggleWatch(raw(), "work", acc, name), /a list of up to 30 "owner\/name"/, name);
+  }
+});
+
+test("toggleWatch on Azure takes project/repo names", () => {
+  const r = e.toggleWatch(raw(), "work", "ado", "My Proj/web");
+  assert.deepEqual(r.profiles.work.accounts[1].watch, ["My Proj/web"]);
+  valid(r);
+});
+
+test("toggleWatch refuses an invalid name, a 31st, and a list needing too many searches", () => {
+  const err = /profiles\.work\.accounts\[0\]\.watch: a list of up to 30 "owner\/name" \(GitHub\) or "project\/repo" \(Azure\) names/;
+  assert.throws(() => e.toggleWatch(raw(), "work", "gh", "o/web repo:x"), err);
+  assert.throws(() => e.toggleWatch(raw(), "work", "gh", "web"), err);
+  assert.throws(() => e.toggleWatch(raw(), "work", "ado", "/web"), /accounts\[1\]\.watch/);
+  const full = raw();
+  full.profiles.work.accounts[0].watch = Array.from({ length: 30 }, (_, i) => `o/r${String(i).padStart(2, "0")}`);
+  assert.throws(() => e.toggleWatch(full, "work", "gh", "o/zz"), err);
+  assert.equal(e.toggleWatch(full, "work", "gh", "o/r00").profiles.work.accounts[0].watch.length, 29);
+  const long = raw();
+  long.profiles.work.accounts[0].watch = Array.from({ length: 16 }, (_, i) => `some-organisation-name/a-fairly-long-repository-name-${String(i).padStart(2, "0")}`);
+  assert.throws(() => e.toggleWatch(long, "work", "gh", "some-organisation-name/a-fairly-long-repository-name-99"), /need more than 8 searches/);
+  assert.throws(() => e.toggleWatch(raw(), "work", "nope", "o/web"), /No account/);
 });

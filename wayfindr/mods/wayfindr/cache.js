@@ -36,8 +36,13 @@ export function withBoard(cache, boards, b, data, at) {
   return { ...cache, version: VERSION, boards: out };
 }
 
-// PR data is valid only for the same Accounts and repo filters: `key` names them (prsKey).
-export const prsKey = (accounts) => JSON.stringify(accounts.map((a) => [a.id, a.provider, a.login ?? a.org ?? null, a.prRepos ?? null]));
+// PR data is valid only for the same Accounts, repo filters and watch lists (#101): `key` names them (prsKey).
+// The sorted watch list goes last, only when there is one, so an Account that watches nothing keeps its key.
+const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b);
+export const prsKey = (accounts) => JSON.stringify(accounts.map((a) => {
+  const k = [a.id, a.provider, a.login ?? a.org ?? null, a.prRepos ?? null];
+  return Array.isArray(a.watch) && a.watch.length ? [...k, [...a.watch].sort(byName)] : k;
+}));
 
 export function cachedPrs(cache, key) {
   const e = cache.prs;
@@ -80,4 +85,47 @@ export function isShown(root, match) {
 export function due(lastTry, now, { showing = false } = {}) {
   if (lastTry == null) return true;
   return now - lastTry >= (showing ? SHOW_GAP_MS : POLL_MS);
+}
+
+// The Review chip's memory (#103): `opened`, Pull Request key -> the list row's head when its detail last opened
+// in Wayfindr (null when the row had none). Kept beside `prs` in the same file, so every write keeps it.
+export function cachedOpened(cache) {
+  const o = cache?.opened, out = {};
+  if (!o || typeof o !== "object" || Array.isArray(o)) return out;
+  for (const [k, v] of Object.entries(o)) if (typeof v === "string" || v === null) out[k] = v;
+  return out;
+}
+
+// The cache with `entries` (key -> head) recorded as opened.
+export const withOpened = (cache, entries) => ({ ...cache, version: VERSION, opened: { ...cachedOpened(cache), ...entries } });
+
+// The cache with only the opened entries whose key is in `keys` (every key a list fetch lists, and the open one).
+export function prunedOpened(cache, keys) {
+  const keep = new Set(keys), out = {};
+  for (const [k, v] of Object.entries(cachedOpened(cache))) if (keep.has(k)) out[k] = v;
+  return { ...cache, version: VERSION, opened: out };
+}
+
+// The cached list's head for `key` (Mine, Needs my review or Recent), or undefined when it isn't listed.
+function listedHead(cache, key) {
+  for (const l of Array.isArray(cache?.prs?.data) ? cache.prs.data : []) {
+    for (const f of ["mine", "needsReview", "recent"]) for (const pr of Array.isArray(l?.[f]) ? l[f] : []) if (pr?.key === key) return pr.head ?? null;
+  }
+  return undefined;
+}
+
+// A Review pane's record (#100). Its row is the one Review was pressed on, kept across restarts, so its head may be
+// old: it writes only when the cache has no entry for the key, or when the cached list's row is at the pane's head.
+export function withPaneOpened(cache, key, head) {
+  const o = cachedOpened(cache);
+  if (Object.hasOwn(o, key) && (o[key] === head || listedHead(cache, key) !== head)) return cache;
+  return withOpened(cache, { [key]: head });
+}
+
+// A list fetch's opened snapshot with the entries recorded in memory since that fetch began laid over it (#100):
+// a click while the fetch wrote keeps its dot off. `keys`: the keys recorded since.
+export function mergeOpened(snapshot, memory, keys) {
+  const out = { ...snapshot };
+  for (const k of keys) if (Object.hasOwn(memory, k)) out[k] = memory[k];
+  return out;
 }

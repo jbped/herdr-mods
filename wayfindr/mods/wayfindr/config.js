@@ -2,6 +2,7 @@
 import { validOrg, ENV_NAME } from "./providers/azure.js";
 import { templateErrors, reviewerErrors } from "./launch.js";
 import { columnMapErrors } from "./tasks.js";
+import { recentChunks, GH_WATCH, MAX_RECENT_CHUNKS } from "./providers/github.js";
 
 export const PROVIDERS = ["github", "azure", "clickup"];
 // A Repo's Checkout mode for a Review: a detached worktree (the default) or the branch in the clone itself.
@@ -30,6 +31,43 @@ export function defaultRunner(platform) {
 
 export function validRunner(r) {
   return r === "native" || (typeof r === "string" && /^wsl:\S+$/.test(r));
+}
+
+// Watched repos (#101): at most MAX_WATCH names per Account, in the Provider's form.
+export const MAX_WATCH = 30;
+export const watchError = (where) => `${where}.watch: a list of up to ${MAX_WATCH} "owner/name" (GitHub) or "project/repo" (Azure) names`;
+export const watchChunksError = (where) => `${where}.watch: these names need more than ${MAX_RECENT_CHUNKS} searches. Watch fewer repos.`;
+// The search text's date: its length is all the chunking needs.
+const ANY_DATE = "2000-01-01";
+
+// Whether one name is a watched repo name for the Provider. GitHub's pattern keeps anything else out of the
+// search text. Azure: "project/repo", the repo after the last "/", neither part empty.
+// A part equal to . or .. is refused: a URL would leave the validated path (D16).
+export function validWatchName(provider, name) {
+  if (typeof name !== "string") return false;
+  const i = name.lastIndexOf("/"), dots = [name.slice(0, i), name.slice(i + 1)].some((part) => part === "." || part === "..");
+  if (provider === "github") return GH_WATCH.test(name) && !dots;
+  if (provider === "azure") return i > 0 && i < name.length - 1 && !name.startsWith("/") && !name.endsWith("/") && !dots;
+  return false;
+}
+
+// Why a typed name isn't valid, for the Settings picker.
+export const watchNameHint = (provider) => (provider === "azure"
+  ? "Azure names look like project/repo: the project, a '/', then the repo."
+  : "GitHub names look like owner/name: letters, digits, '-', '.', '_'.");
+
+// The errors of an Account's watch list (none when it is absent). where: the Account's path in the file.
+export function watchErrors(a, where) {
+  if (a.watch == null) return [];
+  if (a.provider === "clickup") return [`${where}.watch: ClickUp has no Pull Requests to watch`];
+  const w = a.watch;
+  const lower = Array.isArray(w) ? w.map((n) => String(n).toLowerCase()) : [];
+  if (!Array.isArray(w) || w.length > MAX_WATCH || !w.every((n) => validWatchName(a.provider, n)) || new Set(lower).size !== lower.length) return [watchError(where)];
+  if (a.provider === "github" && isStr(a.login)) {
+    const chunks = recentChunks(a.login, w, ANY_DATE);
+    if (chunks.length > MAX_RECENT_CHUNKS || chunks.some((c) => c.text.length > 256)) return [watchChunksError(where)];
+  }
+  return [];
 }
 
 function checkProfile(name, p, platform, errors) {
@@ -74,6 +112,7 @@ function checkProfile(name, p, platform, errors) {
     if (a.provider === "clickup" && a.tokenEnv != null && !(isStr(a.tokenEnv) && ENV_NAME.test(a.tokenEnv))) {
       errors.push(`${where}.tokenEnv: must be an environment variable name in upper case, e.g. CLICKUP_API_TOKEN`);
     }
+    errors.push(...watchErrors(a, where));
     if (a.prRepos != null) {
       const f = a.prRepos, names = (v) => v == null || (Array.isArray(v) && v.every((r) => isStr(r) && r.includes("/")));
       if (!isObj(f) || (f.mode != null && !["all", "selected", "ignored"].includes(f.mode)) || !names(f.selected) || !names(f.ignored)) {
@@ -108,10 +147,11 @@ function checkProfile(name, p, platform, errors) {
     errors.push(...columnMapErrors(b.columns, `${where}.columns`));
   });
   const n = p.notifications ?? {};
-  if (!isObj(n) || (n.enabled != null && typeof n.enabled !== "boolean") || (n.minutes != null && !(Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= 60))) {
-    errors.push(`${at}.notifications: { "enabled": true | false, "minutes": 1..60 }`);
+  if (!isObj(n) || (n.enabled != null && typeof n.enabled !== "boolean") || (n.minutes != null && !(Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= 60)) || (n.newPullRequests != null && typeof n.newPullRequests !== "boolean")) {
+    errors.push(`${at}.notifications: { "enabled": true | false, "minutes": 1..60, "newPullRequests": true | false }`);
   }
-  const notifications = { enabled: isObj(n) && typeof n.enabled === "boolean" ? n.enabled : true, minutes: isObj(n) && Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= 60 ? n.minutes : 5 };
+  const notifications = { enabled: isObj(n) && typeof n.enabled === "boolean" ? n.enabled : true, minutes: isObj(n) && Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= 60 ? n.minutes : 5,
+    newPullRequests: isObj(n) && typeof n.newPullRequests === "boolean" ? n.newPullRequests : true }; // New Pull Request toasts (#102)
   // Each Repo carries its Checkout mode, "worktree" by default, and its Worktree Placement, "wranglr" (Wranglr's rule) by default.
   const withCheckout = repos.map((r) => (isObj(r) ? { ...r, checkout: r.checkout ?? "worktree", worktrees: r.worktrees ?? "wranglr" } : r));
   return { name, runner, machine, accounts, repos: withCheckout, boards, notifications };

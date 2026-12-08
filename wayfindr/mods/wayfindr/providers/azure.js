@@ -11,7 +11,7 @@
 // Ticket detail converts the HTML fields to markdown. Bugs show their repro steps as the description.
 // Linked Azure PRs are fetched. GitHub PR links show by URL only (R5).
 import { htmlToMarkdown } from "./html.js";
-import { repoFilter, safeMarkdown, checksState, checkUrl } from "./contract.js";
+import { repoFilter, safeMarkdown, checksState, checkUrl, RECENT_DAYS } from "./contract.js";
 import { unifiedDiff } from "./diff.js";
 const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b); // case-insensitive in any engine
 
@@ -533,6 +533,27 @@ export function mapTicket(w, { org, project, columnField = null, parent = null, 
   };
 }
 
+// Recent (#101): one request per watched repo, in parallel, for PRs created in the last RECENT_DAYS. The server's
+// time range is checked here too, and the user's own PRs dropped (this API has no author exclusion). A repo
+// that fails names itself in recentError; the others still list. The newest MAX_PR_LIST by createdAt, and
+// `more` the merged rows past it: a lower bound, as each repo answers at most MAX_PR_LIST.
+async function recentPrs(org, tok, io, watched, me) {
+  if (!watched.length) return { recent: [], more: 0 };
+  const from = io.now() - RECENT_DAYS * 24 * 60 * 60 * 1000, since = new Date(from).toISOString();
+  const answers = await Promise.all(watched.map(async (name) => {
+    const i = name.lastIndexOf("/"), project = name.slice(0, i), repo = name.slice(i + 1);
+    try {
+      const d = await rest(org, tok, io, `${seg(project)}/_apis/git/repositories/${seg(repo)}/pullrequests?searchCriteria.status=active`
+        + `&searchCriteria.queryTimeRangeType=created&searchCriteria.minTime=${seg(since)}&$top=${MAX_PR_LIST}`);
+      return { prs: (d.value ?? []).map((pr) => mapPrSummary(pr, org)) };
+    } catch (e) { return { prs: [], error: `Couldn't list ${name}: ${e.message ?? e}` }; }
+  }));
+  const merged = answers.flatMap((a) => a.prs).filter((pr) => pr.author.id !== me && Date.parse(pr.createdAt) >= from)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const errors = answers.filter((a) => a.error).map((a) => a.error);
+  return { recent: merged.slice(0, MAX_PR_LIST), more: Math.max(0, merged.length - MAX_PR_LIST), ...(errors.length ? { recentError: errors.join("; ") } : {}) };
+}
+
 export const azure = {
   id: "azure",
   capabilities: ["boards", "board", "ticket", "images", "move", "update", "pullRequests", "prDetail", "review", "repos", "statuses", "signInState", "postReview", "reply"],
@@ -552,8 +573,15 @@ export const azure = {
     const projects = f.mode === "selected"
       ? [...new Set(f.selected.map((r) => r.slice(0, r.lastIndexOf("/"))))]
       : ((await rest(org, tok, io, "_apis/projects?$top=500")).value ?? []).map((p) => p.name);
-    const [mine, review] = await Promise.all(["creatorId", "reviewerId"].map((f) => Promise.all(projects.map((p) => list(p, f)))));
-    return { me, mine: mine.flat(), needsReview: review.flat().filter((pr) => pr.author.id !== me), more: { mine: 0, needsReview: 0 } };
+    const watched = Array.isArray(account.watch) ? [...account.watch] : [];
+    const [mine, review, recent] = await Promise.all([
+      ...["creatorId", "reviewerId"].map((f) => Promise.all(projects.map((p) => list(p, f)))),
+      recentPrs(org, tok, io, watched, me),
+    ]);
+    return {
+      me, mine: mine.flat(), needsReview: review.flat().filter((pr) => pr.author.id !== me), recent: recent.recent,
+      more: { mine: 0, needsReview: 0, recent: recent.more }, watched, ...(recent.recentError ? { recentError: recent.recentError } : {}),
+    };
   },
 
   imageName,

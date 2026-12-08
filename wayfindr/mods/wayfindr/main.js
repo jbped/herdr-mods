@@ -9,10 +9,10 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input, TextareaState, Textarea, Popup, Scrollbar, ScrollHandle } from "gpui-base";
 import * as fs from "fs/promises";
 import { run, exec, layout, props, panes, focused, closeOverlay, shared, setShared, theme, settings, home, appHome, readTextFile, writeTextFile, nextCommand, notify, spaces, agents, machines, pickFolder, checking, window as herdrWindow } from "herdr";
-import { parseConfig, defaultRunner } from "./config.js";
+import { parseConfig, defaultRunner, validWatchName, watchNameHint, MAX_WATCH } from "./config.js";
 import { parseWranglr } from "./wranglr.js";
 import { createRunner, hostPlatform } from "./runner.js";
-import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, readOrigins, originsToRead, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, taskWorktrees, renameProfileData } from "./flow.js";
+import { loadBoard, loadTicket, loadPullRequests, loadPullRequestDetail, loadLocalPrDiff, signInStates, discoverBoards, discoverRepos, loadImages, IMAGE_MD, existingWorktrees, makeLaunchWorktrees, readOrigins, originsToRead, makeReviewWorktree, listClones, cloneOrigin, loadReviewInfo, localPath, moveTicket, updateTicket, commentOnTicket, postPrReview, replyToPrThread, pruneImages, boardStatuses, providerFor, taskWorktrees, renameProfileData, recentLoaded } from "./flow.js";
 import * as edits from "./settings.js";
 import { DEFAULT_LAUNCH, DEFAULT_REVIEW, reviewersOf, localAgentArgv, resolveTemplate, agentArgv, launchPrompt, reviewPrompt, ticketFolder, ticketPrefix, reviewFolder, slug, repoName, spaceTarget, launchSpaceName, reviewSpaceName, reviewPaneSpot, taskPaneSpot, diffPaneName, newModPane, handoffText, parseHandoff, handoffOf, handoffFile } from "./launch.js";
 import { shellInvocation } from "./command.js";
@@ -20,12 +20,13 @@ import { sameRepo, scanRoots } from "./clones.js";
 import { diffRows, longestLine, loadBranchDiff, firstWorktree, branchScope } from "./prdiff.js";
 import { groupFiles, viewedKey, applyViewed, threadsOn, unplacedThreads, barePath } from "./prfiles.js";
 import { COMMENTS_DIR, parseComments, commentsOn, coveredRows, openAt, extendOpen, saveComment, removeComment, linesOf, rowOf, verdictsFor, verdictLabel, canPost, toReview, confirmText } from "./prcomments.js";
-import { newItems, toastsFor } from "./background.js";
+import { newItems, toastsFor, fetchPrList, startPrFetch, layCachedPrs } from "./background.js";
 import { byColumn, byRepo, initials, trackColumns, can, repoFilter, moveTarget, NO_COLUMN } from "./providers/contract.js";
 import { panesFile, parsePanes, serializePanes, addPane, prunePanes, tabIdsOf, recordedPanes, remakePlan } from "./panes.js";
-import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, due, POLL_MS } from "./cache.js";
-import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys } from "./prcache.js";
+import { cacheFile, parseCache, serializeCache, cachedBoard, withBoard, cachedPrs, withPrs, prsKey, formatAge, due, POLL_MS, cachedOpened, withOpened, prunedOpened, withPaneOpened, mergeOpened } from "./cache.js";
+import { PR_CACHE_DIR, prCacheFile, parsePrCache, serializePrCache, detailStale, prunePrKeys, listedPrs } from "./prcache.js";
 import { keyAction, keyHints, coreHints, RESERVED } from "./keys.js";
+import { reviewWaiting, nextWaiting, reviewShare, reviewLabel, sharedCount, REVIEW_KEY } from "./review.js";
 import { TASKS_DIR, INBOX_DIR, REQUEST_TTL_MS, PHASES, PHASE_LABELS, taskKey, taskFile, parseTask, serializeTask, newTask, deriveTasks, overlayLine, cardLines, replyPlan, answerTask, needsYou, orderForInbox,
   resolveTask, spaceForCwd, spaceFolders, addFolders, pathKey, applyRequest, requestError, phasesOf, nextPhase, canKickback, advanceTask, kickbackTask, since, prForTask, hasHistory,
   orderFindings, findingId, kickbackLines, canDiff, canTour, canReviewBoard, tourFor, tourTab, TOURIST_INSTALL, reviewerTab, openReviewerTabs, reviewerPrompt, recordReviewRun,
@@ -126,6 +127,15 @@ function button(id, label, t, onClick, { on = false, inert = false } = {}) {
     .child(label);
 }
 
+// A header chip (Needs you, Review): a dot and text on the color's tint, bordered in it. `onClick(cx)`; `tooltip` optional.
+function chip(id, color, text, t, onClick, { tooltip = null } = {}) {
+  return h_flex().id(id).h(24).px(10).flex_none().items_center().gap(6).rounded(12)
+    .bg(tint(color) ?? t.raised).border_1().border_color(color).text_size(12).text_color(t.foreground).cursor_pointer()
+    .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => onClick(cx))
+    .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
+    .child(div().text_color(color).child("●")).child(text);
+}
+
 function segmented(id, options, value, t, onPick) {
   return h_flex().id(id).p(2).gap(2).rounded(8).bg(t.chrome).border_1().border_color(t.border).children(options.map(([key, label]) => {
     const on = key === value;
@@ -137,18 +147,20 @@ function segmented(id, options, value, t, onPick) {
   }));
 }
 
-function checkRow(id, on, label, t, onClick) {
-  return h_flex().id(id).flex_1().min_w(0).h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer()
-    .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => onClick(cx))
+// `disabled`: shown dim, and a click does nothing.
+function checkRow(id, on, label, t, onClick, { disabled = false } = {}) {
+  return h_flex().id(id).flex_1().min_w(0).h(28).px(8).gap(8).items_center().rounded(6)
+    .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => onClick(cx)))
     .child(h_flex().w(14).h(14).flex_none().justify_center().items_center().rounded(3).border_1()
       .border_color(on ? t.accent : t.input).bg(on ? t.accent : t.background).text_size(10).text_color(t.background).when(on, (el) => el.child("✓")))
-    .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(label));
+    .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(disabled ? t.dim : t.foreground).child(label));
 }
 
 // The wrapper keeps the click from reaching the root, whose mouse-down would take the focus back.
-const FOLD_PARTS = ["", "boards", "repos", "repos.others"];
-const field = (state, t, w = 260) => div().on_mouse_down("left", stop)
-  .child(Input.new(state).w(w).h(28).px(8).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_size(12).text_color(t.foreground));
+const FOLD_PARTS = ["", "boards", "repos", "repos.others", "watch", "watch.others"];
+// `invalid`: the border says the text can't be used (patterns 3.7).
+const field = (state, t, w = 260, { invalid = false } = {}) => div().on_mouse_down("left", stop)
+  .child(Input.new(state).w(w).h(28).px(8).items_center().rounded(6).border(1).border_color(invalid ? t.blocked : t.input).bg(t.background).text_size(12).text_color(t.foreground));
 
 // Markdown link text: brackets would end the link early.
 const linkText = (s) => String(s ?? "").replace(/([[\]\\])/g, "\\$1");
@@ -190,7 +202,9 @@ function card(tk, t, selected, onClick, cursor = false, task = null) {
         .rounded(10).bg(t.raised).border_1().border_color(t.border).text_size(9).font_semibold().text_color(t.muted).child(initials(a.name))))));
 }
 
-const prAge = (pr) => pr.updatedAt ? ` · updated ${formatAge(Date.now() - Date.parse(pr.updatedAt))}`
+// With `opened`, the time it was opened (Recent, #101).
+const prAge = (pr, opened = false) => opened ? (pr.createdAt ? ` · opened ${formatAge(Date.now() - Date.parse(pr.createdAt))}` : "")
+  : pr.updatedAt ? ` · updated ${formatAge(Date.now() - Date.parse(pr.updatedAt))}`
   : pr.createdAt ? ` · opened ${formatAge(Date.now() - Date.parse(pr.createdAt))}` : "";
 
 // A scanned clone as a button label: its full path, then a `worktree` tag when it is a worktree.
@@ -242,7 +256,8 @@ function cloneChooser(id, review, t, inert = false) {
 // `badge`: the row's letter (D7), drawn before its title while Wayfindr holds the keyboard, else null.
 // `frame` draws the row as one of a repo group's flat rows (the list scrolls to a row only when it is a direct
 // child): its sides, and the bottom with its corners on the group's last row.
-function prRow(pr, t, review = null, select = null, badge = null, frame = null) {
+// `waiting`: the Review chip counts the row (#103): a dot before its first text.
+function prRow(pr, t, review = null, select = null, badge = null, frame = null, waiting = false) {
   const inert = Boolean(select?.inert);
   return h_flex().id(`wf-pr-${pr.key}`).gap(12).px(12).py(8).items_center().border_t(1).border_color(t.border)
     .when(Boolean(frame), (el) => el.bg(t.surface).border_l(1).border_r(1).when(Boolean(frame.last), (x) => x.border_b(1).rounded_b(8)))
@@ -253,11 +268,12 @@ function prRow(pr, t, review = null, select = null, badge = null, frame = null) 
     .when(Boolean(badge), (el) => el.child(badge))
     .child(v_flex().flex_1().min_w(0).gap(4)
       .child(h_flex().gap(8).items_center().min_w(0)
+        .when(waiting, (el) => el.child(div().size(6).rounded(3).flex_none().bg(t.accent)))
         .when(pr.checks != null && pr.checks !== "none" && pr.checks in CHECK_MARK, (el) => el.child(div().flex_none().text_size(11).text_color(checkColor(pr.checks, t)).child(CHECK_MARK[pr.checks])))
         .when(pr.draft, (el) => el.child(h_flex().h(18).px(6).flex_none().items_center().rounded(9).bg(t.selected).text_size(11).text_color(t.muted).child("Draft")))
         .child(div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(pr.title)))
       .child(div().text_size(11).text_color(t.dim).truncate()
-        .child(`${pr.id} · ${pr.author.name}${prAge(pr)}`))
+        .child(`${pr.id} · ${pr.author.name}${prAge(pr, Boolean(frame?.opened))}`))
       .when(review?.state?.status === "choose", (el) => el.child(cloneChooser(`wf-pr-choose-${pr.key}`, review, t, inert))))
     .when(Boolean(review?.state?.status === "error"), (el) => el.child(div().max_w(260).flex_none().text_size(11).text_color(t.blocked).child(review.state.error)))
     .when(Boolean(review), (el) => el.child(button(`wf-pr-review-${pr.key}`, review.state?.status === "busy" ? (review.state.message ?? "Starting…") : "Review", t,
@@ -335,10 +351,16 @@ export default class Wayfindr extends View {
     this.help = false; // the "?" list is shown
     this.typed = ""; // letters typed toward a Pull Request row's hint
     this.prCursor = null; // the selected Pull Request row's key (D6)
-    // The scroll areas the cursor keys move through, one ScrollHandle per area id, made when first drawn. A key
+    // The scroll areas the cursor keys move through, one ScrollHandle per area id, made by the first reveal() of the
+    // area (a handler), except wf-prs, made just below. A key
     // that moves a cursor calls reveal() for its area, so the row under it comes on screen (scroll_to_item works
     // on direct children only: the Pull Request list, the file rail and the Findings draw their rows flat).
     this.scrolls = new Map();
+    this.scrolls.set("wf-prs", ScrollHandle.new()); // made here: a toast's click reveals its row during a draw (#102)
+    this.prLand = null; // { keys, until }: the toasted Pull Requests a toast's click puts the list's cursor on (#102)
+    // { key, draws }: the row a landing (a toast's click #102, the chip or n from another view #103) put the
+    // cursor on, revealed at this many draws of the list that have its row
+    this.prReveal = null;
     this.prRowAt = new Map(); // Pull Request key -> its index among the list's children, from the last draw
     this.railAt = {}; // Pull Request key -> Map of file path (null: Overview) -> its index in the rail
     this.findRowAt = {}; // Task key -> the first Finding row's index in the Task panel's body
@@ -410,6 +432,11 @@ export default class Wayfindr extends View {
     this.draftKey = null; // the Ticket whose draft is in the box
     this.commenting = null; // { key, status, error }
     this.prs = null; // { status, data: loadPullRequests()'s list, at, tried, error }
+    this.prsSeq = 0; // the newest list fetch's number: an older one landing later is dropped (#100)
+    this.opened = {}; // the Review chip's memory (#103): pr key -> the list row's head when last opened, from the cache
+    this.openedSeq = 0; this.openedMarks = new Map(); // key -> the recordOpened() number that last set it (#100)
+    this.prsWhole = null; // the last list that landed with no failed Account, or the cached one: the count when all fail (#100)
+    this.reviewMemo = null; // { profile, data, opened, w }: reviewNow()'s last answer
     this.found = {}; // settings: account id -> { boards: { status, data, error }, repos: { ... } }
     this.statusLists = {}; // settings: board id -> { status, data, error }
     this.statusOpen = null; // settings: the board id whose statuses are shown
@@ -421,11 +448,12 @@ export default class Wayfindr extends View {
       ado: InputState.new({ placeholder: "https://dev.azure.com/<org>" }),
       boards: {}, // account id -> InputState: each list's search
       repos: {},
+      watch: {}, // account id -> InputState: the Watched repos search, which also takes a typed name (#101)
     };
     this.renaming = null; // { name, input }: the Profile being renamed
     this.signInToasted = new Set(); // account ids already toasted for sign-in this session
     this.lastBackground = null;
-    this.pendingView = null; // { view, boardId, until }: where the last toast's click lands
+    this.pendingView = null; // { view, boardId, prs, until }: where the last toast's click lands; prs: the toasted keys (#102)
     // Tasks (#55). taskList: every Task read from its file or derived since (null until the files are read);
     // taskText: key -> the file's text last read or written, for writeTextFile's compare.
     this.taskList = null;
@@ -495,6 +523,7 @@ export default class Wayfindr extends View {
         else if (c === "close") this.closeCommand(cx);
         else if (c === "refresh") { if (this.paneFor) { if (this.profile) this.fetchPr(cx, { force: true }); } else this.reload(cx); }
         else if (c === "profile") { if (!this.paneFor) await this.nextProfile(cx); }
+        else if (c === "nextReview") { if (!this.paneFor) this.nextReviewCommand(cx); }
         cx.notify();
       }
     });
@@ -533,7 +562,10 @@ export default class Wayfindr extends View {
       if (c && e?.status !== "loading" && (!e?.at || c.at > e.at)) this.boards[b.id] = { ...(e ?? {}), status: e?.status === "ok" ? "ok" : "cached", ...c };
     }
     const cp = cachedPrs(cache, prsKey(p.accounts));
-    if (cp && this.prs?.status !== "loading" && (!this.prs?.at || cp.at > this.prs.at)) this.prs = { ...(this.prs ?? {}), status: this.prs?.status === "ok" ? "ok" : "cached", ...cp };
+    const laid = layCachedPrs(this.prs, cp);
+    if (laid !== this.prs) { this.prs = laid; this.prsWhole = cp.data; }
+    this.opened = cachedOpened(cache);
+    this.publishReview();
   }
 
   // A UI copy without the lease reads the Task files again on the 2 s pass, so it shows what the holder writes.
@@ -586,13 +618,15 @@ export default class Wayfindr extends View {
   }
 
   // Toasts unless Wayfindr is shown on the toast's own view. A click shows Wayfindr and lands on pendingView.
+  // `prs`: the Pull Request keys this pass toasted, in post order; the click puts the cursor on the first still listed (#102).
   announce(toasts, cx) {
     if (!this.holdsWork()) return; // only the copy doing the model work toasts (D5)
-    const shown = toasts.length ? this.shownNow() : false;
+    const shown = toasts.length ? this.shownNow() : false, prs = [];
     for (const x of toasts) {
       if (shown && ((x.view === "prs" && this.view === "prs") || (x.view === "board" && this.view === "board" && this.board?.id === x.boardId))) continue;
       notify({ title: x.title, body: x.body, level: "info", icon: "mods/wayfindr/wayfindr.svg", timeout: 12000, action: OPEN_ACTION });
-      this.pendingView = { view: x.view, boardId: x.boardId, until: Date.now() + 120000 };
+      prs.push(...(x.prs ?? []));
+      this.pendingView = { view: x.view, boardId: x.boardId, prs, until: Date.now() + 120000 };
       setShared(PENDING, this.pendingView); // the copy the click opens lands there too
     }
   }
@@ -705,6 +739,7 @@ export default class Wayfindr extends View {
       if (pv && typeof pv === "object" && pv.until > Date.now()) {
         this.showView(pv.view, cx);
         if (pv.view === "board" && this.profile.boards.some((x) => x.id === pv.boardId)) this.selectBoard(pv.boardId, cx);
+        this.prLand = pv.view === "prs" && Array.isArray(pv.prs) && pv.prs.length ? { keys: pv.prs, until: pv.until } : null;
       }
     }
     // The first show refreshes; the polling after it is model work, only in the lease holder (D5).
@@ -727,7 +762,7 @@ export default class Wayfindr extends View {
   }
 
   // What a Provider gets: the runner, fetch, and the Profile's name (Azure keeps an az login per Profile).
-  io() { return { run: this.state.runner.run, fetch, profile: this.profile.name }; }
+  io() { return { run: this.state.runner.run, fetch, now: Date.now, profile: this.profile.name }; }
 
   get profile() { return this.state.status === "ok" ? this.state.profile : null; }
 
@@ -748,8 +783,9 @@ export default class Wayfindr extends View {
   }
 
   // Brings the scroll area's direct child at `index` on screen at the next draw, with the smallest scroll. No-op
-  // below 0. Called from key handlers only: a ScrollHandle cannot be made during a draw, so the area's handle is
-  // made here on the first move and the draws after attach it (`.when(this.scrolls.has(id), …)`).
+  // below 0. Called from handlers only: a ScrollHandle cannot be made during a draw, so an area's handle is made
+  // here on its first move (wf-prs's in init) and the draws after attach it (`.when(this.scrolls.has(id), …)`). The
+  // list's draw also scrolls wf-prs itself, for a landing (prReveal), through the handle init made.
   reveal(id, index) {
     if (typeof index !== "number" || index < 0) return;
     let h = this.scrolls.get(id);
@@ -832,7 +868,8 @@ export default class Wayfindr extends View {
     this.movedRecently = {};
     this.tickets = {};
     this.prDetails = {};
-    this.prs = null;
+    this.prs = null; this.prsWhole = null;
+    this.prsSeq++; // a fetch started before the reload is stale: its parts would land in the cached state without `landed` (#100)
     this.found = {};
     this.clones = null;
     this.origins = {};
@@ -840,7 +877,7 @@ export default class Wayfindr extends View {
     this.statusLists = {};
     this.signIn = null; // account id -> { ok } | { ok: false, reason, command }; null until checked
     this.lastRefresh = null;
-    this.pendingView = null; // signInToasted and lastBackground stay
+    this.pendingView = null; this.prLand = null; this.prReveal = null; // signInToasted and lastBackground stay
     if (this.selected) this.fetchTicketLater = true;
     if (this.selectedPr) this.fetchPrLater = true;
     cx.spawn(async (cx) => {
@@ -869,7 +906,7 @@ export default class Wayfindr extends View {
       // The pane copy (#30) fetches only its Pull Request: no cache, no Boards, no list.
       if (this.paneFor) {
         this.fetchPrLater = false;
-        if (this.state.status === "ok" && !this.paneFor.diff) this.fetchPr(cx);
+        if (this.state.status === "ok" && !this.paneFor.diff) { this.recordOpened(this.paneFor.pr, cx, { pane: true }); this.fetchPr(cx); }
         cx.notify();
         return;
       }
@@ -882,7 +919,9 @@ export default class Wayfindr extends View {
           if (c) this.boards[b.id] = { status: "cached", ...c };
         }
         const cp = cachedPrs(cache, prsKey(parsed.profile.accounts));
-        if (cp) this.prs = { status: "cached", ...cp };
+        if (cp) { this.prs = { status: "cached", ...cp }; this.prsWhole = cp.data; }
+        this.opened = cachedOpened(cache);
+        this.publishReview(); // on taking the lease, and after a Profile switch (#103)
         if (this.launch?.stale) this.loadLaunchCard(this.launch.ticket, cx); // Add repo saved a Repo (#59 D4)
       }
       this.deriveTick(cx);
@@ -1352,28 +1391,124 @@ export default class Wayfindr extends View {
 
   // One request per Account. Accounts that fail show their error and the rest still list (D19). Each Account's
   // rows show as they land, in the Profile's Account order, the others' kept from the last list until theirs come.
+  // Only the newest fetch toasts and replaces the list (#102); the toasts diff against the last list that landed (startPrFetch).
   fetchPrs(cx) {
-    const prev = this.prs, profile = this.profile, tried = Date.now();
-    this.prs = { status: "loading", data: prev?.data ?? null, at: prev?.at ?? null, tried };
+    const profile = this.profile, tried = Date.now(), seq = ++this.prsSeq, since = this.openedSeq;
+    const { prev, loading } = startPrFetch(this.prs, tried);
+    this.prs = loading;
     const io = this.io();
     cx.spawn(async (cx) => {
-      const parts = new Map((prev?.data ?? []).map((r) => [r.account, r]));
-      const data = await loadPullRequests(profile, io, undefined, (r) => {
-        if (this.profile?.name !== profile.name || this.prs?.tried !== tried) return;
-        parts.set(r.account, r);
-        this.prs = { ...this.prs, data: profile.accounts.map((a) => parts.get(a.id)).filter(Boolean) };
-        cx.notify();
+      const done = await fetchPrList({
+        prev, shown: loading.data, order: profile.accounts.map((a) => a.id), notifications: profile.notifications,
+        load: (onAccount) => loadPullRequests(profile, io, undefined, onAccount),
+        current: () => this.profile?.name === profile.name && this.prsSeq === seq,
+        onPart: (data) => { this.prs = { ...this.prs, data }; cx.notify(); },
       });
-      if (this.profile?.name !== profile.name) return; // a reload replaced the Profile meanwhile
-      const at = Date.now();
-      if (profile.notifications.enabled) {
-        this.announce(toastsFor(newItems({ prevPrs: this.prs?.data ?? null, nextPrs: data, prevBoards: {}, nextBoards: {} })), cx);
-      }
+      if (!done) return; // a reload replaced the Profile, or a newer fetch started, meanwhile
+      const { data } = done, at = Date.now();
+      this.announce(done.toasts, cx);
       this.prs = { status: "ok", data, at, tried };
+      if (!data.some((r) => r?.error)) this.prsWhole = data;
       cx.notify();
       await this.saveCache(profile, (c) => withPrs(c, prsKey(profile.accounts), data, at));
       await this.prunePrFiles(data);
+      await this.afterPrList(profile, data, since, cx);
     });
+  }
+
+  // After a list fetch (#103): the open Pull Request's opened head follows its new row, entries no longer listed go
+  // (not when an Account failed, as prunePrFiles), then the cache's opened map is the count's, with what this copy
+  // recorded since the fetch began (`since`, an openedSeq) laid over it (#100), and the count is shared.
+  async afterPrList(profile, data, since, cx) {
+    if (this.profile?.name !== profile.name || !Array.isArray(data)) return;
+    const listed = listedPrs(data), sel = this.selectedPr?.pr.key ?? null, row = sel ? listed.find((r) => r.key === sel) : null;
+    const prune = !data.some((r) => r?.error);
+    let opened = null;
+    await this.saveCache(profile, (c) => {
+      let next = row ? withOpened(c, { [row.key]: row.head ?? null }) : c;
+      if (prune) next = prunedOpened(next, [...listed.map((r) => r.key), ...(sel ? [sel] : [])]);
+      opened = cachedOpened(next);
+      return next;
+    });
+    if (this.profile?.name !== profile.name) return;
+    if (opened) this.opened = mergeOpened(opened, this.opened, [...this.openedMarks].filter(([, n]) => n > since).map(([k]) => k));
+    this.publishReview();
+    cx.notify();
+  }
+
+  // Records a Pull Request as opened at its list row's head (#103), in memory at once and in the cache. The detail's
+  // head is not used: the list is what the count compares against. `pane`: a Review pane's row, which may be older
+  // than the cache's (withPaneOpened, #100); the pane keeps no count, so only the cache changes. The write is
+  // retried up to 6 times against the other copies' writes, then logged (#100).
+  recordOpened(pr, cx, { pane = false } = {}) {
+    const profile = this.profile, key = pr?.key, head = pr?.head ?? null;
+    if (!profile || typeof key !== "string" || checking()) return;
+    if (!pane) {
+      if (Object.hasOwn(this.opened, key) && this.opened[key] === head) return;
+      this.opened = { ...this.opened, [key]: head };
+      this.openedMarks.set(key, ++this.openedSeq);
+      this.publishReview();
+    }
+    cx.spawn(async () => {
+      const ok = await this.saveCache(profile, (c) => (pane ? withPaneOpened(c, key, head) : withOpened(c, { [key]: head })), { tries: 6 });
+      if (!ok) console.log(`wayfindr: couldn't record ${key} as opened in the cache after 6 tries; the next open or list fetch writes it`);
+    });
+  }
+
+  // The Review chip's count (#103): null before a list has landed. When every Account failed, the count of the last
+  // whole list stays (#100). Signed-out Accounts, which the list leaves out, don't count.
+  reviewNow() {
+    const data = this.prs?.data ?? null, profile = this.profile?.name ?? null;
+    if (!Array.isArray(data)) return null;
+    const m = this.reviewMemo, last = this.prsWhole, signIn = this.signIn;
+    if (m && m.profile === profile && m.data === data && m.opened === this.opened && m.last === last && m.signIn === signIn) return m.w;
+    const w = reviewWaiting(data, this.opened, { last, hidden: (id) => signIn?.[id]?.ok === false });
+    this.reviewMemo = { profile, data, opened: this.opened, last, signIn, w };
+    return w;
+  }
+
+  // wayfindr.review (#103): written by the copy doing the model work only, skipped when nothing changed lately. With
+  // no list known, or before the first sign-in check lands (#100), a count of 0 for a new Profile and nothing for the same.
+  publishReview() {
+    if (!this.holdsWork() || checking()) return;
+    const p = this.profile, w = this.reviewNow();
+    if (!p) return;
+    const v = reviewShare(shared(REVIEW_KEY), { profile: p.name, count: sharedCount(w, this.signIn), now: Date.now(), minutes: p.notifications.minutes });
+    if (v) setShared(REVIEW_KEY, v);
+  }
+
+  // The list's rows the Review chip counts, as keys, or none.
+  reviewRows() {
+    const w = this.reviewNow();
+    if (!w?.count) return [];
+    const counted = new Set(w.keys);
+    return this.prListRows().filter((r) => counted.has(r.pr.key)).map((r) => r.pr.key);
+  }
+
+  // `n`, the chip and the palette (#103): in the overlay, the next counted Pull Request's detail; in the list, the
+  // cursor to the next counted row after it, wrapping; elsewhere the list, its cursor on the first counted row. With no
+  // counted row drawn (every Account failed, the chip on the last whole list's count) the list still shows, with its
+  // errors, except from the list or the overlay (#100).
+  nextReview(layer, cx) {
+    const rows = this.prListRows(), w = this.reviewNow();
+    const from = layer === "prs" ? this.prCursor : layer === "pr" ? this.selectedPr?.pr.key ?? null : null;
+    const key = nextWaiting(rows.map((r) => r.pr.key), w?.keys ?? [], from);
+    const row = key ? rows.find((r) => r.pr.key === key) : null;
+    if (!row && (layer === "prs" || layer === "pr")) return;
+    if (layer === "pr") { this.openPr(row.account, row.pr, cx); return; }
+    if (layer !== "prs") this.closePr();
+    if (this.view !== "prs") this.showView("prs", cx);
+    if (!row) return;
+    // From the list the row is drawn already, so one reveal; from another view the list's first layout may still change (#100).
+    this.prCursor = key; this.prReveal = { key, draws: layer === "prs" ? 1 : 2 };
+  }
+
+  // The palette's Wayfindr: Next review: as n in the layer now, vim keys on or off.
+  nextReviewCommand(cx) {
+    const layer = this.layerNow(false);
+    if (keyAction(layer, "n", { ...this.keyFacts(layer), vim: true })?.action !== "nextReview") return;
+    this.gone = false; this.handle.focus();
+    this.nextReview(layer, cx);
   }
 
   // After a list fetch (#31): the cached details and viewed marks of PRs no longer listed (merged, closed, or no
@@ -1382,7 +1517,7 @@ export default class Wayfindr extends View {
   // list fetch tries again.
   async prunePrFiles(data) {
     if (!Array.isArray(data) || data.some((r) => r?.error)) return;
-    const summaries = data.flatMap((r) => [...(r.mine ?? []), ...(r.needsReview ?? [])]);
+    const summaries = listedPrs(data);
     for (const dir of [prCacheDir(), viewedDir()]) {
       let names = [];
       try { names = (await fs.readdir(dir)).map((e) => (typeof e === "string" ? e : e?.name)); } catch { continue; } // no folder yet
@@ -1400,6 +1535,7 @@ export default class Wayfindr extends View {
   // The view's data, when it has none yet, only a cached copy, or one older than a minute.
   showView(key, cx) {
     this.view = key; save(VIEW_KEY, key);
+    this.prLand = null; this.prReveal = null; // a view switch drops a pending landing (#100) or reveal; callers set theirs after
     if (!this.profile) return;
     const e = key === "prs" ? this.prs : this.board && this.boards[this.board.id];
     const stale = !e || e.status === "cached" || (e.status !== "loading" && due(e.tried, Date.now(), { showing: true }));
@@ -1407,14 +1543,16 @@ export default class Wayfindr extends View {
     else if (key === "board" && this.board && stale) this.fetchBoard(this.board, cx);
   }
 
-  // Best effort: a failed write leaves the old cache, and the next refresh writes again.
-  async saveCache(profile, update) {
+  // Best effort: a failed write leaves the old cache, and the next refresh writes again. `tries`: another try each
+  // time another copy wrote in between. True when the write landed.
+  async saveCache(profile, update, { tries = 2 } = {}) {
     const path = cacheFile(appHome(), profile.name);
-    for (let i = 0; i < 2; i++) { // a second try when another copy wrote in between
+    for (let i = 0; i < tries; i++) {
       let cur = null;
       try { cur = await readTextFile(path); } catch { /* unreadable: start over */ }
-      try { await writeTextFile(path, serializeCache(update(parseCache(cur))), cur); return; } catch { /* stale snapshot */ }
+      try { await writeTextFile(path, serializeCache(update(parseCache(cur))), cur); return true; } catch { /* stale snapshot */ }
     }
+    return false;
   }
 
   // `toast`: the background path only. One warning per Account per session; the panel's card covers the rest.
@@ -1424,6 +1562,7 @@ export default class Wayfindr extends View {
       const states = await signInStates(profile, io);
       if (this.profile?.name !== profile.name) return; // a reload replaced the Profile meanwhile
       this.signIn = states;
+      this.publishReview(); // the count waits for the first sign-in states (#100)
       if (toast) {
         for (const [id, st] of Object.entries(states ?? {})) {
           if (st?.ok !== false || this.signInToasted.has(id)) continue;
@@ -1509,6 +1648,7 @@ export default class Wayfindr extends View {
     }
     this.selectedPr = { account: accountId, pr };
     this.prCursor = pr.key; // the list's cursor stays on this row when the overlay closes (D6)
+    this.recordOpened(pr, cx); // the Review chip drops it (#103)
     this.handle.focus(); // the row's click stops the root's, which would focus: Esc needs it
     // The cached copy shows at once; fetchPr refetches only when detailStale says the PR moved or the copy is old (#31).
     if (this.prDetails[pr.key]?.status !== "loading") this.fetchPr(cx);
@@ -1849,15 +1989,34 @@ export default class Wayfindr extends View {
     this.reveal(`wf-pr-rail-list-${k}`, this.railAt[k]?.get(this.prShown[k] ?? null));
   }
 
-  // The Pull Request list's rows in draw order (D6): Mine, then Needs my review, each by Account then repo, as
+  // A toast's click (#102): the cursor goes to the first toasted Pull Request still listed, in list order. Tried at
+  // the list's first draw that has data, landed or not (#100, a draw before the cache read keeps it); a view switch or a
+  // cursor key before then drops it. The landed key, for the draw to reveal.
+  landPr(rows) {
+    const land = this.prLand;
+    if (land && land.until > Date.now() && !this.prs?.data) return null;
+    this.prLand = null;
+    if (!land || land.until <= Date.now()) return null;
+    const hit = rows.find((r) => land.keys.includes(r.pr.key));
+    if (!hit) return null;
+    this.prCursor = hit.pr.key;
+    return hit.pr.key;
+  }
+
+  // A key of the person's own moved the list's cursor: a pending landing or reveal must not move it back.
+  ownPrMove() { this.prLand = null; this.prReveal = null; }
+
+  // The Pull Request list's rows in draw order (D6): Mine, then Needs my review, then Recent (#101), each by Account then repo, as
   // prsView draws them. Each with its letter (D7): [{ account, pr, hint }].
   prListRows() {
     const p = this.profile, lists = this.prs?.data;
     if (!p || !lists) return [];
     const ok = lists.filter((l) => !l.error && this.signIn?.[l.account]?.ok !== false);
+    const accounts = new Map(p.accounts.map((a) => [a.id, a]));
     const rows = [];
-    for (const field of ["mine", "needsReview"]) {
-      for (const l of ok) for (const g of byRepo(l[field] ?? [])) for (const pr of g.prs) rows.push({ account: l.account, pr });
+    for (const field of ["mine", "needsReview", "recent"]) {
+      const from = field === "recent" ? ok.filter((l) => recentLoaded(accounts.get(l.account), l)) : ok;
+      for (const l of from) for (const g of byRepo(l[field] ?? [], { opened: field === "recent" })) for (const pr of g.prs) rows.push({ account: l.account, pr });
     }
     const hints = assignLetters(rows.length, RESERVED);
     rows.forEach((r, i) => { r.hint = hints[i]; });
@@ -1894,7 +2053,7 @@ export default class Wayfindr extends View {
 
   // What keyAction needs to know in `layer`, with the vim setting.
   keyFacts(layer) {
-    return { ...this.layerFacts(layer), nextProfile: this.nextProfileName(), vim: this.vim, copy: this.ui ? this.role : undefined, filled: Boolean(this.full) };
+    return { ...this.layerFacts(layer), canNextReview: this.reviewRows().length > 0, nextProfile: this.nextProfileName(), vim: this.vim, copy: this.ui ? this.role : undefined, filled: Boolean(this.full) };
   }
 
   // The Profile P switches to, or null with one Profile.
@@ -1996,7 +2155,7 @@ export default class Wayfindr extends View {
       const state = { at: Math.max(0, rows.findIndex((r) => r.pr.key === this.prCursor)), typed: this.typed };
       const nav = navigateByLetter(state, e, rows);
       this.typed = state.typed;
-      if (nav === "hit") { const r = rows[state.at]; this.prCursor = r.pr.key; this.openPr(r.account, r.pr, cx); }
+      if (nav === "hit") { const r = rows[state.at]; this.ownPrMove(); this.prCursor = r.pr.key; this.openPr(r.account, r.pr, cx); }
       if (nav === "hit" || nav === "done") { cx.stop_propagation(); cx.notify(); return; }
     }
     this.typed = "";
@@ -2043,6 +2202,7 @@ export default class Wayfindr extends View {
     if (action === "refresh") return layer === "pr" || layer === "review" ? this.fetchPr(cx, { force: true }) : this.reload(cx);
     if (action === "toggleView") { this.showView({ board: "tasks", tasks: "prs", prs: "board" }[this.view] ?? "board", cx); return; } // D9
     if (action === "prevView") { this.showView({ board: "prs", tasks: "board", prs: "tasks" }[this.view] ?? "board", cx); return; } // shift-tab: the view before
+    if (action === "nextReview") return this.nextReview(layer, cx); // #103
     const onTasks = layer === "tasks" || layer === "task" || layer === "findings";
     if (action === "advance" || action === "kickback") {
       const shown = onTasks ? this.cursorTask() : this.selected && this.taskForTicket(this.selected.boardId, this.selected.summary.id);
@@ -2143,6 +2303,7 @@ export default class Wayfindr extends View {
       if (nav && rows.length) {
         const i = action === "first" ? 0 : action === "last" ? rows.length - 1
           : action === "next" ? Math.min(rows.length - 1, at + 1) : action === "prev" ? Math.max(0, at - 1) : Math.max(0, at);
+        this.ownPrMove();
         this.prCursor = rows[i].pr.key;
         this.reveal("wf-prs", this.prRowAt.get(this.prCursor));
         if (action === "open") this.openPr(rows[i].account, rows[i].pr, cx);
@@ -2258,7 +2419,8 @@ export default class Wayfindr extends View {
   // A search box per Account list. InputState needs a live host call, so never from render.
   ensureInputs() {
     for (const a of this.profile?.accounts ?? []) {
-      for (const [kind, placeholder] of [["boards", "Search boards"], ["repos", "Search repos"]]) {
+      const typed = a.provider === "azure" ? "project/repo" : "owner/name";
+      for (const [kind, placeholder] of [["boards", "Search boards"], ["repos", "Search repos"], ["watch", `Search or type ${typed}`]]) {
         if (this.inputs[kind][a.id]) continue;
         const input = InputState.new({ placeholder });
         input.on("change", (_e, cx) => cx.notify());
@@ -2268,7 +2430,8 @@ export default class Wayfindr extends View {
   }
 
   // Whether part of an Account's Settings is folded away. Remembered per Profile and Account.
-  // "" is the other Boards, "boards" and "repos" the whole cards, "repos.others" the other repos.
+  // "" is the other Boards, "boards" and "repos" the whole cards, "repos.others" the other repos; "watch" and
+  // "watch.others" the same for Watched repos.
   foldKey(a, part = "", profile = this.profile.name) { return `wayfindr.settings.fold.${profile}.${a.id}${part ? `.${part}` : ""}`; }
 
   startRename(name) {
@@ -2373,6 +2536,7 @@ export default class Wayfindr extends View {
     if (!reload && !after) {
       this.state = { ...s, text, config: parsed.config, profile: parsed.profile, profileNames: parsed.profileNames, vimKeys: parsed.vimKeys };
       if (this.prs) this.prs = { ...this.prs, status: "cached" }; // followed repos may have changed: refetch on show
+      this.prsSeq++; // a fetch started under the old config must not land as "ok" and skip that refetch; `landed` stays its baseline (#100)
     }
     // The chain only orders the file writes. What follows a write runs in this call's own task, with its own cx.
     const write = this.writes = (this.writes ?? Promise.resolve()).then(async () => {
@@ -2399,6 +2563,13 @@ export default class Wayfindr extends View {
       if (armed) onRemove(cx); else this.confirm = id;
       cx.notify();
     }, { on: armed });
+  }
+
+  // Under Background checks (#102, E3): New Pull Request toasts, indented, off while the checks are off, keeping its value.
+  newPrToastsRow(p, t) {
+    const n = p.notifications;
+    return h_flex().pl(22).child(checkRow("wf-notify-newprs", n.newPullRequests, "New Pull Request toasts for watched repos", t,
+      (cx) => this.saveConfig((raw) => edits.setNotifications(raw, p.name, { newPullRequests: !n.newPullRequests }), cx), { disabled: !n.enabled }));
   }
 
   settingsView(t) {
@@ -2463,8 +2634,9 @@ export default class Wayfindr extends View {
           .when(names.length > 1, (el) => el.child(this.removeButton(`profile-${n}`, t, (cx) => this.saveConfig((raw) => edits.removeProfile(raw, n), cx))));
         if (n !== p?.name) return [row];
         return [row, h_flex().child(checkRow("wf-notify", p.notifications.enabled,
-          `Background checks every ${p.notifications.minutes} min with toasts for new reviews and assignments`, t,
-          (cx) => this.saveConfig((raw) => edits.setNotifications(raw, p.name, { enabled: !p.notifications.enabled }), cx)))];
+          `Background checks every ${p.notifications.minutes} min with toasts for new reviews, assignments and watched repos' new Pull Requests`, t,
+          (cx) => this.saveConfig((raw) => edits.setNotifications(raw, p.name, { enabled: !p.notifications.enabled }), cx))),
+        this.newPrToastsRow(p, t)];
       }),
       h_flex().gap(8).items_center().child(field(this.inputs.profile, t, 200))
         .child(button("wf-add-profile", "Add profile", t, (cx) => {
@@ -2601,6 +2773,10 @@ export default class Wayfindr extends View {
       ]));
     }
 
+    // Watched repos (#101): other people's new Pull Requests in them show under Recent.
+    out.push(heading("Watched repos"), note("Other people's new Pull Requests in these repos show under Recent and toast once. Your own never do. The Pull Request repos filter does not apply here."));
+    for (const a of p.accounts.filter((x) => can(providerFor(x), "repos"))) out.push(this.watchCard(a, t, { note, card, who, line, fold }));
+
     // Local clones: every Repo, then the Selected repos without one.
     const missing = this.missingClones(p);
     const c = this.clones;
@@ -2650,6 +2826,52 @@ export default class Wayfindr extends View {
         .child(button("wf-clones-scan", "Search all", t, (cx) => this.searchAll(cx))),
     ]));
     return v_flex().id("wf-settings").size_full().min_h(0).p(16).gap(10).overflow_y_scrollbar().children(out);
+  }
+
+  // An Account's Watched repos card (#101): the watched names ticked, then the other candidates to search, and a
+  // typed name the lists don't have. Candidates: the Provider's repos, the Profile's clones' Pull Request repos that
+  // are names for this Provider, and the repos in this Account's last list.
+  watchCard(a, t, { note, card, who, line, fold }) {
+    const p = this.profile, f = this.found[a.id]?.repos, watched = a.watch ?? [];
+    const lower = (r) => String(r).toLowerCase(), isWatched = new Set(watched.map(lower));
+    const last = (this.prs?.data ?? []).find((l) => l.account === a.id && !l.error);
+    const listed = [...(f?.data ?? []), ...p.repos.map((r) => r.prRepo).filter((r) => validWatchName(a.provider, r)),
+      ...["mine", "needsReview", "recent"].flatMap((k) => (last?.[k] ?? []).map((pr) => pr.repo))];
+    const candidates = [...new Map(listed.map((r) => [lower(r), r])).values()].sort((x, y) => lower(x).localeCompare(lower(y)) || x.localeCompare(y));
+    const unticked = candidates.filter((r) => !isWatched.has(lower(r)));
+    const search = this.inputs.watch[a.id], q = String(search?.value() ?? "").trim();
+    const { rows, hidden } = edits.repoRows(unticked, [], q);
+    const full = watched.length >= MAX_WATCH;
+    const known = candidates.some((r) => lower(r) === lower(q)) || isWatched.has(lower(q));
+    const typedOk = Boolean(q) && !known && validWatchName(a.provider, q);
+    const typedBad = q.includes("/") && !known && !validWatchName(a.provider, q);
+    const toggle = (r) => (cx) => this.saveConfig((raw) => edits.toggleWatch(raw, p.name, a.id, r), cx);
+    const [cardRow, cardFolded] = fold(`wf-set-wc-${a.id}`, a, "watch", `${who(a)} · ${watched.length ? `${watched.length} watched` : "none"}`, t.foreground);
+    const [othersRow, folded] = fold(`wf-set-wh-${a.id}`, a, "watch.others", `Other repos${f?.status === "ok" ? ` · ${unticked.length}` : ""}`);
+    return card(`wf-set-watch-${a.id}`, [
+      cardRow,
+      ...(cardFolded ? [] : [
+        ...(watched.length ? watched.map((r, i) => h_flex().child(checkRow(`wf-set-wt-${a.id}-${i}`, true, r, t, toggle(r))))
+          : [note(`None watched. Tick one below or type ${a.provider === "azure" ? "project/repo" : "owner/name"}.`)]),
+        line(),
+        othersRow,
+        ...(folded ? [] : [
+          ...(search ? [field(search, t, 260, { invalid: typedBad })] : []),
+          ...(typedBad ? [note(watchNameHint(a.provider), t.blocked)] : []),
+          ...(full ? [note(`${MAX_WATCH} watched, the most an Account can have. Untick one first.`)] : []),
+          ...(f?.status === "loading" ? [note("Listing repos…")] : []),
+          ...(f?.status === "error" ? [note(`Couldn't list repos: ${f.error}`, t.blocked)] : []),
+          ...(f?.status === "ok" && !unticked.length ? [note("All ticked.")] : []),
+          ...(unticked.length && !rows.length ? [note("No match.")] : []),
+          // A valid name the lists don't have: the first row adds it.
+          ...(typedOk ? [h_flex().child(checkRow(`wf-set-wtyped-${a.id}`, false, `Watch "${q}"`, t, (cx) => {
+            if (!this.saveConfig((raw) => edits.toggleWatch(raw, p.name, a.id, q), cx)) search.set_value("");
+          }, { disabled: full }))] : []),
+          ...rows.map((r) => h_flex().child(checkRow(`wf-set-w-${a.id}-${candidates.indexOf(r)}`, false, r, t, toggle(r), { disabled: full }))),
+          ...(hidden ? [note(`${hidden} more match. Search to narrow the list.`)] : []),
+        ]),
+      ]),
+    ]);
   }
 
   // The Selected repos without a Repo: [{ a, name, i }], `i` the index within the account's list.
@@ -2779,11 +3001,8 @@ export default class Wayfindr extends View {
       .child(segmented("wf-view", [["board", "Board"], ["tasks", "Tasks"], ["prs", "Pull Requests"]], this.view, t, (key, cx) => {
         this.showView(key, cx); cx.notify();
       }))
-      .when(needs > 0, (el) => el.child(h_flex().id("wf-needs").h(24).px(10).flex_none().items_center().gap(6).rounded(12)
-        .bg(tint(t.blocked) ?? t.raised).border_1().border_color(t.blocked).text_size(12).text_color(t.foreground).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
-        .on_click((_e, cx) => { this.needsFilter = true; this.showView("tasks", cx); cx.notify(); })
-        .child(div().text_color(t.blocked).child("●")).child(`Needs you ${needs}`)))
+      .when(needs > 0, (el) => el.child(chip("wf-needs", t.blocked, `Needs you ${needs}`, t, (cx) => { this.needsFilter = true; this.showView("tasks", cx); cx.notify(); })))
+      .when((this.reviewNow()?.count ?? 0) > 0, (el) => el.child(this.reviewChip(t)))
       .child(div().flex_1())
       .when(Boolean(this.profile) && this.state.profileNames.length > 1, (el) => el.child(segmented("wf-profiles",
         this.state.profileNames.map((n) => [n, n]), this.profile.name, t, (name, cx) => cx.spawn(async (cx) => { await this.switchProfile(name, cx); cx.notify(); }))))
@@ -2791,6 +3010,13 @@ export default class Wayfindr extends View {
         .child(iconButton("wf-settings", "settings", t, (cx) => { this.openSettings(cx); cx.notify(); }, { on: this.view === "settings" }))
         .child(iconButton("wf-refresh", "refresh", t, (cx) => this.reload(cx)))
         .child(iconButton("wf-close", "close", t, (cx) => this.closeTop(cx))));
+  }
+
+  // The Review chip (#103): Needs my review Pull Requests changed since last opened. Its click lands on the first.
+  reviewChip(t) {
+    const n = this.reviewNow()?.count ?? 0;
+    return chip("wf-review", t.accent, `Review ${reviewLabel(n)}`, t, (cx) => { this.gone = false; this.handle.focus(); this.nextReview("board", cx); cx.notify(); },
+      { tooltip: `${n} Pull Requests ask for your review and changed since you opened them (n)` });
   }
 
   message(t, title, lines) {
@@ -3980,7 +4206,7 @@ export default class Wayfindr extends View {
     return this.prsView(t);
   }
 
-  // Two sections (D6), each grouped by Account, then repo.
+  // Two sections (D6), each grouped by Account, then repo, and Recent (#101) when an Account watches repos.
   prsView(t) {
     const p = this.profile, entry = this.prs ?? { status: "loading" };
     const bar = h_flex().h(40).px(16).gap(10).flex_none().items_center()
@@ -3996,6 +4222,8 @@ export default class Wayfindr extends View {
     const note = (text, color = t.dim) => div().text_size(12).text_color(color).child(text);
     // The key cursor and letters (D6, D7): the cursor starts on the first row.
     const rows = this.prListRows(), hintOf = new Map(rows.map((r) => [r.pr.key, r.hint]));
+    const landed = this.landPr(rows);
+    const counted = new Set(this.reviewNow()?.keys ?? []); // the Review chip's rows get a dot (#103)
     if (rows.length && !rows.some((r) => r.pr.key === this.prCursor)) this.prCursor = rows[0].pr.key;
     const keyed = this.kb && !this.selectedPr, lettered = keyed && this.vim;
     // Every row is a direct child of the scroll area, so the cursor keys can scroll to it (reveal()); the
@@ -4003,36 +4231,61 @@ export default class Wayfindr extends View {
     const parts = [];
     const add = (el, mt) => { parts.push(mt ? el.mt(mt) : el); return parts.length - 1; };
     this.prRowAt = new Map();
+    // Recent lists every Account whose answer searched every repo it watches (#100), even with none, and says why it has none.
+    const recent = (field) => field === "recent";
+    const loaded = ok.filter((l) => recentLoaded(accounts.get(l.account), l));
     const section = (title, field) => {
-      const total = ok.reduce((n, l) => n + l[field].length, 0);
+      const lists = recent(field) ? loaded : ok;
+      const total = lists.reduce((n, l) => n + (l[field]?.length ?? 0), 0);
       add(div().text_size(12).font_semibold().text_color(t.muted).child(`${title} (${total})`), parts.length ? 16 : 0);
-      if (total === 0) { add(note("None"), 8); return; }
-      for (const l of ok) {
-        if (!l[field].length) continue;
+      if (total === 0 && !recent(field)) { add(note("None"), 8); return; }
+      for (const l of lists) {
+        const prs = l[field] ?? [];
+        if (!prs.length && !recent(field)) continue;
         const a = accounts.get(l.account);
         if (ok.length > 1) add(div().pt(4).text_size(12).text_color(t.dim).child(`${l.account} · ${a?.login ?? a?.org ?? ""}`), 8);
-        for (const g of byRepo(l[field])) {
+        if (recent(field) && l.recentError) add(note(l.recentError, t.blocked), 8);
+        if (recent(field) && !prs.length) { if (!l.recentError) add(note("None opened in the last 7 days."), 8); continue; } // an error isn't an empty result (#100)
+        for (const g of byRepo(prs, { opened: recent(field) })) {
           add(div().px(12).py(6).text_size(12).font_semibold().text_color(t.foreground).bg(t.surface).border_1().border_b(0).border_color(t.border).rounded_t(8).child(g.repo), 8);
           g.prs.forEach((pr, i) => this.prRowAt.set(pr.key, add(prRow(pr, t, this.reviewActions(l.account, pr),
             { selected: this.selectedPr?.pr.key === pr.key || (keyed && this.prCursor === pr.key), inert, onClick: (cx) => this.openPr(l.account, pr, cx) },
             lettered && hintOf.has(pr.key) ? letterBadge(t, hintOf.get(pr.key), this.typed, this.prCursor === pr.key) : null,
-            { last: i === g.prs.length - 1 }))));
+            { last: i === g.prs.length - 1, opened: recent(field) }, field === "needsReview" && counted.has(pr.key)))));
         }
         if (l.more?.[field]) add(note(`${l.more[field]} more not shown`), 8);
       }
     };
     for (const a of p.accounts.filter((x) => signedOut(x.id))) add(this.signInCard(t, a, this.signIn[a.id]), parts.length ? 16 : 0);
     for (const l of lists.filter((x) => x.error && !signedOut(x.account))) add(note(`${l.account}: couldn't load Pull Requests: ${l.error}`, t.blocked), parts.length ? 16 : 0);
-    if (entry.data) { section("Mine", "mine"); section("Needs my review", "needsReview"); }
+    if (entry.data) {
+      section("Mine", "mine"); section("Needs my review", "needsReview");
+      if (loaded.length) section("Recent", "recent");
+    }
     else if (entry.status !== "loading") add(note("No Pull Requests yet."), parts.length ? 16 : 0);
     // The list fills the view; with a Pull Request open, the scrim covers the list and the overlay
     // covers the scrim's right part. A click on the scrim closes the overlay. Fullscreen (#29): the overlay
     // alone, with no list or scrim under it.
+    // A reveal scrolls the row into view at every draw until it has done so at `draws` draws that count. A draw counts
+    // only with the row indexed (the list loaded) and the key legend drawn (#100): a just-opened Wayfindr draws its
+    // first frames before it has the keyboard, and the legend that comes then shortens the list, which would leave a
+    // row revealed at the bottom under it. A cursor key, a wheel scroll over the list, a view switch or a reload drops
+    // it (ownPrMove, the list's on_scroll_wheel, showView, reload).
+    if (landed) this.prReveal = { key: landed, draws: 2 };
+    if (this.prReveal) {
+      const at = this.prRowAt.get(this.prReveal.key);
+      if (typeof at === "number") {
+        this.scrolls.get("wf-prs").scroll_to_item(at);
+        if (this.kb && --this.prReveal.draws <= 0) this.prReveal = null;
+      }
+    }
     if (this.selectedPr && this.prFull) return div().id("wf-prs-wrap").relative().size_full().child(this.prPanel(t));
     return div().id("wf-prs-wrap").relative().size_full()
       .child(v_flex().id("wf-prs-area").size_full().min_h(0)
         .child(bar)
-        .child(v_flex().id("wf-prs").flex_1().min_h(0).px(16).pb(16).overflow_y_scrollbar().when(this.scrolls.has("wf-prs"), (el) => el.track_scroll(this.scrolls.get("wf-prs"))).children(parts)))
+        .child(v_flex().id("wf-prs").flex_1().min_h(0).px(16).pb(16).overflow_y_scrollbar().track_scroll(this.scrolls.get("wf-prs"))
+          .on_scroll_wheel(() => { this.prReveal = null; }) // the person's own scroll: a pending reveal must not undo it (#100)
+          .children(parts)))
       .when(Boolean(this.selectedPr), (el) => el.child(this.prScrim(t)).child(this.prPanel(t)));
   }
 

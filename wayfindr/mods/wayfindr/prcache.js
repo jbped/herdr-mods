@@ -35,3 +35,6 @@ export function prunePrKeys(fileNames, summaries) {
   const keep = new Set((summaries ?? []).map((s) => `${viewedKey(s)}.json`));
   return (fileNames ?? []).filter((n) => typeof n === "string" && n.endsWith(".json") && !keep.has(n));
 }
+
+// Every PrSummary a list fetch (loadPullRequests()'s answer) lists: Mine, Needs my review and Recent (#101).
+export const listedPrs = (data) => (data ?? []).flatMap((r) => [...(r?.mine ?? []), ...(r?.needsReview ?? []), ...(r?.recent ?? [])]);

@@ -283,3 +283,70 @@ test("az's token answer: the token, then expires_on in seconds when az gives it"
   assert.equal(parseAzToken(""), null);
   assert.equal(parseAzToken("\n1764700000"), null);
 });
+
+// Recent (#101): one request per watched repo.
+const RNOW = Date.parse("2026-12-07T03:00:00Z");
+const rpr = (id, project, repo, created, by = "u-bob") => ({ pullRequestId: id, title: `T${id}`, status: "active", isDraft: false, creationDate: created,
+  createdBy: { id: by, displayName: by }, repository: { id: `r-${repo}`, name: repo, project: { name: project } } });
+
+function recentIo(byRepo) {
+  const urls = [];
+  return {
+    urls, profile: "work", now: () => RNOW,
+    run: async () => ({ code: 0, stdout: "tok\n", stderr: "" }),
+    fetch: async (url) => {
+      urls.push(url);
+      const u = new URL(url);
+      let body, status = 200;
+      if (u.pathname.endsWith("/_apis/connectionData")) body = { authenticatedUser: { id: "u-me" } };
+      else if (u.pathname.endsWith("/_apis/projects")) body = { value: [] };
+      else if (u.pathname.includes("/_apis/git/repositories/")) {
+        const parts = u.pathname.split("/"), key = `${decodeURIComponent(parts[2])}/${decodeURIComponent(parts[6])}`;
+        if (byRepo[key] instanceof Error) { status = 404; body = { message: byRepo[key].message }; } else body = { value: byRepo[key] ?? [] };
+      } else body = { value: [] };
+      return { status, ok: status < 400, text: async () => JSON.stringify(body) };
+    },
+  };
+}
+
+test("Azure Recent: one request per watched repo with the created-time range, own and old rows dropped", async () => {
+  const io = recentIo({
+    "My P/web": [rpr(1, "My P", "web", "2026-12-06T10:00:00.1234567Z"), rpr(2, "My P", "web", "2026-12-05T00:00:00Z", "u-me"), rpr(3, "My P", "web", "2026-11-29T00:00:00Z")],
+    "Q/api": [rpr(4, "Q", "api", "2026-12-07T01:00:00Z")],
+  });
+  const r = await azure.pullRequests({ org: ORG, projects: [], watch: ["My P/web", "Q/api"] }, io);
+  const calls = io.urls.filter((u) => u.includes("/_apis/git/repositories/"));
+  assert.equal(calls.length, 2);
+  const u = new URL(calls[0]);
+  assert.equal(u.pathname, "/acme/My%20P/_apis/git/repositories/web/pullrequests");
+  assert.equal(u.searchParams.get("searchCriteria.status"), "active");
+  assert.equal(u.searchParams.get("searchCriteria.queryTimeRangeType"), "created");
+  assert.equal(u.searchParams.get("searchCriteria.minTime"), "2026-11-30T03:00:00.000Z");
+  assert.equal(u.searchParams.get("$top"), "100");
+  assert.deepEqual(r.recent.map((p) => p.id), ["api!4", "web!1"]);
+  assert.deepEqual(r.watched, ["My P/web", "Q/api"]);
+  assert.equal(r.more.recent, 0);
+  assert.equal("recentError" in r, false);
+});
+
+test("Azure Recent: a failing repo sets recentError and the others still list", async () => {
+  const io = recentIo({ "P/gone": new Error("TF401019: The Git repository gone does not exist"), "P/web": [rpr(1, "P", "web", "2026-12-06T00:00:00Z")], "P/old": new Error("nope") });
+  const r = await azure.pullRequests({ org: ORG, watch: ["P/gone", "P/web", "P/old"] }, io);
+  assert.deepEqual(r.recent.map((p) => p.id), ["web!1"]);
+  assert.equal(r.recentError, "Couldn't list P/gone: TF401019: The Git repository gone does not exist; Couldn't list P/old: nope");
+});
+
+test("Azure Recent: nothing watched, no repo requests and an empty Recent", async () => {
+  const io = recentIo({});
+  const r = await azure.pullRequests({ org: ORG }, io);
+  assert.equal(io.urls.some((u) => u.includes("/_apis/git/repositories/")), false);
+  assert.deepEqual([r.recent, r.watched], [[], []]);
+});
+
+test("RF3: Azure Recent over 100 rows counts the rest, a lower bound", async () => {
+  const rows = (repo) => Array.from({ length: 80 }, (_, j) => rpr(repo === "web" ? j + 1 : j + 1001, "P", repo, `2026-12-0${1 + (j % 6)}T00:00:00Z`));
+  const io = recentIo({ "P/web": rows("web"), "P/api": rows("api") });
+  const r = await azure.pullRequests({ org: ORG, watch: ["P/web", "P/api"] }, io);
+  assert.equal(r.recent.length, 100);
+  assert.equal(r.more.recent, 60);
+});

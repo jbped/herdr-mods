@@ -1,7 +1,7 @@
 // GitHub Provider: GitHub Projects (v2) boards. Translation only (ADR 0001).
 // Auth: `gh auth token --user <login>` through the Profile's runner, then GraphQL over fetch, so
 // the token never appears on a command line and `gh auth switch` is never used (ADR 0002).
-import { NO_COLUMN, safeMarkdown, checksState, checkUrl } from "./contract.js";
+import { NO_COLUMN, safeMarkdown, checksState, checkUrl, RECENT_DAYS } from "./contract.js";
 const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b); // case-insensitive in any engine
 
 const API = "https://api.github.com/graphql";
@@ -172,13 +172,61 @@ export function mapTicket(data, ref) {
 
 // Both PR sections in one request: search allows 30 requests a minute.
 // The list takes only the rollup's state (#26): the checks themselves come with the detail.
-const PR_LIST_FIELDS = `... on PullRequest { id number title url isDraft updatedAt headRefName headRefOid author { login ... on User { name } } repository { nameWithOwner }
+const PR_LIST_FIELDS = `... on PullRequest { id number title url isDraft createdAt updatedAt headRefName headRefOid author { login ... on User { name } } repository { nameWithOwner }
     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }`;
-export const PRS_QUERY = `query($mine: String!, $review: String!) {
+// Recent (#101): `chunks` more aliased fields, recent0 … recent<chunks-1>, one per recentChunks() text, and
+// `repos` repository fields, watch0 … watch<repos-1>, one per watched name: search answers nothing for a
+// missing or private repo, repository answers null (D15).
+export const prsQuery = (chunks = 0, repos = 0) => {
+  const recent = Array.from({ length: chunks }, (_, i) => `recent${i}`), watch = Array.from({ length: repos }, (_, i) => `watch${i}`);
+  return `query($mine: String!, $review: String!${recent.map((r) => `, $${r}: String!`).join("")}${watch.map((w) => `, $${w}Owner: String!, $${w}Name: String!`).join("")}) {
   viewer { login }
   mine: search(type: ISSUE, query: $mine, first: ${PAGE}) { issueCount nodes { ${PR_LIST_FIELDS} } }
   review: search(type: ISSUE, query: $review, first: ${PAGE}) { issueCount nodes { ${PR_LIST_FIELDS} } }
-}`;
+${recent.map((r) => `  ${r}: search(type: ISSUE, query: $${r}, first: ${PAGE}) { issueCount nodes { ${PR_LIST_FIELDS} } }\n`).join("")}${watch.map((w) => `  ${w}: repository(owner: $${w}Owner, name: $${w}Name) { nameWithOwner }\n`).join("")}}`;
+};
+export const PRS_QUERY = prsQuery(0);
+
+// Watched repo names (#101): nothing else can reach the search text (a space would add a qualifier).
+export const GH_WATCH = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+// GitHub refuses a search text over 256 characters; a watch list may need at most 8 of them (D10).
+export const SEARCH_MAX = 256, MAX_RECENT_CHUNKS = 8;
+const DAY = 24 * 60 * 60 * 1000;
+
+// The first day of the Recent window, YYYY-MM-DD in UTC. Pure.
+export const recentSince = (now) => new Date(now - RECENT_DAYS * DAY).toISOString().slice(0, 10);
+
+// The watch list packed in order into the fewest search texts of at most SEARCH_MAX characters:
+// [{ text, repos }]. A name too long to share a text gets one of its own. Pure.
+export function recentChunks(login, watch, date) {
+  const base = `is:pr is:open archived:false -author:${login} created:>=${date} sort:created-desc`;
+  const out = [];
+  let cur = null;
+  for (const repo of watch ?? []) {
+    const term = ` repo:${repo}`;
+    if (cur && cur.text.length + term.length <= SEARCH_MAX) { cur.text += term; cur.repos.push(repo); } else { cur = { text: base + term, repos: [repo] }; out.push(cur); }
+  }
+  return out;
+}
+
+// "Couldn't search <repos>: <messages>", each message once (#100). Pure.
+export const searchFailed = (repos, messages) => `Couldn't search ${repos.join(", ")}: ${[...new Set(messages)].join("; ")}`;
+
+// The recent* fields' answers into { recent, more, recentError }: merged, own rows dropped, the newest PAGE
+// by createdAt. errors: [{ chunk, message }] for fields that failed. Pure.
+export function mergeRecent(fields, chunks, me, errors = []) {
+  const seen = new Set(), all = [];
+  for (const f of fields) for (const pr of mapPrs(f?.nodes)) {
+    if (pr.author.id === me || seen.has(pr.key)) continue;
+    seen.add(pr.key); all.push(pr);
+  }
+  all.sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
+  const count = fields.reduce((n, f) => n + (f?.issueCount ?? 0), 0);
+  const failed = new Map();
+  for (const e of errors) failed.set(e.chunk, [...(failed.get(e.chunk) ?? []), e.message]);
+  const recentError = [...failed].map(([i, msgs]) => searchFailed(chunks[i].repos, msgs)).join("; ");
+  return { recent: all.slice(0, PAGE), more: Math.max(0, count - PAGE), ...(recentError ? { recentError } : {}) };
+}
 
 export const prSearches = (login) => ({
   mine: `is:pr is:open archived:false author:${login} sort:updated-desc`,
@@ -190,7 +238,7 @@ export function mapPrs(nodes) {
     key: n.id, id: `${n.repository.nameWithOwner.split("/")[1]}#${n.number}`, title: n.title ?? "", url: n.url ?? null,
     repo: n.repository.nameWithOwner, draft: Boolean(n.isDraft),
     author: { id: n.author?.login ?? "ghost", name: n.author?.name || n.author?.login || "ghost" },
-    updatedAt: n.updatedAt ?? null,
+    updatedAt: n.updatedAt ?? null, createdAt: n.createdAt ?? null,
     head: typeof n.headRefOid === "string" && n.headRefOid ? n.headRefOid : null,
     branch: typeof n.headRefName === "string" && n.headRefName ? n.headRefName : null,
     checks: ROLLUP_STATE[rollupOf(n)?.state] ?? "none",
@@ -406,7 +454,9 @@ async function token(account, io) {
   return t;
 }
 
-async function graphql(account, io, query, variables) {
+// soft: field aliases whose errors aren't fatal (#101). With it, the answer is { data, errors }: the soft
+// fields' errors, each { path, message }. Any other error throws, as without it.
+async function graphql(account, io, query, variables, { soft = null } = {}) {
   const t = await token(account, io);
   const res = await io.fetch(API, {
     method: "POST",
@@ -416,15 +466,17 @@ async function graphql(account, io, query, variables) {
   const text = await res.text();
   let body;
   try { body = JSON.parse(text); } catch { throw new Error(`GitHub answered ${res.status}: ${text.slice(0, 200)}`); }
-  if (body.errors?.length) {
-    const msg = body.errors.map((e) => e.message).join("; ");
-    if (/read:project|INSUFFICIENT_SCOPES/i.test(msg + JSON.stringify(body.errors))) {
+  const isSoft = (e) => Boolean(soft) && soft.includes(e?.path?.[0]);
+  const softErrors = (body.errors ?? []).filter(isSoft), hard = (body.errors ?? []).filter((e) => !isSoft(e));
+  if (hard.length) {
+    const msg = hard.map((e) => e.message).join("; ");
+    if (/read:project|INSUFFICIENT_SCOPES/i.test(msg + JSON.stringify(hard))) {
       throw new Error(`${account.login} needs the read:project scope. Run: gh auth refresh -h github.com -s read:project`);
     }
     throw new Error(msg);
   }
   if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-  return body.data;
+  return soft ? { data: body.data, errors: softErrors } : body.data;
 }
 
 // A write's missing scope, said with the scope it needs (the query-side message names read:project).
@@ -557,11 +609,30 @@ export const github = {
 
   async pullRequests(account, io) {
     if (!GH_LOGIN.test(String(account.login))) throw new Error(`"${account.login}" isn't a GitHub user name`);
-    const d = await graphql(account, io, PRS_QUERY, prSearches(account.login));
+    // Recent (#101): other people's PRs opened in the last RECENT_DAYS in the watched repos, in the same request.
+    const watched = Array.isArray(account.watch) ? [...account.watch] : [];
+    const chunks = watched.length ? recentChunks(account.login, watched, recentSince(io.now())) : [];
+    const aliases = chunks.map((_, i) => `recent${i}`), checks = watched.map((_, i) => `watch${i}`);
+    const vars = {
+      ...prSearches(account.login), ...Object.fromEntries(chunks.map((c, i) => [aliases[i], c.text])),
+      ...Object.fromEntries(watched.flatMap((name, i) => { const [owner, repo] = name.split("/"); return [[`${checks[i]}Owner`, owner], [`${checks[i]}Name`, repo]]; })),
+    };
+    let { data: d, errors } = await graphql(account, io, prsQuery(chunks.length, watched.length), vars, { soft: [...aliases, ...checks] });
+    // Search is non-null, so a Recent field's error can null the whole answer: ask again without Recent (D15).
+    const nulled = d == null;
+    if (nulled) d = await graphql(account, io, PRS_QUERY, prSearches(account.login));
     const mine = mapPrs(d.mine?.nodes), needsReview = mapPrs(d.review?.nodes);
+    const failed = errors.filter((e) => aliases.includes(e.path[0])).map((e) => ({ chunk: aliases.indexOf(e.path[0]), message: e.message }));
+    const missing = watched.filter((_, i) => errors.some((e) => e.path[0] === checks[i]) || (!nulled && d[checks[i]] === null));
+    const r = mergeRecent(aliases.map((a, i) => (nulled || failed.some((f) => f.chunk === i) ? null : d[a])), chunks, d.viewer.login, failed);
+    const gone = new Set(missing.map((n) => n.toLowerCase()));
+    // A nulled answer brought back no chunk's rows, so every watched repo went unsearched, not only the failed chunk's (#100).
+    const searchError = nulled ? searchFailed(watched, (failed.length ? failed : errors).map((e) => e.message)) : r.recentError ?? "";
+    const recentError = [missing.length ? `Couldn't find ${missing.join(", ")}` : "", searchError].filter(Boolean).join("; ");
     return {
-      me: d.viewer.login, mine, needsReview,
-      more: { mine: Math.max(0, (d.mine?.issueCount ?? 0) - mine.length), needsReview: Math.max(0, (d.review?.issueCount ?? 0) - needsReview.length) },
+      me: d.viewer.login, mine, needsReview, recent: r.recent.filter((pr) => !gone.has(String(pr.repo).toLowerCase())),
+      more: { mine: Math.max(0, (d.mine?.issueCount ?? 0) - mine.length), needsReview: Math.max(0, (d.review?.issueCount ?? 0) - needsReview.length), recent: r.more },
+      watched, ...(recentError ? { recentError } : {}),
     };
   },
 

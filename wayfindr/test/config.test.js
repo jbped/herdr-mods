@@ -93,13 +93,14 @@ test("duplicate ids and bad runners are errors", () => {
   assert.ok(r.errors.some((e) => /used twice/.test(e)));
 });
 
-test("notifications default to on every 5 minutes, and bad values are reported", () => {
-  assert.deepEqual(parse(good).profile.notifications, { enabled: true, minutes: 5 });
+test("notifications default to on every 5 minutes with new Pull Request toasts, and bad values are reported", () => {
+  assert.deepEqual(parse(good).profile.notifications, { enabled: true, minutes: 5, newPullRequests: true });
   const p = (n) => parse({ profiles: { p: { notifications: n } } });
-  assert.deepEqual(p({ enabled: false, minutes: 15 }).profile.notifications, { enabled: false, minutes: 15 });
-  assert.deepEqual(p({ minutes: 60 }).profile.notifications, { enabled: true, minutes: 60 });
-  for (const bad of [{ minutes: 0 }, { minutes: 61 }, { minutes: 2.5 }, { minutes: "5" }, { enabled: "yes" }, []]) {
-    assert.deepEqual(p(bad).errors, ['profiles.p.notifications: { "enabled": true | false, "minutes": 1..60 }'], JSON.stringify(bad));
+  assert.deepEqual(p({ enabled: false, minutes: 15 }).profile.notifications, { enabled: false, minutes: 15, newPullRequests: true });
+  assert.deepEqual(p({ minutes: 60 }).profile.notifications, { enabled: true, minutes: 60, newPullRequests: true });
+  assert.deepEqual(p({ newPullRequests: false }).profile.notifications, { enabled: true, minutes: 5, newPullRequests: false });
+  for (const bad of [{ minutes: 0 }, { minutes: 61 }, { minutes: 2.5 }, { minutes: "5" }, { enabled: "yes" }, [], { newPullRequests: "no" }, { newPullRequests: 0 }]) {
+    assert.deepEqual(p(bad).errors, ['profiles.p.notifications: { "enabled": true | false, "minutes": 1..60, "newPullRequests": true | false }'], JSON.stringify(bad));
   }
 });
 
@@ -165,4 +166,51 @@ test("templates.reviewers: a list of named reviewers with prompts and agent fiel
   assert.deepEqual(reviewersOf({}).map((r) => r.name), ["spec", "quality", "security"]);
   assert.equal(reviewersOf({ reviewers: [{ name: "x", prompt: "y" }] })[0].name, "x");
   assert.equal(DEFAULT_REVIEWERS.length, 3);
+});
+
+// Watched repos (#101)
+const withWatch = (account) => parse({ profiles: { p: { accounts: [account] } } }).errors;
+const WATCH_ERR = 'profiles.p.accounts[0].watch: a list of up to 30 "owner/name" (GitHub) or "project/repo" (Azure) names';
+
+test("watch on GitHub takes owner/name names only, so nothing else reaches the search text", () => {
+  const gh = (watch) => withWatch({ id: "gh", provider: "github", login: "ann", watch });
+  assert.deepEqual(gh(["o/web", "my-org/api.v2", "x/a_b-c.d"]), []);
+  assert.deepEqual(gh([]), []);
+  for (const bad of [["o/web repo:x"], ["web"], ["o/"], ["/web"], ["o/w/x"], ["o_x/web"], [""], [3], "o/web"]) assert.deepEqual(gh(bad), [WATCH_ERR], JSON.stringify(bad));
+});
+
+test("watch on Azure takes project/repo names, the repo after the last '/'", () => {
+  const ado = (watch) => withWatch({ id: "ado", provider: "azure", org: "https://dev.azure.com/x", watch });
+  assert.deepEqual(ado(["My Proj/web", "P/api"]), []);
+  for (const bad of [["web"], ["/web"], ["P/"], ["P/web/"], [""]]) assert.deepEqual(ado(bad), [WATCH_ERR], JSON.stringify(bad));
+});
+
+test("watch refuses duplicates (case ignored) and more than 30 names", () => {
+  const gh = (watch) => withWatch({ id: "gh", provider: "github", login: "ann", watch });
+  assert.deepEqual(gh(["o/web", "o/web"]), [WATCH_ERR]);
+  assert.deepEqual(gh(["o/web", "O/Web"]), [WATCH_ERR]);
+  const names = (n) => Array.from({ length: n }, (_, i) => `o/r${i}`);
+  assert.deepEqual(gh(names(30)), []);
+  assert.deepEqual(gh(names(31)), [WATCH_ERR]);
+});
+
+test("a GitHub watch list that needs more than 8 searches is refused", () => {
+  const long = (i) => `some-organisation-name/a-fairly-long-repository-name-${String(i).padStart(2, "0")}`; // 2 to a search
+  const gh = (watch) => withWatch({ id: "gh", provider: "github", login: "ann", watch });
+  assert.deepEqual(gh(Array.from({ length: 16 }, (_, i) => long(i))), []);
+  assert.deepEqual(gh(Array.from({ length: 17 }, (_, i) => long(i))), ["profiles.p.accounts[0].watch: these names need more than 8 searches. Watch fewer repos."]);
+});
+
+test("ClickUp refuses watch", () => {
+  assert.deepEqual(withWatch({ id: "cu", provider: "clickup", watch: [] }), ["profiles.p.accounts[0].watch: ClickUp has no Pull Requests to watch"]);
+  assert.deepEqual(withWatch({ id: "cu", provider: "clickup" }), []);
+});
+
+test("RF4: a name part equal to . or .. is refused for both Providers", () => {
+  const gh = (watch) => withWatch({ id: "gh", provider: "github", login: "ann", watch });
+  const ado = (watch) => withWatch({ id: "ado", provider: "azure", org: "https://dev.azure.com/x", watch });
+  for (const bad of ["o/.", "o/.."]) assert.deepEqual(gh([bad]), [WATCH_ERR], bad);
+  assert.deepEqual(gh(["a/.b", "a/b.", "a/..b"]), []);
+  for (const bad of ["./y", "../x", "P/.", "P/..", "./.", "a b/.."]) assert.deepEqual(ado([bad]), [WATCH_ERR], bad);
+  assert.deepEqual(ado(["P/.b", "P/b.", ".P/x"]), []);
 });

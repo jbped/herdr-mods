@@ -170,8 +170,20 @@ Changing the Column a Ticket is in. It was the first write Wayfindr supported; t
 _Avoid_: transition, status change
 
 **Pull Request**:
-An open or draft pull request the user authored or is asked to review, in GitHub or Azure DevOps.
+An open or draft pull request the user authored, is asked to review, or that someone else opened in a Watched Repo, in GitHub or Azure DevOps.
 _Avoid_: PR list item, merge request
+
+**Watched Repo**:
+A repo an Account lists so Wayfindr shows other people's new Pull Requests there, under Recent, and toasts each once. Set per Account in Settings. The Repo Filter does not apply to it.
+_Avoid_: followed repo, subscribed repo, starred repo
+
+**Recent**:
+The Pull Request list's third section: other people's open Pull Requests opened in the last 7 days in an Account's Watched Repos, minus those that ask for the user's review.
+_Avoid_: new PRs, feed, activity
+
+**Review Chip**:
+The header count of Pull Requests that ask for the user's review and have not been opened in Wayfindr since their head last changed. The tabs-plus Wayfindr button shows the same count.
+_Avoid_: unread count, review badge
 
 **Repo Filter**:
 Which repos' Pull Requests an Account shows: All, Selected (only the listed repos) or Ignored (every repo but the listed ones).

@@ -1,6 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand, appHome, readTextFile } from "herdr";
+import { wayfindrReview, reviewTooltip, reviewBadge } from "./review.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -139,6 +140,8 @@ export default class Tabs extends View {
     this.fitPanel(panel, body);
     // Lit while Wayfindr's dialog is open (its kit keeps the overlay id in wayfindr.dialog).
     const wfOn = typeof shared("wayfindr.dialog") === "string";
+    // Reviews waiting, as a badge on the button while Wayfindr's dialog is closed (its header chip shows them when open).
+    const review = wfOn ? null : wayfindrReview(shared("wayfindr.review"), Date.now());
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
@@ -159,7 +162,10 @@ export default class Tabs extends View {
       .when(this.wayfindr, el => el.child(h_flex().id("wayfindr-button").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(12).bg(wfOn ? t.selected : t.chrome).text_color(wfOn ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop).on_click(() => run("mod.open", { name: "wayfindr" }))
-        .child(svg("mods/wayfindr/wayfindr.svg").size(14)).child("Wayfindr")))
+        .child(svg("mods/wayfindr/wayfindr.svg").size(14)).child("Wayfindr")
+        .when(Boolean(review), el => el.tooltip(reviewTooltip(review))
+          .child(h_flex().id("wayfindr-review").h(16).px(5).flex_none().items_center().rounded(4).bg(t.accent)
+            .text_size(10.5).font_semibold().text_color(t.accent_foreground).child(reviewBadge(review.count))))))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs-plus/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs-plus/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs-plus/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

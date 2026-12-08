@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { github, mapPrs, prSearches, PRS_QUERY } from "../mods/wayfindr/providers/github.js";
 import { byRepo } from "../mods/wayfindr/providers/contract.js";
-import { loadPullRequests } from "../mods/wayfindr/flow.js";
+import { loadPullRequests, recentLoaded } from "../mods/wayfindr/flow.js";
 import { parseCache, serializeCache, cachedPrs, withPrs, withBoard, prsKey } from "../mods/wayfindr/cache.js";
 
 const pr = (n, repo, extra = {}) => ({
@@ -13,7 +13,7 @@ const pr = (n, repo, extra = {}) => ({
 test("PRs map to summaries, drafts marked, odd nodes skipped", () => {
   const [a, b] = mapPrs([pr(1, "o/web", { isDraft: true }), {}, pr(2, "o/api", { author: null })]);
   assert.deepEqual(a, { key: "pr-1", id: "web#1", title: "T1", url: "https://github.com/o/web/pull/1", repo: "o/web", draft: true,
-    author: { id: "ann", name: "Ann Lee" }, updatedAt: "2026-11-01T00:00:00Z", head: null, branch: null, checks: "none" });
+    author: { id: "ann", name: "Ann Lee" }, updatedAt: "2026-11-01T00:00:00Z", createdAt: null, head: null, branch: null, checks: "none" });
   assert.equal(b.draft, false);
   assert.deepEqual(b.author, { id: "ghost", name: "ghost" });
 });
@@ -55,7 +55,7 @@ test("both sections come from one request, for the Account's own login", async (
   assert.match(calls[1].review, /review-requested:jbped/);
   assert.deepEqual(r.mine.map((p) => [p.id, p.draft]), [["web#1", true], ["web#2", false]]);
   assert.deepEqual(r.needsReview.map((p) => p.id), ["y#3"]);
-  assert.deepEqual(r.more, { mine: 1, needsReview: 0 });
+  assert.deepEqual(r.more, { mine: 1, needsReview: 0, recent: 0 });
   await assert.rejects(github.pullRequests({ login: "a b:c" }, io), /isn't a GitHub user name/);
 });
 
@@ -73,7 +73,7 @@ test("each Account loads on its own; one failing doesn't stop the others", async
   const profile = { accounts: [{ id: "a", provider: "bad" }, { id: "b", provider: "good" }, { id: "c", provider: "none" }] };
   assert.deepEqual(await loadPullRequests(profile, {}, registry), [
     { account: "a", error: "nope" },
-    { account: "b", me: "b", mine: [], needsReview: [], more: { mine: 0, needsReview: 0 } },
+    { account: "b", me: "b", mine: [], needsReview: [], recent: [], more: { mine: 0, needsReview: 0 } },
   ]);
 });
 
@@ -161,4 +161,81 @@ test("Azure lists every project (or the selected repos' projects) with the creat
   await azure.pullRequests({ org: ORG, prRepos: { mode: "selected", selected: ["B c/api"] } }, io);
   assert.equal(urls.some((x) => x.includes("/_apis/projects")), false);
   assert.deepEqual(urls.filter((x) => x.includes("/pullrequests")).map((x) => new URL(x).pathname.split("/")[2]), ["B%20c", "B%20c"]);
+});
+
+// Recent (#101)
+const sum = (key, repo) => ({ key, id: key, repo, title: key, author: { id: "x", name: "x" } });
+
+test("the repo filter applies to Mine and Needs my review, not to Recent", async () => {
+  const registry = { p: { capabilities: ["pullRequests"], pullRequests: async () => ({
+    me: "me", mine: [sum("m1", "o/web"), sum("m2", "o/api")], needsReview: [sum("n1", "o/api")], recent: [sum("r1", "o/api"), sum("r2", "o/web")],
+    more: { mine: 0, needsReview: 0, recent: 0 }, watched: ["o/api", "o/web"] }) } };
+  const [r] = await loadPullRequests({ accounts: [{ id: "a", provider: "p", prRepos: { mode: "selected", selected: ["o/web"] } }] }, {}, registry);
+  assert.deepEqual(r.mine.map((x) => x.key), ["m1"]);
+  assert.deepEqual(r.needsReview.map((x) => x.key), []);
+  assert.deepEqual(r.recent.map((x) => x.key), ["r1", "r2"]);
+  assert.deepEqual(r.watched, ["o/api", "o/web"]);
+});
+
+test("a Recent PR that also asks for a review shows once, under Needs my review", async () => {
+  const registry = { p: { capabilities: ["pullRequests"], pullRequests: async () => ({
+    me: "me", mine: [], needsReview: [sum("both", "o/web")], recent: [sum("both", "o/web"), sum("r2", "o/web")],
+    more: { mine: 0, needsReview: 0, recent: 0 }, watched: ["o/web"], recentError: "Couldn't search o/x: gone" }) } };
+  const [r] = await loadPullRequests({ accounts: [{ id: "a", provider: "p" }] }, {}, registry);
+  assert.deepEqual(r.needsReview.map((x) => x.key), ["both"]);
+  assert.deepEqual(r.recent.map((x) => x.key), ["r2"]);
+  assert.equal(r.recentError, "Couldn't search o/x: gone");
+});
+
+test("byRepo with opened orders each repo's PRs by when they were opened, for Recent (#101)", () => {
+  const a = { ...sum("a", "o/web"), createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-06T00:00:00Z" };
+  const b = { ...sum("b", "o/web"), createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-04T00:00:00Z" };
+  assert.deepEqual(byRepo([a, b])[0].prs.map((p) => p.key), ["a", "b"]);
+  assert.deepEqual(byRepo([a, b], { opened: true })[0].prs.map((p) => p.key), ["b", "a"]);
+});
+
+test("RF1: a review-requested PR in a repo the filter hides stays under Recent when its repo is watched", async () => {
+  const registry = { p: { capabilities: ["pullRequests"], pullRequests: async () => ({
+    me: "me", mine: [], needsReview: [sum("x1", "o/x")], recent: [sum("x1", "o/x"), sum("x2", "o/x")],
+    more: { mine: 0, needsReview: 0, recent: 0 }, watched: ["o/x"] }) } };
+  const [r] = await loadPullRequests({ accounts: [{ id: "a", provider: "p", prRepos: { mode: "ignored", ignored: ["o/x"] }, watch: ["o/x"] }] }, {}, registry);
+  assert.deepEqual(r.needsReview.map((x) => x.key), []);
+  assert.deepEqual(r.recent.map((x) => x.key), ["x1", "x2"]);
+});
+
+test("RF1 property: Recent and Needs my review never share a key, and no Recent key is lost", async () => {
+  let seed = 7;
+  const rnd = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; };
+  const repos = ["o/a", "o/b", "o/c"];
+  const modes = [undefined, { mode: "selected", selected: ["o/a"] }, { mode: "ignored", ignored: ["o/b"] }, { mode: "all" }];
+  for (let i = 0; i < 2000; i++) {
+    const pick = () => Array.from({ length: rnd(5) }, () => { const k = rnd(8); return sum(`k${k}`, repos[k % 3]); })
+      .filter((p, j, all) => all.findIndex((q) => q.key === p.key) === j);
+    const answer = { me: "me", mine: pick(), needsReview: pick(), recent: pick(), more: { mine: 0, needsReview: 0, recent: 0 }, watched: repos };
+    const registry = { p: { capabilities: ["pullRequests"], pullRequests: async () => answer } };
+    const prRepos = modes[rnd(modes.length)];
+    const [r] = await loadPullRequests({ accounts: [{ id: "a", provider: "p", ...(prRepos ? { prRepos } : {}) }] }, {}, registry);
+    const shown = new Set(r.needsReview.map((p) => p.key)), recent = new Set(r.recent.map((p) => p.key));
+    for (const k of recent) assert.equal(shown.has(k), false, `case ${i}: ${k} in both`);
+    for (const p of answer.recent) if (!shown.has(p.key)) assert.equal(recent.has(p.key), true, `case ${i}: ${p.key} lost`);
+  }
+});
+
+test("#100: an Account's Recent counts as loaded only when its answer was searched for every repo it watches now", () => {
+  // Answers shaped as both providers return them: `watched` and `recent` always arrays.
+  const list = { account: "a", watched: ["o/web"], recent: [] };
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, list), true);
+  assert.equal(recentLoaded({ id: "a", watch: ["O/Web"] }, list), true); // names compare case-insensitively
+  assert.equal(recentLoaded({ id: "a" }, list), false); // unwatched its last repo: the old rows don't list
+  assert.equal(recentLoaded({ id: "a", watch: [] }, list), false);
+  // Just ticked its first repo: the answer from before searched nothing.
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", watched: [], recent: [] }), false);
+  // Just added a second repo: the answer searched only the first.
+  const one = { account: "a", watched: ["o/web"], recent: [{ key: "o/web#1" }] };
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web", "o/api"] }, one), false);
+  // Unwatched one of two: the answer searched both, so it is loaded.
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", watched: ["o/web", "o/api"], recent: [] }), true);
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", watched: ["o/web"] }), false); // no recent array
+  assert.equal(recentLoaded({ id: "a", watch: ["o/web"] }, { account: "a", recent: [] }), false); // cached before #100: no watched
+  assert.equal(recentLoaded(undefined, list), false);
 });
