@@ -29,7 +29,7 @@ import { backups, openDrift, openSelf, restore, rmTree, selfSource, update } fro
 import { files, filesIn, openUrl } from "./store.js";
 import { BEAT, batchSettled, beatDue, within } from "./guard.js";
 import { backupWhen, sameFolder, selfBlockReason, selfLine, selfLive, selfState, selfTip, selfToast } from "./self.js";
-import { accept, active, ask, badgeTip, bannerView, defer, listOpen, orphaned, rowView, sweep, takeBack, toast } from "./handoff.js";
+import { accept, active, ask, badgeTip, bannerView, defer, leftQueued, listOpen, orphaned, rowView, sweep, takeBack, toast } from "./handoff.js";
 
 const HALF_PAGE = 6;
 const SHOWN_COMMITS = 8;
@@ -46,7 +46,7 @@ const KEYS = [
 ];
 const SORT = "moddr.sort"; // localStorage: "state" or "source"
 const WORK = "moddr.work"; // shared: the one job, queued, running or ended (handoff.js)
-const BADGE = "moddr.badge"; // shared: { id, at } a badge copy is in the layout
+const BADGE = "moddr.badge"; // shared: { id, at, beat } a badge copy is in the layout
 const OPEN = "moddr.open"; // shared: { id, beat } a dialog copy is open
 const TICK = 1000; // the badge looks for a job this often
 const SIGN_IN_LIMIT = 20e3; // gh auth token (Herdr stops it at 10 s)
@@ -179,7 +179,7 @@ export default class Moddr extends View {
     this.job = null; // the record of the job this badge runs
     this.selfAt = 0; // when this badge last looked at Moddr's own pending change
     this.selfBusy = true;
-    setShared(BADGE, { id: this.ctx.id, at: Date.now() });
+    setShared(BADGE, { id: this.ctx.id, at: Date.now(), beat: Date.now() });
     // Work is never resumed after a restart: files may be part written, and the person did not
     // ask again. What no live copy runs is reported as stopped.
     const swept = sweep(shared(WORK), this.ctx.id, Date.now());
@@ -217,12 +217,15 @@ export default class Moddr extends View {
    *  not a place to start tasks, so a timer is how the badge notices a job the dialog asked for.
    *  A tick with nothing to do reads two shared values and writes nothing. */
   badgeTick(cx) {
+    if (this.closed) return;
     const now = Date.now();
     this.pulse(cx);
     this.watchSelf(cx, now);
     // Two badges: the one that started last holds the hint and clears it when it closes. The
-    // other takes it back here.
-    if (!shared(BADGE)) setShared(BADGE, { id: this.ctx.id, at: now });
+    // other takes it back here. The holder beats it, so a list can tell a badge that went away.
+    const hint = shared(BADGE);
+    if (!hint) setShared(BADGE, { id: this.ctx.id, at: now, beat: now });
+    else if (hint.id === this.ctx.id && beatDue(Number(hint.beat) || Number(hint.at) || 0, now)) setShared(BADGE, { ...hint, beat: now });
     if (this.job) {
       if (beatDue(Number(this.job.beat) || 0, now)) this.setJob({});
       return;
@@ -392,6 +395,7 @@ export default class Moddr extends View {
    *  another copy's mark goes stale with time, not with a change of moddr.running, so no
    *  setShared wakes render then. The poll is what redraws when it does. */
   pulse(cx) {
+    if (this.closed) return;
     const now = Date.now();
     if (beatDue(this.beatAt, now)) {
       this.beatAt = now;
@@ -412,6 +416,9 @@ export default class Moddr extends View {
   /** The dialog's 3 s look at the shared record: beats moddr.open, runs its own request when no
    *  badge took it, reports work whose copy went away, and loads the results of a job that ended. */
   watch(cx) {
+    // A tick in the 250 ms after close would mark this list open again, and the badge would not
+    // toast a job that ends in the next 10 s.
+    if (this.closed) return;
     const now = Date.now();
     setShared(OPEN, { id: this.ctx.id, beat: now });
     const w = shared(WORK);
@@ -441,9 +448,10 @@ export default class Moddr extends View {
   }
 
   /** Herdr's last call when a copy closes. The dialog: work it runs stops here, so say so in the
-   *  record; a result it has shown goes; a request still queued is left for the badge. The badge:
-   *  its job stops, and its hint goes. Both take back their running mark. Herdr lets the copy's
-   *  tasks run on for up to 250 ms after this: closed keeps them from writing the record again. */
+   *  record; a result it has shown goes; a request still queued is left for a live badge, else
+   *  stopped. The badge: its job stops, and its hint goes. Both take back their running mark.
+   *  Herdr lets the copy's tasks and timers run on for up to 250 ms after this: closed keeps them
+   *  from writing a shared value again. */
   async close() {
     this.closed = true;
     if (this.ctx.running) this.ctx.unmark();
@@ -455,7 +463,10 @@ export default class Moddr extends View {
       return;
     }
     if (shared(OPEN)?.id === this.ctx.id) setShared(OPEN, null);
-    if (this.work && w?.id === this.ctx.id && w.state === "running") setShared(WORK, { ...w, state: "stopped", why: "list", ended: now });
+    // Its own request that no live badge took would block every update until it went stale.
+    const left = leftQueued(w, this.ctx.id, shared(BADGE), now);
+    if (left) setShared(WORK, left);
+    else if (this.work && w?.id === this.ctx.id && w.state === "running") setShared(WORK, { ...w, state: "stopped", why: "list", ended: now });
     else if (w && ENDED.has(w.state)) setShared(WORK, null);
   }
 
