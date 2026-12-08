@@ -8,6 +8,8 @@ A read-only reader for an Obsidian vault, as a Herdr mod. A folder tree and a na
 2. Merge `keys.json` into `~/.config/herdr-app/keys.json`. It binds `ctrl-shift-y` to `mod.open:vaultr`, which opens the dialog and closes it again.
 3. Run `herdr-app check ~/.config/herdr-app/mods/vaultr`.
 
+For link clicks (below), use a layout of your own. Herdr gives shipped layouts no link handlers, so clone one in Settings > Layouts first.
+
 ## The vault folders
 
 The first time it opens, Vaultr asks for the vault: type the path and press `enter`, or click Browse. The folder is kept in Herdr's shared state as `vaultr.vault`, so the dialog, tabs and panes all read the same vault.
@@ -21,6 +23,21 @@ Each time the dialog closes, by its ✕, Escape or anything else, Vaultr adds 1 
 The folder must be inside your home folder. Herdr only lets a mod read files there, and Vaultr says so when the folder is outside it. In Herdr's WSL mode that is your Windows home, and a vault in WSL's own files is read another way (see Herdr's WSL mode).
 
 One copy can read a different vault through its props: `{ "vault": "<folder>", "note": "<path below the vault>" }`. `note` is optional. That copy stays on its vault, and `]` / `[` do nothing in it.
+
+## Link clicks
+
+Ctrl-click (Cmd-click on macOS) a path to a `.md` file in a Herdr terminal and it opens in the Vaultr dialog at that note. `mod.json` declares the rule `{ "kind": "file", "pattern": "(?i)\\.md$" }`, and `link.js` answers the click.
+
+- The first time Herdr sees the rule on a layout of your own, it adds `vaultr` to that layout's root `link_handlers`. Herdr tries the mods in that list in order. When another mod also takes `.md`, put `vaultr` first to have Vaultr open them, or remove it from the list to stop.
+- A note inside a saved vault opens in that vault. With vaults inside each other, the deepest wins. The vault is this dialog's own: other copies keep theirs.
+- Any other note opens as a **Temporary Vault**: the nearest folder above it that holds `.obsidian/`, up to your home folder, else the note's own folder. The tree, search, links, images and backlinks work across it. It is not added to your vaults, and Vaultr remembers nothing about it (no last note, no open folders).
+- The footer shows a "Temporary" chip after its name. Its tooltip says whether a `.obsidian/` folder chose it. Click it, or "vaults", and the vaults form opens with the folder filled in: `enter` or Add saves it, and the note stays on screen. `]`, `[` and picking a vault leave it.
+- A Temporary Vault lists at most 5,000 files. Past that the chip reads "Temporary · first 5,000 files" and a strip says the list is cut. Links to notes left out may not open, and backlinks cover the listed notes only.
+- `plan.md:40` opens at the heading at or before line 40 (frontmatter lines count). The column is ignored.
+- A note in a folder Vaultr skips (a dot folder, `node_modules`) still shows, with the line "<name> is in a folder Vaultr does not list."
+- When the dialog is already open, it shows the clicked note instead of opening another, and `backspace` goes back to the note before. A note in another vault starts a new history. A dialog takes its link through shared state `vaultr.goto`.
+- A path on another machine, or one that is not there: a toast, and nothing opens. A note outside the folder Vaultr may read (your home folder, in WSL mode your Windows home or WSL's own files): a toast, and the note opens in its own app as before.
+- Herdr turns forward-slash and relative paths into links. Backslash paths (`C:\x\plan.md`) and bare file names are not links.
 
 ## Where it opens
 
@@ -104,6 +121,10 @@ A link finds its note the way Obsidian does: a path from the vault's root, then 
 - The list draws every row of every open folder. It was tested with 280 notes.
 - `]`, `[` and heading links put the heading at the top of the view. Near the end of a note there is not enough text below it, so it stops lower.
 - Each image you view is copied to `~/.config/herdr-app/data/vaultr/<vault id>/`, because Herdr only draws images from its own folder. The copies are refreshed when the file changes and are never removed. Delete the folder to clear them.
+- Image copies are kept for Temporary Vaults too.
+- A Temporary Vault in your home folder's root is watched like a vault: on Linux the watch fails above 4096 folders and Vaultr stops following changes.
+- Link clicks reach Vaultr only from terminals. Herdr's Files panel and other apps keep the system opener.
+- Herdr closes a dialog when you click outside it, so a click in a terminal behind the dialog closes it and the next click opens a new one.
 - On Linux, Herdr refuses to watch a vault with more than 4096 folders. Vaultr then stops following changes. Press `ctrl-r` to read the vault again.
 - Only Windows has been tested, in Windows mode and WSL mode. The macOS and Linux paths (`cp`, `open`, `xdg-open`) have not been run.
 
@@ -120,10 +141,12 @@ When Herdr runs "This computer" inside WSL (Settings > Machines, `"wsl"` in `set
 ## Files
 
 - `main.js`: the view.
+- `link.js`: the terminal link handler.
+- `target.js`: which vault and note a clicked path names, and where a Temporary Vault is rooted.
 - `md.js`: Obsidian markdown to what the text view draws.
 - `vault.js`: which file a link names, and the list's rows.
 - `system.js`: which program runs and which path form it gets, on each system and in WSL mode, how a vault is read, and when it is listed instead of watched.
 - `platform.js`: runs what `system.js` decides: reading the vault, opening a URL, copying a file, listing a vault.
 - `vault.svg`: an icon for a side panel button.
 
-`md.js`, `vault.js` and `system.js` have tests: `sh vaultr/tests/run.sh` in the repo.
+`md.js`, `vault.js`, `system.js` and `target.js` have tests: `sh vaultr/tests/run.sh` in the repo.

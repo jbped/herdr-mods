@@ -6,6 +6,7 @@ Read your Obsidian vault inside Herdr: the folder tree, name search, links that 
 
 ## Features
 
+- **Ctrl-click a .md path.** A markdown path an agent prints in a terminal opens in Vaultr at that note, at the heading for `plan.md:40`. A note outside your saved vaults opens with its folder, or its whole Obsidian vault, as a temporary vault you can add in one step.
 - **Notes as Obsidian shows them.** Wikilinks, aliases, callouts, highlights, tables, task lists, code and the properties block all draw. The mod never writes to the vault.
 - **Links open in place.** Click a wikilink or a link to another note and it opens here, at the heading when the link names one. Back returns to the note before.
 - **Folder tree and search.** The vault's folders, with a search box that filters notes by name and path as you type. Breadcrumbs above the note show where it lives.
@@ -25,6 +26,7 @@ Read your Obsidian vault inside Herdr: the folder tree, name search, links that 
 - It runs your system's opener (`rundll32.exe`, `open` or `xdg-open`) for web links, other files and Open in Obsidian. It uses no network itself.
 - In Herdr's WSL mode, it runs `find` and `test` to read a vault in WSL's own files and to see its changes.
 - It binds `ctrl-shift-y`. Check that your `keys.json` does not already use it.
+- It takes Ctrl-clicks on `.md` paths in terminals. Herdr's Files panel and other apps still open them in their own app.
 
 ## Install
 
@@ -39,6 +41,8 @@ Or by hand:
 1. Copy `mods/vaultr/` to `~/.config/herdr-app/mods/`.
 2. Merge `keys.json` into `~/.config/herdr-app/keys.json`. It binds `ctrl-shift-y`.
 3. Run `herdr-app check ~/.config/herdr-app/mods/vaultr`.
+
+Ctrl-clicks on `.md` paths need a layout of your own: on a shipped layout, clone it in Settings > Layouts first. Herdr then adds `vaultr` to the layout's `link_handlers` by itself. When another mod also takes `.md`, put `vaultr` first in that list to have Vaultr open them, or remove it to stop.
 
 ## Use
 
@@ -55,4 +59,4 @@ Press `ctrl-shift-y`. The first time, type or browse to your vault folder. "vaul
 | `]` / `[` | switch to the next / previous vault |
 | `o` | open the note in Obsidian |
 
-Every key, the tab and pane commands, what is not drawn and the limits: [`mods/vaultr/README.md`](mods/vaultr/README.md).
+Every key, the tab and pane commands, link clicks, what is not drawn and the limits: [`mods/vaultr/README.md`](mods/vaultr/README.md).
