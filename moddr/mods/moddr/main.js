@@ -317,6 +317,8 @@ export default class Moddr extends View {
     await rmTree(selfDir()).catch(() => {});
     notify(selfToast(pending));
     if (this.ctx.entry(SELF)?.source) {
+      // Signed in, for the check: a badge signs in only before a refresh.
+      if (this.ctx.gh === null) await within(this.ctx.signIn(), SIGN_IN_LIMIT, wait, "gh").catch(() => {});
       try { await this.ctx.checkOne(SELF, () => {}, wait); } catch { /* the error is on the record */ }
     }
     this.ctx.share();
