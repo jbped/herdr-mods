@@ -272,7 +272,9 @@ export async function openSelf(action, entry, { from = null, wait = null, onStep
   onStep("Finding an agent");
   const place = await agentPlace(wait, true);
   if (!place) throw new Error("No agent is installed on this computer. Install one from Herdr's + menu first");
-  await rmTree(dir);
+  // On Windows an earlier space's shell keeps the folder as its working folder: its files go,
+  // the folder stays, and that is enough.
+  await rmTree(dir).catch(() => {});
   let source = from?.dir;
   let sha = null;
   let message = null;
