@@ -167,6 +167,39 @@ test("find lists a symlinked vault and keeps newlines and tabs in names", { skip
   }
 });
 
+// The capped walk (review RF3): find itself stops after the limit, the records are whole, and a
+// folder that is not there still fails.
+test("a capped find stops at the limit and fails for a missing folder", { skip: process.platform !== "linux" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "vaultr-"));
+  try {
+    mkdirSync(join(dir, "v", "sub"), { recursive: true });
+    mkdirSync(join(dir, "v", ".git"));
+    const names = Array.from({ length: 40 }, (_, i) => (i % 3 ? `n${i}.md` : `sub/a\nb ${i}.md`));
+    for (const f of names) writeFileSync(join(dir, "v", f), "x");
+    writeFileSync(join(dir, "v", ".git", "skip.md"), "x");
+    const run = (limit) => { const [cmd, args] = listCommand(LINUX, join(dir, "v"), limit); return parseListing(execFileSync(cmd, args, { encoding: "utf8" })); };
+    const all = run(Infinity);
+    assert.equal(all.size, 40);
+    for (const limit of [0, 1, 7, 39, 40, 41, 500]) {
+      const m = run(limit);
+      assert.equal(m.size, Math.min(limit, 40), `limit ${limit}`);
+      for (const [p, sig] of m) assert.equal(all.get(p), sig, `a whole record: ${JSON.stringify(p)}`);
+    }
+    const [cmd, args] = listCommand(LINUX, join(dir, "gone"), 5);
+    assert.throws(() => execFileSync(cmd, args, { encoding: "utf8", stdio: "pipe" }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a capped listing runs find in sh with the limit, in Linux form", () => {
+  const [cmd, args] = listCommand(WSL, "C:/Users/me/v", 5001);
+  assert.equal(cmd, "sh");
+  assert.equal(args[0], "-c");
+  assert.deepEqual(args.slice(2, 6), ["vaultr", "5001", "-H", "/mnt/c/Users/me/v"]);
+  assert.deepEqual(args.slice(4), listCommand(WSL, "C:/Users/me/v")[1]);
+});
+
 test("a vault is read by fs as given outside WSL mode", () => {
   for (const env of [WIN, MAC, LINUX]) for (const v of ["C:/Users/me/v", "//wsl.localhost/Ubuntu/home/me/v", "/home/me/v", "/mnt/c/v"]) {
     assert.deepEqual(readPlan(env, v), { fs: true, root: v });

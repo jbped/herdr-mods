@@ -29,7 +29,8 @@ export function vaultReader(vault) {
   };
   return {
     home: null,
-    files: async (cap) => capped([...(await listVault(root)).keys()], cap),
+    // One file past the cap, so capped() can tell a cut list.
+    files: async (cap) => capped([...(await listVault(root, cap + 1)).keys()], cap),
     async read(path) {
       const text = await readTextFile(`${root}/${path}`);
       if (text == null) throw new Error(`No file at ${root}/${path}`);
@@ -68,11 +69,11 @@ export async function copyFile(fromDir, toDir, name) {
 // Whether this vault is polled with listVault instead of watched; rejected: its watch rejected.
 export const pollsHere = (vault, rejected = false) => pollsVault(env(), vault, rejected);
 
-// Every file below the vault -> Map of path -> "size time", the first cap of them. Rejects when
-// find lists nothing and fails (the vault is gone). A folder it cannot read only leaves that folder
-// out.
+// Every file below the vault -> Map of path -> "size time", the first cap of them: the walk itself
+// stops there. Rejects when find lists nothing and fails (the vault is gone). A folder it cannot
+// read only leaves that folder out.
 export async function listVault(vault, cap = Infinity) {
-  const [cmd, args] = listCommand(env(), vault);
+  const [cmd, args] = listCommand(env(), vault, cap);
   const r = await exec(cmd, args);
   if (r.code !== 0 && !r.stdout) throw new Error((r.stderr || "listing failed").trim());
   const all = parseListing(r.stdout ?? "");
