@@ -1,0 +1,144 @@
+// Who runs an update or a restore, and what the row, the badge and the toast say about it. No
+// herdr import, so the tests can run it. main.js reads and writes the shared values and calls
+// these with the record, a copy id and the time.
+//
+// Herdr cancels a copy's pending calls when it closes, so work that must outlive the list runs in
+// the badge's copy, which stays alive while the list opens and closes:
+//
+//   moddr.badge  { id, at }    a badge copy is in the layout. A hint: the list asks it first.
+//   moddr.open   { id, beat }  a list copy is open, beaten every 3 s. The badge toasts only
+//                              while no list is open.
+//   moddr.work   the one job:  { id, by, runner, kind, name, backup, state, step, error, why,
+//                files, asked, started, beat, ended, heard } and Update all's { names, at, failed }.
+//                id: the copy holding it (the list while queued, the runner after). by: the list
+//                that asked. runner: "list" or "badge". state: queued, running, done, failed,
+//                stopped. why (stopped): "list" (the list closed), "restart" (the badge closed or
+//                went stale), "not started". heard: the badge that is waiting for a check.
+//
+// Every copy runs in one JS runtime (probed for #128), so a read of moddr.work and a write in the
+// same synchronous block cannot interleave with another copy: the first accept or takeBack wins.
+import { STALE, stoppedText } from "./guard.js";
+
+export const ACCEPT = 5e3; // a queued job no badge took by then goes back to the list
+const OPEN_STALE = 10e3; // a list that has not beaten for this long is closed
+export const WAIT_BADGE = "Waiting for the badge";
+export const WAIT_CHECK = "Waiting for the check to finish";
+const ENDED = new Set(["done", "failed", "stopped"]);
+const OPEN = { name: "mod.open", args: { name: "moddr" } };
+
+/** The record's state, reading a record from before states: { stopped: true } is stopped by the
+ *  list, any other is running in the list. */
+function stateOf(r) {
+  if (r?.state) return r.state;
+  return r?.stopped ? "stopped" : "running";
+}
+
+const stop = (r, why, now) => ({ ...r, state: "stopped", why, ended: now, stopped: undefined });
+
+/** The record the list writes on confirm: queued for the badge when one is in the layout, else
+ *  running in the list. */
+export function ask(kind, fields, listId, badgeHint, now) {
+  const base = { ...fields, kind, id: listId, by: listId, asked: now, files: false };
+  if (badgeHint) return { ...base, state: "queued", step: WAIT_BADGE };
+  return { ...base, state: "running", runner: "list", step: "Starting", started: now, beat: now };
+}
+
+/** The record once the badge `badgeId` takes it, or null: it is not queued, or a check is running
+ *  (`refreshing`), which the job waits for. */
+export function accept(record, badgeId, refreshing, now) {
+  if (record?.state !== "queued" || refreshing) return null;
+  return { ...record, id: badgeId, runner: "badge", state: "running", step: "Starting", started: now, beat: now };
+}
+
+/** The record a badge writes once when it leaves a queued job for a running check, or null when
+ *  there is nothing to write. A heard job is not taken back by the list. */
+export function defer(record, badgeId, now) {
+  if (record?.state !== "queued" || (record.step === WAIT_CHECK && record.heard === badgeId)) return null;
+  return { ...record, step: WAIT_CHECK, heard: badgeId, beat: now };
+}
+
+/** The record once the list that asked runs it itself, because no badge answered within ACCEPT.
+ *  Null otherwise. */
+export function takeBack(record, listId, now) {
+  if (record?.state !== "queued" || record.by !== listId || record.id !== listId || record.heard) return null;
+  if (now - (Number(record.asked) || 0) < ACCEPT) return null;
+  return { ...record, runner: "list", state: "running", step: "Starting", started: now, beat: now };
+}
+
+/** The stopped record to write when the copy running the job went away (it stopped beating), a
+ *  queued job was never taken, or the record is from before states and says stopped. Null when
+ *  there is nothing to write: no job, this copy's own, still live, or already ended. */
+export function orphaned(record, id, now) {
+  if (!record?.kind) return null;
+  const state = stateOf(record);
+  if (!record.state && state === "stopped") return stop(record, "list", now);
+  if (ENDED.has(state)) return null;
+  if (state === "queued") return now - (Number(record.asked) || 0) >= STALE ? stop(record, "not started", now) : null;
+  if (id && record.id === id) return null;
+  if (now - (Number(record.beat) || Number(record.started) || 0) < STALE) return null;
+  return stop(record, record.runner === "badge" ? "restart" : "list", now);
+}
+
+/** The stopped record a badge writes as it starts, or null. Work is never resumed after a restart:
+ *  a queued job did not start, a badge's job stopped with its copy. A list running the job
+ *  itself is left to it while it beats. */
+export function sweep(record, badgeId, now) {
+  if (!record?.kind) return null;
+  const state = stateOf(record);
+  if (state === "queued") return stop(record, "not started", now);
+  if (state !== "running" || record.id === badgeId) return orphaned(record, badgeId, now);
+  if (record.runner === "badge") return stop(record, "restart", now);
+  return orphaned(record, badgeId, now);
+}
+
+/** True while the job is queued or running and its copy is live: other work waits. */
+export function active(record, now) {
+  if (!record?.kind) return false;
+  const state = stateOf(record);
+  return (state === "queued" || state === "running") && !orphaned(record, null, now);
+}
+
+/** True when a list copy beat within OPEN_STALE. */
+export const listOpen = (open, now) => Boolean(open?.id) && now - (Number(open.beat) || 0) < OPEN_STALE;
+
+const VERB = { update: "Updating", restore: "Restoring", drift: "Preparing the drift space" };
+
+/** "Updating · Writing main.js (3 of 6)". */
+export const stepText = (r) => `${VERB[r.kind] ?? "Updating"} · ${r.step || "Starting"}`;
+
+/** What the selected row shows about single work on mod `name`: { spin, text, tone, close } or
+ *  null. tone is a theme color name. close: the line adds "you can close this list". */
+export function rowView(record, name) {
+  if (!record?.kind || !VERB[record.kind] || record.name !== name) return null;
+  const state = stateOf(record);
+  if (state === "queued" || state === "running") {
+    return { spin: true, text: stepText(record), tone: "accent", close: state === "running" && record.runner === "badge" };
+  }
+  if (state === "failed") return { spin: false, text: String(record.error ?? "It failed"), tone: "blocked", close: false };
+  if (state === "stopped") return { spin: false, text: stoppedText({ ...record, why: record.why ?? "list" }), tone: "blocked", close: false };
+  return null;
+}
+
+/** The badge's tooltip while an update or restore is queued or running, without the click hint.
+ *  Null otherwise. */
+export function badgeTip(record) {
+  if (!record?.kind || (record.kind !== "update" && record.kind !== "restore")) return null;
+  const state = stateOf(record);
+  if (state !== "queued" && state !== "running") return null;
+  const verb = record.kind === "restore" ? "restore" : "update";
+  if (state === "queued" && record.step === WAIT_CHECK) return `Moddr will ${verb} ${record.name} after the check`;
+  return `Moddr is ${verb === "restore" ? "restoring" : "updating"} ${record.name} · ${record.step || "Starting"}`;
+}
+
+/** The notification for single work that ended, or null (a stop, or work still going). */
+export function toast(record) {
+  if (!record?.kind || (record.kind !== "update" && record.kind !== "restore")) return null;
+  const restore = record.kind === "restore";
+  if (record.state === "done") {
+    return { title: `${record.name} ${restore ? "restored" : "updated"}`, body: restore ? "A backup of the replaced files is kept." : "A backup is kept.", level: "info", action: OPEN };
+  }
+  if (record.state === "failed") {
+    return { title: `${record.name} was not ${restore ? "restored" : "updated"}`, body: String(record.error ?? ""), level: "error", action: OPEN };
+  }
+  return null;
+}
