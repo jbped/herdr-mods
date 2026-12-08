@@ -17,7 +17,7 @@
 //
 // Every copy runs in one JS runtime (probed for #128), so a read of moddr.work and a write in the
 // same synchronous block cannot interleave with another copy: the first accept or takeBack wins.
-import { STALE, stoppedText } from "./guard.js";
+import { STALE, beatDue, stoppedText } from "./guard.js";
 
 export const ACCEPT = 5e3; // a queued job no badge took by then goes back to the list
 const OPEN_STALE = 10e3; // a list that has not beaten for this long is closed
@@ -50,10 +50,12 @@ export function accept(record, badgeId, refreshing, now) {
   return { ...record, id: badgeId, runner: "badge", state: "running", step: "Starting", started: now, beat: now };
 }
 
-/** The record a badge writes once when it leaves a queued job for a running check, or null when
- *  there is nothing to write. A heard job is not taken back by the list. */
+/** The record a badge writes when it leaves a queued job for a running check, and every BEAT
+ *  while it waits, or null when there is nothing to write. A heard job is not taken back by the
+ *  list. */
 export function defer(record, badgeId, now) {
-  if (record?.state !== "queued" || (record.step === WAIT_CHECK && record.heard === badgeId)) return null;
+  if (record?.state !== "queued") return null;
+  if (record.step === WAIT_CHECK && record.heard === badgeId && !beatDue(Number(record.beat) || 0, now)) return null;
   return { ...record, step: WAIT_CHECK, heard: badgeId, beat: now };
 }
 
@@ -73,7 +75,7 @@ export function orphaned(record, id, now) {
   const state = stateOf(record);
   if (!record.state && state === "stopped") return stop(record, "list", now);
   if (ENDED.has(state)) return null;
-  if (state === "queued") return now - (Number(record.asked) || 0) >= STALE ? stop(record, "not started", now) : null;
+  if (state === "queued") return now - (Number(record.beat) || Number(record.asked) || 0) >= STALE ? stop(record, "not started", now) : null;
   if (id && record.id === id) return null;
   if (now - (Number(record.beat) || Number(record.started) || 0) < STALE) return null;
   return stop(record, record.runner === "badge" ? "restart" : "list", now);

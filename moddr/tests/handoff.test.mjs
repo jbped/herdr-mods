@@ -1,7 +1,7 @@
 // handoff.js: who runs a job, and what each element shows. node --test moddr/tests/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { STALE } from "../mods/moddr/guard.js";
+import { BEAT, STALE } from "../mods/moddr/guard.js";
 import {
   ACCEPT, WAIT_BADGE, WAIT_CHECK, accept, active, ask, badgeTip, defer, listOpen, orphaned, rowView, stepText, sweep, takeBack, toast,
 } from "../mods/moddr/handoff.js";
@@ -52,6 +52,11 @@ test("defer: a badge waiting for a check says so once, and the list then leaves 
   assert.equal(d.step, WAIT_CHECK);
   assert.equal(d.heard, "B");
   assert.equal(defer(d, "B", now + 2e3), null, "already says so: nothing to write");
+  // A long check: the badge beats the waiting record, so it is not taken for one never started.
+  const d2 = defer(d, "B", now + 1e3 + BEAT);
+  assert.equal(d2.beat, now + 1e3 + BEAT);
+  assert.equal(orphaned(d2, "L", now + STALE + 5e3), null);
+  assert.equal(orphaned(d2, "L", now + 1e3 + BEAT + STALE).why, "not started");
   assert.equal(defer({ ...q, state: "running" }, "B", now), null);
   assert.equal(takeBack(d, "L", now + 10 * ACCEPT), null);
   assert.equal(accept(d, "B", false, now + 9e3).state, "running");
