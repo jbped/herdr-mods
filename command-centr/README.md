@@ -17,17 +17,17 @@ See the open questions, risks and decisions your agents logged for a ticket, and
 - **Search and filters.** `/` lists only the Items whose Code, sentence or Evidence link holds every word you type, and Enter goes to the first. `f` shows all, open, settled or superseded Items, and `u` only unseen ones. `shift-q`, `shift-r`, `shift-o`, `shift-d` and `shift-f` hide or show a type. Escape clears the search, then puts the filters back to the scope's default.
 - **Nothing hidden.** A row it cannot read is shown dimmed with the reason, such as "can't read: status 'pending'".
 - **Three places.** Open it as a dialog over the window, as a tab, or beside the pane you are working in. In a narrow pane the list and the Evidence take turns.
-- **Agent skill.** A `decision` skill tells your agents how to log an Item to a ticket's Register and how to fill a new Register from the ticket's plans, specs and findings.
+- **Agent skill.** A `decision` skill tells your agents how to log an Item to a ticket's Register and how to fill a new Register from the ticket's plans, specs and findings. With your Roots added in Command Centr's Roots screen (`,`), it logs to a home repo's docs folder, the one whose repo the agent works in, and Command Centr opens on the focused space's home, with `2` listing every home's Registers beside the vault's. `o` opens a home's notes in Vaultr on that home's folder, and an edit to `roots.json` shows without a reload. `migrate` moves a ticket's folder from the vault to a home, after a dry run and a byte-for-byte check.
 
 ## Needs
 
 - Herdr on Windows, macOS or Linux. Only Windows has been tested.
 - An Obsidian vault inside your home folder (in Herdr's WSL mode, your Windows home), with Registers in the `decision` skill's format at `<repo>/<ticket-id>-<slug>/decisions.md`. The ticket id is 1 to 6 digits, such as a work item or GitHub issue number.
-- It reads every `decisions.md` in a ticket folder of the vault, and the notes their Evidence links to when you select an Item. It writes only when you settle, reopen, add or supersede an Item: that row of that `decisions.md`, and for a new Item one row added after the table. It keeps what you have seen in the mod's own storage, inside Herdr. When you talk to an agent, it types one line into that agent's terminal with `hc send`. It uses no network.
+- It reads every `decisions.md` in a ticket folder of the vault (and of each Root `roots.json` lists), watches `roots.json` through Herdr's app folder, and the notes their Evidence links to when you select an Item. It writes only when you settle, reopen, add or supersede an Item: that row of that `decisions.md`, and for a new Item one row added after the table. The Roots screen writes `~/.config/herdr-app/roots.json` when you change a Root there, keeping every key it does not know, and runs `git rev-parse` on a repo folder you add. It keeps what you have seen in the mod's own storage, inside Herdr. When you talk to an agent, it types one line into that agent's terminal with `hc send`. It uses no network.
 - `o` opens notes in the Vaultr mod, when it is installed. On a web link it runs the system's opener (`rundll32.exe`, `open` or `xdg-open`).
-- It uses Vaultr's vault when Vaultr is set up, else it asks for the folder once.
+- It uses Vaultr's vault when Vaultr is set up, else you add your docs folder in the Roots screen (`,`). The vault alone is all it needs. To keep some tickets' Registers in home repos instead, add each home repo's docs folder and the repos it covers in the Roots screen, which writes `~/.config/herdr-app/roots.json` with the vault as the fallback. Command Centr then lists every Root's Registers.
 - It binds `ctrl-shift-s`. Check that your `keys.json` does not already use it.
-- The `decision` skill needs Node and a clone of this repo, and writes only `decisions.md` files in the vault.
+- The `decision` skill needs Node and a clone of this repo, and writes only `decisions.md` files in the vault or the Roots `roots.json` lists, except `migrate`, which copies a ticket folder into a Home root and, on your go, deletes the vault's copy. Under WSL it asks `cmd.exe` for your Windows home to find `roots.json`.
 
 ## Install
 
@@ -46,7 +46,7 @@ Or by hand:
 
 ## Use
 
-Press `ctrl-shift-s`. Without a vault, press `v` and pick your vault folder. Click a row to select it and read its Evidence, right-click it for its menu, click a ticket heading to fold it, and a header chip to change the scope or a filter. Every hint in the footer can be clicked and does what its key does. `?` lists every key.
+Press `ctrl-shift-s`. Without a vault, press `,`, then `n`, and pick the docs folder your decisions live in. Click a row to select it and read its Evidence, right-click it for its menu, click a ticket heading to fold it, and a header chip to change the scope or a filter. Every hint in the footer can be clicked and does what its key does. `?` lists every key.
 
 | Key | Action |
 |---|---|
@@ -60,12 +60,14 @@ Press `ctrl-shift-s`. Without a vault, press `v` and pick your vault folder. Cli
 | `x` | supersede the Item |
 | `t` | talk to an agent about the Item (`tab` picks the agent) |
 | `o` | open the Evidence in Vaultr or the browser |
+| `1` / `2` | the focused space's Root / every Root (with a `roots.json` of two or more) |
 | `a` | this ticket / all tickets |
 | `f` | all, open, settled, superseded |
 | `u` | only unseen Items |
 | `m` / `M` | mark the Item / every shown Item seen |
 | `shift-q` `r` `o` `d` `f` | hide or show a type |
+| `,` | the Roots screen: add, rename or remove Roots, pick the fallback, add a home's repos |
 | `?` | every key |
 | `escape` | close the menu or ask, leave the Evidence, clear the search, reset the filters, then close |
 
-Every key, the tab and pane commands, how a ticket is found, how Evidence links resolve, the agent skill's command and the limits: [`mods/command-centr/README.md`](mods/command-centr/README.md).
+Every key, the tab and pane commands, how a ticket is found, how Evidence links resolve, `roots.json` and the Roots screen, the agent skill's command and the limits: [`mods/command-centr/README.md`](mods/command-centr/README.md).

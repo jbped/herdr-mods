@@ -122,6 +122,14 @@ test("registerPlace finds the ticket and repo from a path, and refuses other fol
   assert.equal(registerPlace("C:/v/sample-repo/51234-Upper/decisions.md"), null);
 });
 
+test("a flat Root's Register takes its repo from front matter repo:, else none", () => {
+  const path = "C:/dev/home-a/docs/12-other-short/decisions.md";
+  assert.deepEqual(registerPlace(path, "flat"), { ticket: "12", repo: null, folder: "12-other-short" });
+  assert.equal(parse("---\nticket: 12\nrepo: repo-b\n---\n" + HEAD.slice(HEAD.indexOf("#")), path, "flat").repo, "repo-b");
+  assert.equal(parse(HEAD, path, "flat").repo, null);
+  assert.equal(parse(HEAD, path).repo, "docs");
+});
+
 // Q44: one rule for a ticket folder, shared by the mod and the decision skill.
 test("a ticket folder is 1 to 6 digits without a leading zero, then a hyphen; a date folder is not one", () => {
   const id = (name) => TICKET_FOLDER.exec(name)?.[1] ?? null;

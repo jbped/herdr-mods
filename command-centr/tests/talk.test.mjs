@@ -68,3 +68,22 @@ test("the agent list puts the ticket's agents first", () => {
   assert.deepEqual(g.map((x) => [x.label, x.agents.map((a) => a.address)]), [["In 51234 spaces", ["t2", "t1"]], ["Other agents", ["t3"]]]);
   assert.deepEqual(targetGroups([agent("t3", null, 1)], "51234").map((x) => x.label), ["Other agents"]);
 });
+
+// 17 (#96): the agent list groups by the Item's Root and ticket. Agents' tickets come from spaceNames,
+// as main.js's talkAgents gives them.
+test("17: an agent in repo-a's outside worktree is in 51236's spaces; one on 51236 in another Root is not", async () => {
+  const { spaceNames } = await import("../mods/command-centr/scope.js");
+  const { parseRoots, pathKey } = await import("../mods/command-centr/roots.js");
+  const FX = "C:/fx";
+  const roots = parseRoots(readFileSync(new URL("./fixture/roots/roots.json", import.meta.url), "utf8").replaceAll("__DIR__", FX)).roots;
+  const rel = "home-a/docs/51236-flat-ticket/decisions.md";
+  const reg = { ...parse(readFileSync(new URL(`./fixture/roots/${rel}`, import.meta.url), "utf8"), `${FX}/${rel}`, "flat"), root: "home-a", layout: "flat" };
+  const other = { ...reg, root: "home-b", path: `${FX}/home-b/docs/51236-x/decisions.md` };
+  const regs = [reg, other];
+  const tops = new Map([[pathKey(`${FX}/wt-a`), `${FX}/repo-a`]]);
+  const spaces = { s1: { branch: "51236-x", folder: `${FX}/wt-a` }, s2: { branch: "51236-x", folder: `${FX}/home-b` } };
+  const agents = [{ address: "a1", space: "s1", seq: 1 }, { address: "a2", space: "s2", seq: 2 }]
+    .map((a) => ({ ...a, ticket: spaceNames(spaces[a.space], [], regs, reg, roots, tops) ? reg.ticket : null }));
+  assert.deepEqual(targetGroups(agents, "51236").map((g) => [g.label, g.agents.map((a) => a.address)]),
+    [["In 51236 spaces", ["a1"]], ["Other agents", ["a2"]]]);
+});

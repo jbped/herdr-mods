@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync, symlinkSync, renameSync } from "node:fs";
+import { realpathSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync, symlinkSync, renameSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { oneWrite, main } from "../skill/decision.mjs";
 import { parse } from "../mods/command-centr/register.js";
@@ -701,4 +701,424 @@ test("case 8: scan lists the register-less ticket folder and not the one with a 
   assert.deepEqual(o.folders, [{ folder: "sample-repo/51235-sample-no-register", docs: 3, newest: modified(dir) }]);
   assert.equal(run(dir, "--ticket", "51235", "backfill", ITEMS, "--write").code, 0);
   assert.equal(run(dir, "scan").out, "every ticket folder has a Register\n");
+});
+
+// --- Home roots (#94), tests 4 to 11: the command over roots.json, on a temp copy of fixture/roots. ---
+
+const ROOTS_FIXTURE = fileURLToPath(new URL("./fixture/roots", import.meta.url));
+const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "ignore" });
+
+// The fixture in a temp folder: today's vault fixture under vault/docs, roots.json naming the temp folder,
+// repo-a, repo-b and repo-c as git repos, and wt-a, a worktree of repo-a outside it on branch 51236-x.
+function roots(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "decision-roots-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(ROOTS_FIXTURE, dir, { recursive: true });
+  cpSync(FIXTURE, join(dir, "vault", "docs"), { recursive: true });
+  writeFileSync(join(dir, "roots.json"), readFileSync(join(ROOTS_FIXTURE, "roots.json"), "utf8").replaceAll("__DIR__", dir));
+  for (const repo of ["repo-a", "repo-b", "repo-c"]) {
+    git("init", "-q", "-b", "main", join(dir, repo));
+    git("-C", join(dir, repo), "commit", "-q", "--allow-empty", "-m", "x");
+  }
+  git("-C", join(dir, "repo-a"), "worktree", "add", "-q", "-b", "51236-x", join(dir, "wt-a"));
+  return dir;
+}
+
+// Runs the command in cwd with roots.json looked for only where env says: HOME is an empty folder, and
+// neither WSL nor HERDR_APP_HOME leads to the person's own file. -> { code, out, err }
+function rootsRun(dir, cwd, args, env = {}) {
+  const e = { ...process.env, HOME: join(dir, "no-home"), USERPROFILE: join(dir, "no-home") };
+  delete e.WSL_DISTRO_NAME;
+  delete e.HERDR_APP_HOME;
+  Object.assign(e, env);
+  try {
+    return { code: 0, out: execFileSync(process.execPath, [CMD, ...args], { cwd, env: e, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }), err: "" };
+  } catch (x) {
+    return { code: x.status, out: x.stdout, err: x.stderr };
+  }
+}
+const withRoots = (dir, cwd, ...args) => rootsRun(dir, cwd, ["--roots", join(dir, "roots.json"), ...args]);
+const docsOf = (dir) => ["vault/docs", "home-a/docs", "home-b/docs"].map((d) => snapshot(join(dir, d)));
+const URL_EV = ["--evidence", "https://example.com/e"];
+const esc = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+
+test("roots 4: add from repo-a writes to home-a, with repo: on a new Register; the outside worktree picks the same", (t) => {
+  const dir = roots(t);
+  const reg = join(dir, "home-a", "docs", "51238-no-register", "decisions.md");
+  const r = withRoots(dir, join(dir, "repo-a"), "--ticket", "51238", "add", "Q", "Which repo owns the flag?", ...URL_EV);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readFileSync(reg, "utf8"), `---\nticket: 51238\ntype: decisions\nrepo: repo-a\n---\n# 51238 decisions\n| Code | Status | Date | Decision and why | Evidence |\n|---|---|---|---|---|\n| Q1 | open | ${today} | Which repo owns the flag? | https://example.com/e |\n`);
+  assert.match(r.out, new RegExp(`added Q1 to ${esc(reg)} \\(root home-a, step 2: covers ${esc(join(dir, "repo-a"))}\\)`));
+  // The worktree outside repo-a matches by its common dir.
+  const wt = withRoots(dir, join(dir, "wt-a"), "--ticket", "51238", "find");
+  assert.equal(wt.out, `${reg} (root home-a, step 2: covers ${join(dir, "repo-a")})\n`);
+  // Its branch names 51236, which home-a holds: add appends to that Register.
+  const before = readFileSync(join(dir, "home-a", "docs", "51236-flat-ticket", "decisions.md"), "utf8");
+  assert.equal(rootsRun(dir, join(dir, "wt-a"), ["add", "D", "Keep one Register.", ...URL_EV], { HERDR_APP_HOME: dir }).code, 0);
+  assert.equal(readFileSync(join(dir, "home-a", "docs", "51236-flat-ticket", "decisions.md"), "utf8"), before + `| D2 | settled | ${today} | Keep one Register. | https://example.com/e |\n`);
+});
+
+test("roots 5: add from home-a itself picks home-a at step 1", (t) => {
+  const dir = roots(t);
+  const r = withRoots(dir, join(dir, "home-a", "docs", "51236-flat-ticket"), "--ticket", "51236", "add", "F", "Step 1 picks the home.", ...URL_EV);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /\(root home-a, step 1: home .*home-a\)/);
+});
+
+test("roots 6: add from repo-b, which two homes cover, exits 2 naming both; --root picks one", (t) => {
+  const dir = roots(t);
+  const before = docsOf(dir);
+  const r = withRoots(dir, join(dir, "repo-b"), "--ticket", "51236", "add", "Q", "Which home?", ...URL_EV);
+  assert.equal(r.code, 2);
+  assert.match(r.err, /matches 2 Roots at step 2: home-a \(.*\), home-b \(.*\)\. Ask the person which Root, then pass --root <name>\./);
+  assert.deepEqual(docsOf(dir), before);
+  const ok = withRoots(dir, join(dir, "repo-b"), "--root", "home-a", "--ticket", "51236", "add", "Q", "Which home?", ...URL_EV);
+  assert.equal(ok.code, 0, ok.err);
+  assert.match(ok.out, /\(root home-a, --root\)/);
+  assert.equal(withRoots(dir, join(dir, "repo-b"), "--root", "nope", "find").code, 1);
+});
+
+test("roots 7: add for a ticket another home holds exits 2 (D7) and writes nothing", (t) => {
+  const dir = roots(t);
+  const before = docsOf(dir);
+  const r = withRoots(dir, join(dir, "repo-a"), "--ticket", "51237", "add", "Q", "Here?", ...URL_EV);
+  assert.equal(r.code, 2);
+  assert.match(r.err, /^Ticket 51237 already lives in home-b \(.*51237-b-ticket\), and this place picks home-a \(step 2: covers .*repo-a\)\. Ask the person which Root keeps it, then pass --root <name>\./);
+  assert.deepEqual(docsOf(dir), before);
+});
+
+test("roots 8: a short id counts in a flat Root only by its repo: (D6)", (t) => {
+  const dir = roots(t);
+  // From repo-a: home-a's 12 is repo-b's and the vault's is sample-repo's, so neither counts.
+  const r = withRoots(dir, join(dir, "repo-a"), "--ticket", "12", "find");
+  assert.equal(r.code, 2);
+  assert.match(r.err, /an id of 1 to 3 digits counts only for the git repo here \(repo-a\)/);
+  assert.match(r.err, new RegExp(`\nhome-a  repo-b  ${esc(join(dir, "home-a", "docs", "12-other-short"))}\n`));
+  assert.match(r.err, new RegExp(`\nvault  sample-repo  ${esc(join(dir, "vault", "docs", "sample-repo", "12-short-id"))}\n`));
+  // From repo-b, with --root home-a: its repo: matches.
+  const b = withRoots(dir, join(dir, "repo-b"), "--root", "home-a", "--ticket", "12", "find");
+  assert.equal(b.out, `${join(dir, "home-a", "docs", "12-other-short", "decisions.md")} (root home-a, --root)\n`);
+  // --repo matches front matter repo: in a flat Root, from anywhere.
+  assert.equal(withRoots(dir, join(dir, "repo-a"), "--root", "home-a", "--repo", "repo-b", "--ticket", "12", "find").code, 0);
+  // A short id never counts at step 3: from no repo, the fallback's repo rule applies.
+  assert.equal(withRoots(dir, dir, "--ticket", "12", "find").code, 2);
+  // Two short-id folders with no repo: to tell them apart: exit 2 with both.
+  mkdirSync(join(dir, "home-a", "docs", "14-one"));
+  mkdirSync(join(dir, "home-a", "docs", "14-two"));
+  const two = withRoots(dir, join(dir, "repo-a"), "--ticket", "14", "find");
+  assert.equal(two.code, 2);
+  assert.match(two.err, /14-one\n.*14-two\n$/);
+  // One such folder with no repo: counts.
+  rmSync(join(dir, "home-a", "docs", "14-two"), { recursive: true });
+  assert.equal(withRoots(dir, join(dir, "repo-a"), "--ticket", "14", "find").out, `none ${join(dir, "home-a", "docs", "14-one")} (root home-a, step 2: covers ${join(dir, "repo-a")})\n`);
+});
+
+test("roots 9: --vault works as before; with --roots it exits 1; no roots.json exits 1 naming the path", async (t) => {
+  const dir = roots(t);
+  const docs = join(dir, "vault", "docs");
+  assert.equal(rootsRun(dir, join(dir, "repo-a"), ["--vault", docs, "--ticket", "51234", "find"]).out, `${join(docs, SAMPLE)}\n`);
+  assert.deepEqual(JSON.parse(rootsRun(dir, dir, ["--vault", docs, "--ticket", "51234", "--json", "find"]).out),
+    { ok: true, action: "find", path: join(docs, SAMPLE), folder: dirname(join(docs, SAMPLE)) });
+  const both = rootsRun(dir, dir, ["--vault", docs, "--roots", join(dir, "roots.json"), "find"]);
+  assert.equal(both.code, 1);
+  assert.match(both.err, /--vault and --roots/);
+  // In process, as Linux outside WSL, so the person's own Windows home is never looked at.
+  const home = join(dir, "no-home");
+  await assert.rejects(main(["--ticket", "51234", "find"], dir, null, { HOME: home }, "linux"),
+    { code: 1, message: `No roots.json at ${join(home, ".config", "herdr-app", "roots.json")}. Pass --vault <path>, or add your Roots in Command Centr (Roots, \`,\`).` });
+  // HERDR_APP_HOME comes first; one without roots.json is passed over.
+  await assert.rejects(main(["find"], dir, null, { HOME: home, HERDR_APP_HOME: join(dir, "vault") }, "linux"), { code: 1, message: /no-home/ });
+  // HERDR_APP_HOME leads to the fixture's roots.json.
+  assert.equal(rootsRun(dir, dir, ["--ticket", "51234", "find"], { HERDR_APP_HOME: dir }).code, 0);
+  // An invalid roots.json exits 1 with its line and column.
+  writeFileSync(join(dir, "roots.json"), '{\n  "roots": [,]\n}\n');
+  const bad = withRoots(dir, dir, "--ticket", "51234", "find");
+  assert.equal(bad.code, 1);
+  assert.equal(bad.err, `${join(dir, "roots.json")}:2:13: unexpected ",". Fix roots.json, or pass --vault <path>.\n`);
+});
+
+test("roots 10: roots prints every Root and the pick with its step; find --json names the Root, step and migrate note", (t) => {
+  const dir = roots(t);
+  const r = withRoots(dir, join(dir, "repo-a"), "roots");
+  assert.equal(r.code, 0, r.err);
+  const lines = r.out.trimEnd().split("\n");
+  assert.equal(lines[0], `roots.json: ${join(dir, "roots.json")}`);
+  assert.equal(lines[1], `vault   by repo  fallback  ${join(dir, "vault", "docs")}`);
+  assert.ok(lines.includes(`home-a  flat               ${join(dir, "home-a", "docs")}`), r.out);
+  assert.ok(lines.includes(`        covers  ${join(dir, "repo-b")}`));
+  assert.ok(lines.some((l) => /^warning: .*repo-b is listed by home-a and home-b$/.test(l)));
+  assert.equal(lines.at(-1), `here (no ticket: step 3 needs one): home-a, step 2: covers ${join(dir, "repo-a")}`);
+  assert.match(withRoots(dir, join(dir, "repo-b"), "roots").out, /here .*: a tie at step 2 between home-a and home-b/);
+  assert.match(withRoots(dir, join(dir, "wt-a"), "roots").out, /here for ticket 51236: home-a, step 2/);
+  const j = JSON.parse(withRoots(dir, join(dir, "repo-a"), "--json", "roots").out);
+  assert.deepEqual(j.roots.map((x) => x.name), ["vault", "home-a", "home-b"]);
+  assert.deepEqual([j.pick.root, j.pick.step], ["home-a", 2]);
+  // 51234 lives only in the vault: from repo-a it stays there, with the migrate note.
+  const f = JSON.parse(withRoots(dir, join(dir, "repo-a"), "--ticket", "51234", "--json", "find").out);
+  assert.deepEqual({ root: f.root, step: f.step, layout: f.layout, register: f.register, note: f.note },
+    { root: "vault", step: 4, layout: "repo", register: join(dir, "vault", "docs", SAMPLE), note: "in vault, not home-a: migrate" });
+  // From no repo, home-a holds 51236 at step 3.
+  const s3 = JSON.parse(withRoots(dir, dir, "--ticket", "51236", "--json", "find").out);
+  assert.deepEqual([s3.root, s3.step, s3.layout], ["home-a", 3, "flat"]);
+});
+
+test("roots 11: scan walks every Root by its layout, each line starting with the Root", (t) => {
+  const dir = roots(t);
+  const r = withRoots(dir, dir, "scan");
+  assert.equal(r.code, 0, r.err);
+  const lines = r.out.trimEnd().split("\n");
+  assert.equal(lines.length, 2, r.out);
+  assert.ok(lines.some((l) => /^home-a  51238-no-register\s+1 doc \s+\d{4}-\d{2}-\d{2}$/.test(l)), r.out);
+  assert.ok(lines.some((l) => /^vault   sample-repo\/51235-sample-no-register\s+3 docs\s+\d{4}-\d{2}-\d{2}$/.test(l)), r.out);
+  const one = JSON.parse(withRoots(dir, dir, "--root", "home-a", "--json", "scan").out);
+  assert.deepEqual(one.folders.map((f) => [f.root, f.folder, f.docs]), [["home-a", "51238-no-register", 1]]);
+});
+
+// --- Home roots (#98), tests 12 to 15: migrate a ticket folder from the vault to a Home root. ---
+
+const SRC = (dir) => join(dir, "vault", "docs", "sample-repo", "51234-sample-duplicate-check");
+const DST = (dir) => join(dir, "home-a", "docs", "51234-sample-duplicate-check");
+// Every byte below dir, as Buffers, to compare before and after.
+function bytes(dir) {
+  const out = {};
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) { out[p + "/"] = null; walk(p); } else out[p] = readFileSync(p);
+    }
+  };
+  walk(dir);
+  return out;
+}
+// The fixture with 51234's Register given one link outside its folder and one that resolves nowhere.
+function migrateRoots(t) {
+  const dir = roots(t);
+  const reg = join(SRC(dir), "decisions.md");
+  writeFileSync(reg, readFileSync(reg, "utf8")
+    + "| F2 | settled | 2026-11-24 | The links note points back here. | [[links-in]] |\n"
+    + "| F3 | settled | 2026-11-24 | A note that was never written. | [[never-written#Gone]] |\n");
+  return dir;
+}
+const mig = (dir, ...args) => withRoots(dir, dir, "migrate", "51234", "--to", "home-a", ...args);
+const withRepo = (text) => text.replace("type: decisions\n", "type: decisions\nrepo: sample-repo\n");
+
+test("migrate 12: the dry run changes no byte anywhere and lists files, ok, outside, missing and inbound links", (t) => {
+  const dir = migrateRoots(t);
+  const before = bytes(dir);
+  const r = mig(dir);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(bytes(dir), before);
+  const lines = r.out.trimEnd().split("\n");
+  assert.equal(lines[0], "migrate 51234 from vault to home-a: dry run, nothing written");
+  assert.ok(lines.includes(`source   ${SRC(dir)}`), r.out);
+  assert.ok(lines.includes(`target   ${DST(dir)}  (new)`), r.out);
+  assert.ok(lines.some((l) => /^file     decisions\.md\s+\d+ bytes$/.test(l)), r.out);
+  assert.ok(lines.some((l) => /^file     specs\/sample-spec\.md\s+\d+ bytes$/.test(l)), r.out);
+  assert.ok(lines.some((l) => /^ok       D1, D2, D3, D5, D8\s+\[\[sample-spec#Implementation Decisions\]\]$/.test(l)), r.out);
+  assert.ok(lines.some((l) => /^outside  F2\s+\[\[links-in\]\]  docs\/notes\/links-in\.md$/.test(l)), r.out);
+  assert.ok(lines.some((l) => /^missing  F3\s+\[\[never-written#Gone\]\]$/.test(l)), r.out);
+  assert.ok(lines.includes("inbound  docs/notes/links-in.md  [[sample-spec#Further Notes]]"), r.out);
+  assert.ok(lines.includes("inbound  docs/notes/links-in.md  [the findings](../sample-repo/51234-sample-duplicate-check/findings/sample-findings.md)"), r.out);
+  assert.ok(lines.includes("front    decisions.md gains \"repo: sample-repo\""), r.out);
+  assert.match(lines.at(-2), /^3 files, \d+ bytes\. Links: \d+ ok, 1 outside, 1 missing\. 2 inbound links from outside the folder will not follow it \(R1\)\.$/);
+  assert.equal(lines.at(-1), "Add --write to copy. The vault copy stays until --delete-source.");
+  const j = JSON.parse(mig(dir, "--json").out);
+  assert.deepEqual([j.action, j.mode, j.state, j.repo, j.files.length, j.inbound.length], ["migrate", "dry", "new", "sample-repo", 3, 2]);
+  // --to must be a Home root, and a vault folder whose id another target folder holds is refused.
+  assert.equal(withRoots(dir, dir, "migrate", "51234", "--to", "vault").code, 1);
+  mkdirSync(join(dir, "home-a", "docs", "51234-other-name"));
+  const clash = mig(dir, "--write");
+  assert.equal(clash.code, 1);
+  assert.match(clash.err, /51234-other-name/);
+  assert.equal(existsSync(DST(dir)), false);
+});
+
+test("migrate 13: --write copies, adds only the repo: line to the Register, and reports verified; the source is untouched", (t) => {
+  const dir = migrateRoots(t);
+  const src = bytes(SRC(dir));
+  const vault = bytes(join(dir, "vault"));
+  const r = mig(dir, "--write");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, new RegExp(`^copied and verified: 3 files, \\d+ bytes in ${esc(DST(dir))}\n`, "m"));
+  assert.deepEqual(bytes(join(dir, "vault")), vault);
+  for (const [p, b] of Object.entries(src)) {
+    const to = DST(dir) + p.slice(SRC(dir).length);
+    if (b == null) { assert.ok(statSync(to).isDirectory()); continue; }
+    const want = p.endsWith("decisions.md") ? Buffer.from(withRepo(b.toString("utf8"))) : b;
+    assert.deepEqual(readFileSync(to), want, to);
+  }
+  assert.equal(Object.keys(bytes(DST(dir))).length, Object.keys(src).length);
+  // The copy's Register is found in home-a with its repo:.
+  const f = JSON.parse(withRoots(dir, join(dir, "repo-a"), "--root", "home-a", "--repo", "sample-repo", "--ticket", "51234", "--json", "find").out);
+  assert.equal(f.path, join(DST(dir), "decisions.md"));
+});
+
+test("migrate 14: a rerun --write is already copied and verified; a target with one file changed exits 1 and writes nothing", (t) => {
+  const dir = migrateRoots(t);
+  assert.equal(mig(dir, "--write").code, 0);
+  const again = mig(dir, "--write");
+  assert.equal(again.code, 0, again.err);
+  assert.match(again.out, /^already copied and verified: 3 files/m);
+  // An interrupted copy (one file missing) is finished by the rerun.
+  rmSync(join(DST(dir), "specs", "sample-spec.md"));
+  const finish = mig(dir, "--write");
+  assert.equal(finish.code, 0, finish.err);
+  assert.match(finish.out, /^copied and verified: 3 files/m);
+  // One file changed in the target: exit 1, nothing written anywhere.
+  writeFileSync(join(DST(dir), "findings", "sample-findings.md"), "changed\n");
+  rmSync(join(DST(dir), "specs", "sample-spec.md"));
+  const before = bytes(dir);
+  const changed = mig(dir, "--write");
+  assert.equal(changed.code, 1);
+  assert.match(changed.err, /findings\/sample-findings\.md/);
+  assert.deepEqual(bytes(dir), before);
+  assert.match(mig(dir).out, /^target   .*  \(exists and differs\)$/m);
+});
+
+test("migrate 15: --delete-source deletes only after the read-back; a corrupted target exits 3 and keeps the source; a rerun is already moved", (t) => {
+  const dir = migrateRoots(t);
+  // Before any copy: the read-back fails, nothing is deleted.
+  const early = mig(dir, "--delete-source");
+  assert.equal(early.code, 3);
+  assert.ok(existsSync(SRC(dir)));
+  assert.equal(mig(dir, "--write").code, 0);
+  // A target file corrupted before the delete: exit 3, the source stays.
+  const spec = join(DST(dir), "specs", "sample-spec.md");
+  const good = readFileSync(spec);
+  writeFileSync(spec, Buffer.concat([good, Buffer.from(" ")]));
+  const bad = mig(dir, "--delete-source");
+  assert.equal(bad.code, 3);
+  assert.match(bad.err, /specs\/sample-spec\.md/);
+  assert.match(bad.err, /Nothing was deleted\./);
+  assert.ok(existsSync(SRC(dir)));
+  writeFileSync(spec, good);
+  const notes = bytes(join(dir, "vault", "docs", "notes"));
+  const del = mig(dir, "--delete-source");
+  assert.equal(del.code, 0, del.err);
+  assert.match(del.out, new RegExp(`^verified and deleted ${esc(SRC(dir))}`, "m"));
+  assert.equal(existsSync(SRC(dir)), false);
+  assert.ok(existsSync(join(DST(dir), "decisions.md")));
+  // No note outside the ticket folder was edited.
+  assert.deepEqual(bytes(join(dir, "vault", "docs", "notes")), notes);
+  const rerun = mig(dir, "--delete-source");
+  assert.equal(rerun.code, 0, rerun.err);
+  assert.match(rerun.out, new RegExp(`^already moved: ${esc(DST(dir))}`, "m"));
+  // The ticket now resolves to home-a from no repo (step 3).
+  assert.equal(JSON.parse(withRoots(dir, dir, "--ticket", "51234", "--json", "find").out).root, "home-a");
+});
+
+test("migrate: links below the folder are not followed and are listed as skipped; --write and --delete-source together exit 1", (t) => {
+  const dir = migrateRoots(t);
+  symlinkSync(join(dir, "vault", "docs", "notes"), join(SRC(dir), "linked-notes"));
+  const r = mig(dir);
+  assert.match(r.out, /^skipped  linked-notes  \(a link, not followed\)$/m);
+  assert.equal(mig(dir, "--write").code, 0);
+  assert.equal(existsSync(join(DST(dir), "linked-notes")), false);
+  assert.equal(mig(dir, "--write", "--delete-source").code, 1);
+  assert.equal(withRoots(dir, dir, "migrate", "51234").code, 1);
+});
+
+test("D10: --delete-source exits 1 while the folder holds a skipped link, naming it, and deletes nothing; the dry run says so", (t) => {
+  const dir = migrateRoots(t);
+  symlinkSync(join(dir, "vault", "docs", "notes"), join(SRC(dir), "linked-notes"));
+  assert.equal(mig(dir).out.trimEnd().split("\n").at(-1),
+    "Add --write to copy. The vault copy stays: --delete-source refuses while the folder holds 1 skipped link (D10).");
+  assert.equal(mig(dir, "--write").code, 0);
+  // bytes() would follow the link, so the source is checked without it.
+  const reg = readFileSync(join(SRC(dir), "decisions.md"));
+  const home = bytes(join(dir, "home-a"));
+  const del = mig(dir, "--delete-source");
+  assert.equal(del.code, 1);
+  assert.match(del.err, /holds 1 link that migrate does not copy:\nlinked-notes\nNothing was deleted\./);
+  assert.deepEqual(readFileSync(join(SRC(dir), "decisions.md")), reg);
+  assert.ok(lstatSync(join(SRC(dir), "linked-notes")).isSymbolicLink());
+  assert.deepEqual(bytes(join(dir, "home-a")), home);
+  // With the link removed by hand, the delete goes ahead.
+  rmSync(join(SRC(dir), "linked-notes"));
+  assert.equal(mig(dir, "--delete-source").code, 0);
+  assert.equal(existsSync(SRC(dir)), false);
+});
+
+test("Q68: a short id stops the dry run, --write and --delete-source when the Home root has a folder with that id and no repo:", (t) => {
+  const dir = roots(t);
+  const other = join(dir, "home-a", "docs", "12-other-short", "decisions.md");
+  const short = (...args) => withRoots(dir, dir, "--repo", "sample-repo", "migrate", "12", "--to", "home-a", ...args);
+  // 12-other-short has repo: repo-b, so it is told apart: the copy goes ahead.
+  assert.equal(short().code, 0, short().err);
+  assert.equal(short("--write").code, 0);
+  // Its repo: line removed: every run stops and changes nothing.
+  writeFileSync(other, readFileSync(other, "utf8").replace("repo: repo-b\n", ""));
+  const before = bytes(dir);
+  for (const mode of [[], ["--write"], ["--delete-source"]]) {
+    const r = short(...mode);
+    assert.equal(r.code, 1, `${mode}: ${r.err}`);
+    assert.match(r.err, /home-a already has a folder for 12 with repo: sample-repo or no repo:/, `${mode}`);
+    assert.match(r.err, /12-other-short  \(no repo:\)/, `${mode}`);
+  }
+  assert.deepEqual(bytes(dir), before);
+});
+
+test("F2: without --repo, a short id whose vault folder is in another repo folder exits 2 in the dry run, --write and --delete-source", (t) => {
+  const dir = roots(t);
+  const other = join(dir, "home-a", "docs", "12-other-short", "decisions.md");
+  const short = (...args) => withRoots(dir, dir, "migrate", "12", "--to", "home-a", ...args);
+  // home-a's 12-other-short with repo: repo-b, then with none: neither is a copy of the vault's 12.
+  for (const strip of [false, true]) {
+    if (strip) writeFileSync(other, readFileSync(other, "utf8").replace("repo: repo-b\n", ""));
+    const before = bytes(dir);
+    for (const mode of [[], ["--write"], ["--delete-source"]]) {
+      const r = short(...mode);
+      assert.equal(r.code, 2, `${strip} ${mode}: ${r.out}${r.err}`);
+      assert.match(r.err, /pass --repo <name>/, `${mode}`);
+      assert.doesNotMatch(r.out, /already moved/, `${mode}`);
+    }
+    assert.deepEqual(bytes(dir), before);
+  }
+});
+
+test("Q71: migrate fills an empty repo: line in the copied Register, and the dry run says so", (t) => {
+  const dir = migrateRoots(t);
+  const reg = join(SRC(dir), "decisions.md");
+  writeFileSync(reg, readFileSync(reg, "utf8").replace("type: decisions\n", "type: decisions\r\nrepo:\r\n"));
+  const src = readFileSync(reg, "utf8");
+  assert.ok(mig(dir).out.includes("front    decisions.md's empty repo: becomes \"repo: sample-repo\""), mig(dir).out);
+  const r = mig(dir, "--write");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readFileSync(join(DST(dir), "decisions.md"), "utf8"), src.replace("repo:\r\n", "repo: sample-repo\r\n"));
+  assert.equal(mig(dir, "--delete-source").code, 0);
+});
+
+test("migrate --write: 300 random folder trees read back byte for byte, the Register aside", async (t) => {
+  const dir = roots(t);
+  let seed = 98;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const CHARS = ["a", "Z", "0", " ", ".", "-", "_", "é", "ß", "日", "😀", "#", "[", "]", "(", ")", "'", "%"];
+  const name = () => {
+    let s = "";
+    for (let n = 1 + rnd(8); n > 0; n--) s += CHARS[rnd(CHARS.length)];
+    return s === "." || s === ".." || s.endsWith(".") || s.endsWith(" ") ? `${s}x` : s;
+  };
+  const env = { HOME: join(dir, "no-home") };
+  for (let c = 0; c < 300; c++) {
+    const id = String(100000 + c);
+    const src = join(dir, "vault", "docs", "sample-repo", `${id}-random`);
+    mkdirSync(src);
+    const make = (d, depth) => {
+      for (let n = rnd(4); n > 0; n--) {
+        const p = join(d, name());
+        if (existsSync(p)) continue;
+        if (depth < 3 && rnd(3) === 0) { mkdirSync(p); make(p, depth + 1); }
+        else writeFileSync(p, Buffer.from(Array.from({ length: rnd(3) === 0 ? 0 : rnd(200) }, () => rnd(256))));
+      }
+    };
+    make(src, 0);
+    const before = bytes(src);
+    const r = await main(["--roots", join(dir, "roots.json"), "migrate", id, "--to", "home-a", "--write"], dir, null, env, "linux");
+    assert.match(r.lines.at(-2), /^copied and verified/, `case ${c}`);
+    const dst = join(dir, "home-a", "docs", `${id}-random`);
+    const after = bytes(dst);
+    assert.deepEqual(Object.keys(after).map((p) => p.slice(dst.length)).sort(), Object.keys(before).map((p) => p.slice(src.length)).sort(), `case ${c}`);
+    for (const [p, b] of Object.entries(before)) assert.deepEqual(after[dst + p.slice(src.length)], b, `case ${c}: ${p}`);
+    assert.deepEqual(bytes(src), before, `case ${c}: the source changed`);
+  }
 });
