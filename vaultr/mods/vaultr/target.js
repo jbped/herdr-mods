@@ -9,11 +9,20 @@ const MD = /\.md$/i;
 const SUFFIX = /(?::\d+(?:[:-]\d+)?|#L\d+(?:-L?\d+)?)$/;
 const wslMode = (env) => env.platform === "windows" && Boolean(env.wsl);
 
+// The root of a path in form()'s form. Windows mode: "C:/", "//host/share/" or "/". WSL mode: a
+// "//" is a root only as "//wsl.localhost/<distro>/" or "//wsl$/<distro>/" (another distro), any
+// other leading "//" is "/", as in Linux. Elsewhere "/".
+const ROOT = {
+  windows: /^(?:[A-Za-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/,
+  wsl: /^(?:\/\/(?:wsl\.localhost|wsl\$)\/[^/]+\/?|\/)/i,
+  other: /^\//,
+};
+const rootOf = (env) => ROOT[wslMode(env) ? "wsl" : env.platform === "windows" ? "windows" : "other"];
+
 // "." and ".." segments taken out, and empty ones: Herdr joins a relative link ("./a.md",
-// "../v/a.md") to the terminal's folder as it is. The root ("C:/", "//host/share", "/") stays, and
-// ".." never climbs above it.
-function collapse(p) {
-  const root = /^(?:[A-Za-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/.exec(p)?.[0] ?? "";
+// "../v/a.md") to the terminal's folder as it is. The root stays, and ".." never climbs above it.
+function collapse(env, p) {
+  const root = rootOf(env).exec(p)?.[0] ?? "";
   const out = [];
   for (const seg of p.slice(root.length).split("/")) {
     if (seg === "" || seg === ".") continue;
@@ -35,7 +44,7 @@ function form(env, path) {
     const m = /^\/mnt\/([a-z])(\/|$)/.exec(p);
     if (m) p = `${m[1].toUpperCase()}:/${p.slice(m[0].length)}`;
   }
-  p = collapse(p);
+  p = collapse(env, p);
   return p.length > 1 ? p.replace(/\/+$/, "") : p;
 }
 // Windows mode ignores case.
