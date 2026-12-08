@@ -232,8 +232,24 @@ _Avoid_: known repo, allowed repo
 The mod that lists the Items of each ticket's Register, shows their Evidence, changes their Status, adds Items and sends an agent a pointer to one.
 
 **Register**:
-The `decisions.md` file in one ticket's vault folder (`<repo>/<ticket-id>-<slug>/`), holding every Item of that ticket as one markdown table. Agents write it with the `decision` skill, Command Centr writes it one row at a time.
+The `decisions.md` file in one ticket's folder in a Root (`<repo>/<ticket-id>-<slug>/` in the Fallback root, `<ticket-id>-<slug>/` in a Home root), holding every Item of that ticket as one markdown table. Agents write it with the `decision` skill, Command Centr writes it one row at a time.
 _Avoid_: decision log, ledger, tracker file
+
+**Root**:
+A docs folder that holds Registers, listed in `roots.json`: the Fallback root or a Home root.
+_Avoid_: vault (for any Root), source, location
+
+**Fallback root**:
+The one Root that takes a Register when no Home root matches. Today the Obsidian vault's docs folder, with Registers at `<repo>/<id>-<slug>/decisions.md`.
+_Avoid_: default root, main vault
+
+**Home root**:
+The docs folder of a home repo, with one Register per ticket at `<id>-<slug>/decisions.md`, whatever repos the ticket spans.
+_Avoid_: home, workspace home, home folder
+
+**Covered repo**:
+A product repo a Home root lists. A path inside it or one of its worktrees maps to that Home root.
+_Avoid_: member repo, linked repo
 
 **Item**:
 One row of a Register: a decision, question, option, finding or risk. Its Code says which.
