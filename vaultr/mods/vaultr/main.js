@@ -2,17 +2,22 @@
 // the note on the right. Wikilinks open in place, embedded images draw, backlinks are listed, and
 // the note follows the file as Obsidian or an agent writes it. It never writes to the vault.
 // The vault folder is shared state ("vaultr.vault"), one of the saved vaults ("vaultr.vaults"),
-// or props { vault, note? } for one copy.
+// or props { vault, note? } for one copy. A terminal link (link.js) gives the dialog a Link Vault
+// of its own: props { open } for a new dialog, shared "vaultr.goto" for the open one.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input, ScrollHandle } from "gpui-base";
 import { props, theme, window, appHome, watchFolder, checking, nextCommand, shared, setShared, pickFolder, closeOverlay } from "herdr";
-import { splitFrontmatter, transform, parseLink, linkTargets, splitTarget, headingKey, isImage } from "./md.js";
-import { slash, base, stem, isNote, order, ancestors, makeIndex, resolve, rows, vaultKey, vaultList, nextVault } from "./vault.js";
+import { splitFrontmatter, transform, parseLink, linkTargets, splitTarget, headingKey, headingAtLine, isImage } from "./md.js";
+import { slash, base, stem, isNote, order, ancestors, makeIndex, resolve, rows, vaultKey, vaultList, nextVault, unlisted } from "./vault.js";
 import { openExternal, openInObsidian, copyFile, fileUrl, pollsHere, listVault, changedPaths, vaultReader } from "./platform.js";
 
 const VAULT = "vaultr.vault";   // shared: every copy reads the same vault
 const VAULTS = "vaultr.vaults"; // shared: the vaults to switch between
 const CLOSED = "vaultr.closed"; // shared: goes up each time the dialog closes, so the mod that opened it can take the keyboard back
+const DIALOG = "vaultr.dialog"; // shared: { overlay, seen } of the open dialog, for link.js to reuse
+const GOTO = "vaultr.goto";     // shared: { slot, vault, note, temporary, obsidian, line, n }: the note link.js sends a copy to
+const CAP = 5000;             // a Temporary Vault lists at most this many files
+const CAP_TEXT = "5,000";
 const NARROW = 620;           // below this width the list and the note take turns
 const ROW_H = 24;
 const POLL_MS = 4000;         // how often a vault that cannot be watched is listed (WSL mode)
@@ -27,8 +32,13 @@ const KEYS = [
 
 const clean = (p) => (p ? slash(String(p).trim()).replace(/\/+$/, "") : null);
 const fixed = () => clean(props()?.vault); // this copy's own vault, which no switch changes
-const configured = () => fixed() ?? clean(shared(VAULT));
 const vaults = () => vaultList(shared(VAULTS), clean(shared(VAULT)));
+// A link's { vault, note, temporary, obsidian, line } from props.open or a goto, or null.
+function linkOf(o) {
+  const vault = clean(o?.vault), note = typeof o?.note === "string" ? slash(o.note) : null;
+  if (!vault || !note) return null;
+  return { vault, note, temporary: Boolean(o.temporary), obsidian: Boolean(o.obsidian), line: Number(o.line) || null };
+}
 
 function load(key, fallback) {
   try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); } catch { return fallback; }
@@ -40,7 +50,9 @@ function save(key, value) {
 export default class Vaultr extends View {
   // The dialog has closed, by its ✕, Escape or anything else: Herdr calls this once as the overlay goes.
   async close() {
-    if (props()?.overlay != null) setShared(CLOSED, (Number(shared(CLOSED)) || 0) + 1);
+    if (props()?.overlay == null) return;
+    setShared(CLOSED, (Number(shared(CLOSED)) || 0) + 1);
+    if (this.slot === "dialog" && shared(DIALOG)?.overlay === props().overlay) setShared(DIALOG, null);
   }
 
   init(_props, cx) {
@@ -59,14 +71,19 @@ export default class Vaultr extends View {
     this.choosing = false;      // the folder form, over a vault that is already set
     this.help = false;          // every key is listed, after "?"
     this.gen = 0;               // a new vault or a reload ends the tasks of the one before
+    // Every dialog is the one a link reuses. Other copies take no links.
+    this.slot = props()?.overlay != null && !fixed() ? "dialog" : null;
+    this.link = this.slot ? linkOf(props()?.open) : null; // this copy's Link Vault, which no other copy follows
+    this.seen = Number(shared(GOTO)?.n) || 0;             // gotos up to this one are old
     this.reset(null);
     if (checking()) return;
+    if (this.slot === "dialog") setShared(DIALOG, { overlay: props().overlay, seen: this.seen });
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "focus") this.handle.focus();
         else if (c === "reload") this.start(this.vault, cx);
-        else if (c === "vault") this.choosing = true;
+        else if (c === "vault") this.openForm();
         else if (c === "next") this.cycle(1);
         else if (c === "prev") this.cycle(-1);
         cx.notify();
@@ -74,7 +91,29 @@ export default class Vaultr extends View {
     });
     this.handle.focus();
     if (props()?.overlay) cx.timer.after(600, () => this.handle.focus());
-    this.start(configured(), cx);
+    const link = this.link;
+    this.start(this.wanted(), cx, link && { note: link.note, line: link.line });
+  }
+
+  // The vault this copy should show: its props' vault, its Link Vault, else the shared one.
+  wanted() { return fixed() ?? this.link?.vault ?? clean(shared(VAULT)); }
+  // True while the copy shows a Temporary Vault: nothing about it is written.
+  temporary() { return Boolean(this.link?.temporary) && this.link.vault === this.vault; }
+  remember(key, value) { if (!this.temporary()) save(key, value); }
+
+  // A goto for this copy: show the note, switching vault when it differs, and take the keyboard.
+  // Called from render, where focus() throws: the task that shows the note takes it.
+  takeLink(g, cx) {
+    this.seen = Number(g.n);
+    if (this.slot === "dialog") setShared(DIALOG, { overlay: props().overlay, seen: this.seen });
+    const link = linkOf(g);
+    if (!link) return;
+    const same = link.vault === this.vault && link.temporary === this.temporary() && !this.loading && !this.error;
+    this.link = link.temporary || link.vault !== clean(shared(VAULT)) ? link : null;
+    this.choosing = false; this.help = false;
+    this.focusNext = true;
+    if (same) this.go(link.note, cx, { line: link.line });
+    else this.start(link.vault, cx, { note: link.note, line: link.line });
   }
 
   reset(vault) {
@@ -83,7 +122,7 @@ export default class Vaultr extends View {
     this.backlinks = new Map(); // note path -> Set of note paths that link to it
     this.indexed = false;
     this.images = new Map();    // file path below the vault -> its copy below the app's folder
-    this.open = new Set(vault ? load(`open:${vault}`, []) : []);
+    this.open = new Set(vault && !(this.link?.temporary && this.link.vault === vault) ? load(`open:${vault}`, []) : []);
     this.history = [];
     this.note = null;           // { path, front, segs, version, nav }
     this.version = 0;
@@ -96,6 +135,7 @@ export default class Vaultr extends View {
     this.error = null;
     this.notice = null;
     this.loading = Boolean(vault);
+    this.cut = false;           // a Temporary Vault had more than CAP files
     this.source = null;         // vaultReader(vault), made in start()'s task
     try { this.watch?.cancel(); } catch {}
     this.watch = null;
@@ -103,7 +143,8 @@ export default class Vaultr extends View {
     const shown = this.shown; this.shown = null; shown?.();
   }
 
-  start(vault, cx) {
+  // open: { note, line } to show first, from a link.
+  start(vault, cx, open = null) {
     const gen = ++this.gen;
     this.reset(vault);
     if (this.search.value()) this.search.set_value("");
@@ -113,19 +154,22 @@ export default class Vaultr extends View {
       if (!live()) return;
       this.source = vaultReader(vault);
       // The poll's first listing comes before the walk, so a change during the walk is seen.
+      const cap = this.temporary() ? CAP : Infinity;
       let polling = pollsHere(vault);
-      let listing = polling ? await listVault(vault).catch(() => null) : null;
+      let listing = polling ? await listVault(vault, cap).catch(() => null) : null;
       if (!live()) return;
       try {
-        await this.walk();
+        await this.walk(cap);
         if (!live()) return;
-        const last = load(`note:${vault}`, null);
-        const first = [props()?.note, last].map((p) => p && this.index.lower.get(slash(p).toLowerCase())).find(Boolean) ?? this.index.notes[0];
-        if (first) await this.show(first, { push: false }); else this.notice = "This folder has no notes.";
+        const last = this.temporary() ? null : load(`note:${vault}`, null);
+        const first = open?.note ?? [props()?.note, last].map((p) => p && this.index.lower.get(slash(p).toLowerCase())).find(Boolean) ?? this.index.notes[0];
+        if (first) await this.show(first, { push: false, line: open?.line }); else this.notice = "This folder has no notes.";
         this.loading = false;
+        this.takeFocus();
         cx.notify();
+        this.headingLater(cx);
         await this.indexLinks();
-      } catch (e) { if (live()) { this.loading = false; this.error = `Cannot read ${vault}: ${e?.message ?? e}`; } }
+      } catch (e) { if (live()) { this.loading = false; this.error = `Cannot read ${vault}: ${e?.message ?? e}`; this.takeFocus(); } }
       if (!live()) return;
       cx.notify();
       // The next change found by listing the vault every POLL_MS while the window shows. A listing
@@ -139,7 +183,7 @@ export default class Vaultr extends View {
             await new Promise((done) => { this.shown = done; });
             if (!live()) return null;
           }
-          const now = await listVault(vault).catch(() => null);
+          const now = await listVault(vault, cap).catch(() => null);
           const before = listing;
           listing = now;
           if (!now || !before) { if (now !== before) return [vault]; continue; }
@@ -156,7 +200,7 @@ export default class Vaultr extends View {
           try { this.watch = watchFolder(vault); changed = (await this.watch).map(slash); } catch {
             if (!live() || !pollsHere(vault, true)) return;
             polling = true;
-            listing = await listVault(vault).catch(() => null);
+            listing = await listVault(vault, cap).catch(() => null);
             continue;
           }
         }
@@ -166,9 +210,9 @@ export default class Vaultr extends View {
         for (const p of changed) this.images.delete(p.startsWith(`${vault}/`) ? p.slice(vault.length + 1) : p);
         if (changed.includes(vault)) this.images.clear();
         try {
-          await this.walk();
+          await this.walk(cap);
           if (!live()) return;
-          if (this.note && this.index.lower.has(this.note.path.toLowerCase())) await this.show(this.note.path, { push: false });
+          if (this.note && (this.index.lower.has(this.note.path.toLowerCase()) || unlisted(this.index, this.note.path))) await this.show(this.note.path, { push: false });
           else if (this.note) { this.notice = `${stem(this.note.path)} was moved or deleted.`; }
           cx.notify();
           await this.indexLinks();
@@ -179,10 +223,12 @@ export default class Vaultr extends View {
     });
   }
 
-  async walk() {
+  async walk(cap) {
     const vault = this.vault;
-    const files = await this.source.files();
-    if (vault === this.vault) this.index = makeIndex(files);
+    const { files, cut } = await this.source.files(cap);
+    if (vault !== this.vault) return;
+    this.index = makeIndex(files);
+    this.cut = cut;
   }
 
   // Backlinks. Reads every note, so it runs after the first note is on screen.
@@ -215,7 +261,8 @@ export default class Vaultr extends View {
     return this.images.get(file);
   }
 
-  async show(path, { push = true, heading = null } = {}) {
+  // line: a line of the file, from a link, shown at the heading at or before it.
+  async show(path, { push = true, heading = null, line = null } = {}) {
     const vault = this.vault;
     const text = await this.source.read(path);
     const { front, body } = splitFrontmatter(text);
@@ -234,13 +281,14 @@ export default class Vaultr extends View {
       try { this.noteScroll.release(); } catch {}
       this.noteScroll = ScrollHandle.new();
       for (const dir of ancestors(path)) this.open.add(dir);
-      save(`open:${vault}`, [...this.open]);
-      save(`note:${vault}`, path);
+      this.remember(`open:${vault}`, [...this.open]);
+      this.remember(`note:${vault}`, path);
     }
     this.note = { path, front, segs, version: ++this.version, nav: this.nav };
     this.sel = `n:${path}`;
-    this.error = null; this.notice = null;
+    this.error = null; this.notice = unlisted(this.index, path);
     if (this.narrow()) this.listShown = false;
+    if (line) heading = headingAtLine(text, line);
     if (heading) this.pendingHeading = heading;
   }
 
@@ -289,11 +337,18 @@ export default class Vaultr extends View {
   go(path, cx, options) {
     cx.spawn(async (cx) => {
       try { await this.show(path, options); } catch (e) { this.error = `Cannot read ${path}: ${e?.message ?? e}`; }
+      this.takeFocus();
       cx.notify();
-      // After the note has been laid out once.
-      const heading = this.pendingHeading; this.pendingHeading = null;
-      if (heading) cx.timer.after(40, (cx) => { this.toHeading(heading, cx); cx.notify(); });
+      this.headingLater(cx);
     });
+  }
+
+  takeFocus() { if (this.focusNext) { this.focusNext = false; this.handle.focus(); } }
+
+  // The heading show() was asked for, after the note has been laid out once.
+  headingLater(cx) {
+    const heading = this.pendingHeading; this.pendingHeading = null;
+    if (heading) cx.timer.after(40, (cx) => { if (this.note) this.toHeading(heading, cx); cx.notify(); });
   }
 
   back(cx) { const p = this.history.pop(); if (p) this.go(p, cx, { push: false }); }
@@ -313,6 +368,11 @@ export default class Vaultr extends View {
       this.choosing = false;
       this.handle.focus();
       if (fixed()) { this.start(vault, cx); cx.notify(); return; }
+      // Adding the Temporary Vault keeps the note on screen: it is now a saved vault. A cut list
+      // is read again in full.
+      const kept = this.temporary() && vault === this.vault;
+      this.link = null;
+      if (kept && this.cut) this.start(vault, cx);
       setShared(VAULTS, vaultList(vaults(), vault));
       // Every copy sees the change and starts over in render().
       setShared(VAULT, vault);
@@ -321,16 +381,23 @@ export default class Vaultr extends View {
   }
 
   // The next saved vault, or the one before. Each vault comes back on the note it last showed.
+  // From a Link Vault: a saved one goes to the vault after it, a temporary one back to the shared vault.
   cycle(by) {
     if (fixed()) { this.notice = "This copy reads one vault, set in its props."; return; }
     const list = vaults();
+    if (this.link) {
+      const from = this.link;
+      this.link = null; this.choosing = false;
+      if (!from.temporary && list.length > 1) setShared(VAULT, nextVault(list, from.vault, by));
+      return;
+    }
     if (list.length < 2) { this.notice = 'One vault is saved. Add another with "vaults" at the bottom right.'; return; }
     this.choosing = false;
     setShared(VAULT, nextVault(list, this.vault, by));
   }
 
   pick(vault, cx) {
-    this.choosing = false; this.error = null;
+    this.choosing = false; this.error = null; this.link = null;
     this.handle.focus();
     setShared(VAULT, vault);
     cx.notify();
@@ -342,6 +409,12 @@ export default class Vaultr extends View {
     if (vault === clean(shared(VAULT))) setShared(VAULT, list[0] ?? "");
     setShared(VAULTS, list);
     cx.notify();
+  }
+
+  // The vaults form. Over a Temporary Vault its folder is filled in, so enter adds it.
+  openForm() {
+    this.choosing = true; this.error = null;
+    this.pathInput.set_value(this.temporary() ? this.vault : "");
   }
 
   narrow() { return this.size != null && this.size.width < NARROW; }
@@ -365,7 +438,7 @@ export default class Vaultr extends View {
   // A breadcrumb's folder: shown in the list, opened, with the keyboard on it.
   showFolder(dir, cx) {
     for (const d of [...ancestors(`${dir}/x`)]) this.open.add(d);
-    save(`open:${this.vault}`, [...this.open]);
+    this.remember(`open:${this.vault}`, [...this.open]);
     if (this.query) this.search.set_value("");
     this.query = "";
     this.listShown = true;
@@ -401,7 +474,7 @@ export default class Vaultr extends View {
   toggle(dir, to) {
     const open = to ?? !this.open.has(dir);
     if (open) this.open.add(dir); else this.open.delete(dir);
-    save(`open:${this.vault}`, [...this.open]);
+    this.remember(`open:${this.vault}`, [...this.open]);
   }
 
   activate(row, cx) {
@@ -472,7 +545,7 @@ export default class Vaultr extends View {
       .child(h_flex().w_full().max_w(520).gap(8).items_center()
         .child(h_flex().flex_1().min_w(0).h(30).px(8).items_center().rounded(6).border(1).border_color(t.input).bg(t.background)
           .child(Input.new(this.pathInput).flex_1().text_size(12.5).text_color(t.foreground)))
-        .child(button("vaultr-use", saved.length ? "Add" : "Use", (_e, cx) => this.choose(this.pathInput.value(), cx))))
+        .child(button("vaultr-use", saved.length || this.temporary() ? "Add" : "Use", (_e, cx) => this.choose(this.pathInput.value(), cx))))
       .child(h_flex().gap(8)
         .child(button("vaultr-pick", "Browse…", (_e, cx) => cx.spawn(async (cx) => {
           const dir = await pickFolder({ prompt: "Use this vault" });
@@ -507,7 +580,7 @@ export default class Vaultr extends View {
             .on_click((_e, cx) => { this.sel = row.key; this.handle.focus(); this.activate(row, cx); })
             .child(div().w(10).flex_none().text_size(10).text_color(t.dim).child(row.kind === "dir" ? (row.open ? "▾" : "▸") : ""))
             .child(div().min_w(0).truncate().child(row.label));
-        }) : [div().px(12).py(6).text_color(t.dim).child(this.loading ? "Reading the vault…" : this.query ? "No notes match." : "No notes.")]));
+        }) : [div().px(12).py(6).text_color(t.dim).child(this.loading ? this.reading() : this.query ? "No notes match." : "No notes.")]));
   }
 
   body(t) {
@@ -543,9 +616,25 @@ export default class Vaultr extends View {
     return out;
   }
 
+  reading() { return this.temporary() ? `Reading ${base(this.vault)}…` : "Reading the vault…"; }
+
+  // The footer's right end: the vault's name, the Temporary chip, the note count and "vaults". A
+  // click anywhere on it opens the vaults form.
+  vaultText(t) {
+    const temp = this.temporary();
+    return h_flex().id("vaultr-change").flex_none().gap(4).items_center().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { this.openForm(); cx.notify(); })
+      .child(div().child(base(this.vault)))
+      .when(temp, (el) => el.child(div().child("·")).child(div().id("vaultr-temporary").flex_none().px(5).rounded(4).bg(t.raised).text_size(10.5).text_color(t.muted)
+        .tooltip(this.link.obsidian ? "An Obsidian vault opened from a link. Not in your vaults. Add it in vaults." : "Opened from a link. Not in your vaults. Add it in vaults.")
+        .child(this.cut ? `Temporary · first ${CAP_TEXT} files` : "Temporary")))
+      .child(div().child(`· ${this.index.notes.length} notes · vaults`));
+  }
+
   reader(t) {
     const n = this.note;
-    const strip = this.error ?? this.notice;
+    const cut = this.cut ? `${base(this.vault)} holds more than ${CAP_TEXT} files. The list shows the first ${CAP_TEXT}, and links to the rest may not open.` : null;
+    const strip = this.error ?? this.notice ?? cut;
     const hint = ([k, what]) => h_flex().flex_none().gap(5).child(div().text_color(t.accent).child(k)).child(div().text_color(t.dim).child(what));
     const tool = (id, label, on, active = true) => div().id(id).px(6).h(22).flex_none().rounded(4).text_color(active ? t.muted : t.dim)
       .hover((s) => s.bg(t.hover)).on_click(on).child(h_flex().h_full().items_center().child(label));
@@ -559,20 +648,21 @@ export default class Vaultr extends View {
       .when(Boolean(strip), (el) => el.child(div().flex_none().px(12).py(6).text_color(this.error ? t.blocked : t.muted).bg(t.surface).child(strip ?? "")))
       .child(v_flex().id(`vaultr-note-${this.nav}`).flex_1().min_h(0).px(16).py(12).gap(10).overflow_y_scrollbar().track_scroll(this.noteScroll)
         .on_mouse_down("left", () => this.handle.focus())
-        .children(n ? this.body(t) : [div().text_color(t.dim).child(this.loading ? "Reading the vault…" : "")]))
+        .children(n ? this.body(t) : [div().text_color(t.dim).child(this.loading ? this.reading() : "")]))
       .when(this.help, (el) => el.child(h_flex().flex_none().flex_wrap().px(12).py(8).gap_x(16).gap_y(4).bg(t.raised).border_t(1).border_color(t.border).text_size(11)
         .children(KEYS.filter(([k]) => k !== "q" || props()?.overlay).map(hint))))
       .child(h_flex().flex_none().h(28).px(12).gap(12).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
         .child(h_flex().flex_1().min_w(0).gap(14).items_center().overflow_hidden().children(this.help ? [] : CORE.map(hint)))
-        .child(div().id("vaultr-change").flex_none().hover((s) => s.text_color(t.foreground))
-          .on_click((_e, cx) => { this.choosing = true; this.error = null; this.pathInput.set_value(""); cx.notify(); })
-          .child(`${base(this.vault)} · ${this.index.notes.length} notes · vaults`)));
+        .child(this.vaultText(t)));
   }
 
   render(cx) {
     const t = theme();
+    // A link sent this copy a note.
+    const g = shared(GOTO);
+    if (!checking() && this.slot && g?.slot === this.slot && Number(g.n) > this.seen) this.takeLink(g, cx);
     // Another copy, or the folder form, changed the vault.
-    if (!checking() && configured() !== this.vault) this.start(configured(), cx);
+    if (!checking() && this.wanted() !== this.vault) this.start(this.wanted(), cx);
     // The window shows again: a poll waiting for it lists the vault now.
     if (this.shown && window()?.visible) { const shown = this.shown; this.shown = null; shown(); }
     const root = h_flex().id("vaultr").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))

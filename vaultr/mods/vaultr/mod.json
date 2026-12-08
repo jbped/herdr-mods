@@ -3,6 +3,7 @@
   "title": "Vaultr",
   "focusable": true,
   "overlay": { "kind": "dialog", "width": 1100, "height": 0.85 },
+  "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.md$" }],
   "palette": [
     { "title": "Vaultr: Open", "command": "mod.open", "args": { "name": "vaultr" }, "about": "Read your Obsidian vault in a dialog (ctrl-shift-y). Again closes it. / searches, j/k move, enter opens" },
     { "title": "Vaultr: Open in a tab", "command": "tab.new", "args": { "name": "Vault", "mod": "vaultr" }, "about": "Read your Obsidian vault in a tab of this space" },
