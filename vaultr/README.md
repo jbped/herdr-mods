@@ -15,6 +15,7 @@ Read your Obsidian vault inside Herdr: the folder tree, name search, links that 
 - **Backlinks.** Every note lists the notes that link to it.
 - **Live.** A note redraws when Obsidian or an agent saves it, and new notes appear in the tree.
 - **Four places.** Open it as a dialog over the window, as a tab, beside the pane you are working in, or in your layout's side panel. A narrow one shows the note alone.
+- **Settings.** The gear or `,` chooses where `ctrl-shift-y` opens Vaultr: a dialog, a tab in this space, or a pane beside your terminal. Changing it moves an open Vaultr at once, on the same note.
 - **Keyboard.** Every action has a key, and the dialog opens on the note you closed it on.
 - **Open in Obsidian.** One key or click opens the note you are reading in Obsidian to edit it.
 
@@ -46,11 +47,11 @@ Ctrl-clicks on `.md` paths need a layout of your own: on a shipped layout, clone
 
 ## Use
 
-Press `ctrl-shift-y`. The first time, type or browse to your vault folder. "vaults" at the bottom right adds more. Click a folder to open it, a note to read it and a link to follow it.
+Press `ctrl-shift-y`. It opens a dialog until you choose a tab or a pane in the settings (the gear). The first time, type or browse to your vault folder. "vaults" at the bottom right adds more. Click a folder to open it, a note to read it and a link to follow it.
 
 | Key | Action |
 |---|---|
-| `ctrl-shift-y` | open the dialog, or close it |
+| `ctrl-shift-y` | open Vaultr where the settings say; again closes the dialog, or goes back from its tab or pane |
 | `/` | search notes by name |
 | `j` / `k`, `down` / `up` | move in the list |
 | `enter` | open the note, or open and close the folder |
@@ -58,5 +59,7 @@ Press `ctrl-shift-y`. The first time, type or browse to your vault folder. "vaul
 | `backspace` | back to the note before |
 | `]` / `[` | switch to the next / previous vault |
 | `o` | open the note in Obsidian |
+| `,` | settings |
+| `q` | close Vaultr |
 
-Every key, the tab and pane commands, link clicks, what is not drawn and the limits: [`mods/vaultr/README.md`](mods/vaultr/README.md).
+Every key, the settings, the tab and pane commands, link clicks, what is not drawn and the limits: [`mods/vaultr/README.md`](mods/vaultr/README.md).

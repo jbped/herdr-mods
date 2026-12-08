@@ -5,7 +5,7 @@ A read-only reader for an Obsidian vault, as a Herdr mod. A folder tree and a na
 ## Install
 
 1. Copy `mods/vaultr/` to `~/.config/herdr-app/mods/vaultr/`.
-2. Merge `keys.json` into `~/.config/herdr-app/keys.json`. It binds `ctrl-shift-y` to `mod.open:vaultr`, which opens the dialog and closes it again.
+2. Merge `keys.json` into `~/.config/herdr-app/keys.json`. It binds `ctrl-shift-y` to `mod.open:vaultr`, which opens Vaultr where its settings say (a dialog, a tab or a pane), and closes it or goes back again.
 3. Run `herdr-app check ~/.config/herdr-app/mods/vaultr`.
 
 For link clicks (below), use a layout of your own. Herdr gives shipped layouts no link handlers, so clone one in Settings > Layouts first.
@@ -26,7 +26,7 @@ One copy can read a different vault through its props: `{ "vault": "<folder>", "
 
 ## Link clicks
 
-Ctrl-click (Cmd-click on macOS) a path to a `.md` file in a Herdr terminal and it opens in the Vaultr dialog at that note. `mod.json` declares the rule `{ "kind": "file", "pattern": "(?i)\\.md$" }`, and `link.js` answers the click.
+Ctrl-click (Cmd-click on macOS) a path to a `.md` file in a Herdr terminal and it opens in the Vaultr dialog at that note. Link clicks open the dialog whatever Open as says (Settings). `mod.json` declares the rule `{ "kind": "file", "pattern": "(?i)\\.md$" }`, and `link.js` answers the click.
 
 - The first time Herdr sees the rule on a layout of your own, it adds `vaultr` to that layout's root `link_handlers`. Herdr tries the mods in that list in order. When another mod also takes `.md`, put `vaultr` first to have Vaultr open them, or remove it from the list to stop.
 - A note inside a saved vault opens in that vault. With vaults inside each other, the deepest wins. The vault is this dialog's own: other copies keep theirs.
@@ -43,11 +43,11 @@ Ctrl-click (Cmd-click on macOS) a path to a `.md` file in a Herdr terminal and i
 
 | How | Command |
 |---|---|
-| A dialog over the window | `mod.open {"name": "vaultr"}` (`ctrl-shift-y`) |
+| Where the settings say: a dialog, a tab or a pane | `mod.open {"name": "vaultr"}` (`ctrl-shift-y`) |
 | A tab | `tab.new {"name": "Vault", "mod": "vaultr"}` |
 | Beside the focused pane | `pane.split {"direction": "right", "mod": "vaultr"}` |
 
-All three are in the palette as "Vaultr: Open", "Vaultr: Open in a tab" and "Vaultr: Open beside this pane".
+All three are in the palette as "Vaultr: Open", "Vaultr: Open in a tab" and "Vaultr: Open beside this pane". The last two open a copy Vaultr does not keep track of: the key never goes to it, `q` does not close it, and changing a setting in it moves nothing.
 
 **The side panel.** Vaultr can also sit in a layout's side panel, next to Files and Changes. This takes a layout of your own (clone a shipped one first):
 
@@ -61,6 +61,38 @@ Narrower than 620px, the list and the note take turns: opening a note hides the 
 The bar above the note holds, left to right: ☰ (show or hide the list), ← (back to the note you read before this one, like a browser's back button; `backspace` does the same), and breadcrumbs: the folders above the note, then its name. Click a folder in the breadcrumbs to see it open in the list.
 
 Vaultr opens on the note it last showed in that vault, and remembers which folders were open.
+
+## Settings
+
+The gear at the right end of the footer, `,`, the Settings button in the vaults form, or "Vaultr: Settings" (`vaultr.settings`) open the settings panel over Vaultr. Like "Vaultr: Vaults", the command reaches only a Vaultr that is showing: Herdr cannot open a closed mod on its settings. `j`/`k` move, `space` or `enter` change the selected row, a click changes a row, `escape` or a click beside the panel closes it.
+
+| Row | Values | What it does |
+|---|---|---|
+| Show key hints | On (default), Off | Off hides the footer's key legend. The vault text, the gear and `?` stay. |
+| Open as | Dialog (default), Tab, Pane | Where `ctrl-shift-y` and "Vaultr: Open" open Vaultr. `space` moves Dialog, Tab, Pane, Dialog. Click a word to pick it. |
+
+Each place, for the key:
+
+- **Dialog**: the key opens the dialog over the window, and again closes it.
+- **Tab**: the key goes to the space's Vaultr Tab, making it the first time, and from it back to the tab you came from. Each space has its own Vaultr Tab.
+- **Pane**: the key splits the focused pane with a Vaultr Pane at its right the first time, then moves the keyboard to it, and from it back to the pane you came from. Each tab has its own Vaultr Pane.
+
+`q` closes the dialog, the Vaultr Tab or the Vaultr Pane, and gives the keyboard back to the tab or pane you came from. `escape` in a tab or pane steps back (settings, search) and never closes it.
+
+Changing Open as while Vaultr shows in a dialog, its tab or its pane moves it at once, on the same note: the new place opens, then the old one closes. From a tab to a pane, the pane opens beside the pane you came from, in the tab you came from. A copy opened from the palette's tab and pane entries, or a layout block, only saves the choice.
+
+The settings are kept in Herdr's shared state, so every copy reads the same ones:
+
+| Key | Holds |
+|---|---|
+| `vaultr.saved.settings` | the panel's rows, as JSON: `{"hints": true, "open-as": "dialog", ...}` |
+| `vaultr.open-as` | `"dialog"`, `"tab"` or `"pane"`. Anything else is the dialog. |
+| `vaultr.slots` | `{ "tab:<space>": { pane, tab }, "pane:<tab>": { pane, tab } }`: the Vaultr Tab of each space and Vaultr Pane of each tab. A copy writes its own entry when it starts, and drops it when it closes. |
+| `vaultr.dialog` | `{ overlay, seen }` of the open dialog |
+| `vaultr.back` | `{ space, tab, pane }`: the tab the key came from to the Vaultr Tab |
+| `vaultr.pane-back` | the pane the key came from to the Vaultr Pane |
+
+`vaultr.focus` gives the keyboard to the Vaultr whose pane is focused (any copy Vaultr does not keep track of takes it too).
 
 ## Keys
 
@@ -81,12 +113,13 @@ The keys work while Vaultr has the keyboard: click it, or move onto it with `pan
 | `?` | show or hide the list of every key |
 | `o` | open the note in Obsidian |
 | `ctrl-r` | read the vault again, also from the search box |
-| `q` | close the dialog |
-| `escape` | leave the search box, or clear the search |
+| `,` | open or close the settings |
+| `q` | close the dialog, or the Vaultr Tab or Vaultr Pane |
+| `escape` | close the settings, leave the search box, or clear the search |
 
 In the search box, `down` and `up` move through the results and `enter` opens the selected one, or the first.
 
-In the dialog, `escape` always closes the dialog. Herdr handles it before the mod does.
+In the dialog, `escape` closes the dialog, unless the settings are open: then it closes the settings. Herdr handles it before the mod does otherwise. In a tab or pane it never closes Vaultr.
 
 ## What is drawn
 
@@ -147,6 +180,9 @@ When Herdr runs "This computer" inside WSL (Settings > Machines, `"wsl"` in `set
 - `vault.js`: which file a link names, and the list's rows.
 - `system.js`: which program runs and which path form it gets, on each system and in WSL mode, how a vault is read, and when it is listed instead of watched.
 - `platform.js`: runs what `system.js` decides: reading the vault, opening a URL, copying a file, listing a vault.
+- `place.js`: where Vaultr opens for a choice: the copy it opened there before, or a new one.
+- `openpane.js`: the Vaultr Pane: split, go to, go back, close. Copied from Brunr and changed.
+- `kit/`: the settings panel (`shortcuts.js`), Open As with its launcher and moves (`open-as.js`), and the kit files they draw with. Copied from Brunr's kit: `shortcuts.js` adds the choice row, `open-as.js` holds one three-way value.
 - `vault.svg`: an icon for a side panel button.
 
-`md.js`, `vault.js`, `system.js` and `target.js` have tests: `sh vaultr/tests/run.sh` in the repo.
+`md.js`, `vault.js`, `system.js`, `target.js`, `place.js`, `openpane.js`, `kit/open-as.js` and `kit/shortcuts.js` have tests: `sh vaultr/tests/run.sh` in the repo.
