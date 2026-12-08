@@ -33,10 +33,10 @@ Ctrl-click (Cmd-click on macOS) a path to a `.md` file in a Herdr terminal and i
 - Any other note opens as a **Temporary Vault**: the nearest folder above it that holds `.obsidian/`, up to your home folder, else the note's own folder. The tree, search, links, images and backlinks work across it. It is not added to your vaults, and Vaultr remembers nothing about it (no last note, no open folders).
 - The footer shows a "Temporary" chip after its name. Its tooltip says whether a `.obsidian/` folder chose it. Click it, or "vaults", and the vaults form opens with the folder filled in: `enter` or Add saves it, and the note stays on screen. `]`, `[` and picking a vault leave it.
 - A Temporary Vault lists at most 5,000 files, and stops reading there, in WSL's own files too. Past that the chip reads "Temporary · first 5,000 files" and a strip says the list is cut. Links to notes left out may not open, and backlinks cover the listed notes only.
-- `plan.md:40` opens at the heading at or before line 40 (frontmatter lines count), that heading even when an earlier one has the same text. The column is ignored.
+- `plan.md:40` opens at the heading at or before line 40 (frontmatter lines count), that heading even when an earlier one has the same text. A line above the first heading opens at the top, also in the note already shown. The column is ignored.
 - A note in a folder Vaultr skips (a dot folder, `node_modules`) still shows, with the line "<name> is in a folder Vaultr does not list."
-- A click reuses the Vaultr that Vaultr already opened there: the open dialog, the space's Vaultr Tab, or the tab's Vaultr Pane. It shows the clicked note instead of another opening, takes the keyboard, and `backspace` goes back to the note before. A note in another vault starts a new history. The copy takes its link through shared state `vaultr.goto`.
-- With no Vaultr there yet, the tab opens in the space you clicked in, and the pane opens to the right of the pane you clicked in. `ctrl-shift-y` from it goes back to that tab or pane. When the pane cannot be split, a toast titled "Vaultr could not open a pane here" says why.
+- A click reuses the Vaultr that Vaultr already opened there: the space's Vaultr Tab, or the tab's Vaultr Pane. It shows the clicked note instead of another opening, takes the keyboard, and `backspace` goes back to the note before. A note in another vault starts a new history. The copy takes its link through shared state `vaultr.goto`.
+- With no Vaultr there yet, the tab opens in the space you clicked in, and the pane opens to the right of the pane you clicked in. `ctrl-shift-y` from it goes back to that tab or pane. When the pane cannot be split, a toast titled "Vaultr could not open a pane here" says why. When a settings move cannot open the dialog, a toast titled "Vaultr could not open the dialog" says why, and Vaultr stays where it was.
 - Herdr closes the dialog on a click outside it, so with Dialog chosen each click opens a new dialog. The reuse is for the tab and the pane.
 - A path on another machine, or one that is not there: a toast, and nothing opens. A note outside the folder Vaultr may read (your home folder, in WSL mode your Windows home or WSL's own files): a toast that names that folder, and the note opens in its own app as before.
 - Herdr turns forward-slash and relative paths into links. Backslash paths (`C:\x\plan.md`) and bare file names are not links. `./` and `../` in a path are followed, so `../vault/plan.md` opens in the saved vault `vault`.
@@ -116,7 +116,7 @@ The keys work while Vaultr has the keyboard: click it, or move onto it with `pan
 | `o` | open the note in Obsidian |
 | `ctrl-r` | read the vault again, also from the search box |
 | `,` | open or close the settings |
-| `q` | close the dialog, or the Vaultr Tab or Vaultr Pane. Nothing in the vaults form or a copy the palette opened |
+| `q` | close the dialog, or the Vaultr Tab or Vaultr Pane. Nothing in the vaults form, or in a copy the palette or a layout block opened |
 | `escape` | close the settings, leave the search box, clear the search, or hide the list of a narrow Vaultr, in that order |
 
 In the search box, `down` and `up` move through the results and `enter` opens the selected one, or the first.
