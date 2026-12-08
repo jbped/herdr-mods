@@ -370,3 +370,27 @@ test("leftQueued: leaves a request a badge heard, took or that another list aske
   assert.equal(leftQueued(null, "L", null, now), null);
   assert.equal(leftQueued({ ...q, state: "done" }, "L", null, now), null);
 });
+
+// U1 (test report): Update all in the badge, the list reopened about 1 s before the batch ends.
+// The shared values as the copies write them, in order.
+test("U1: a list reopened just before Update all ends shows the finished banner, and only its close clears it", () => {
+  const hint = { id: "B", at: now - 60e3, beat: now - 2e3 };
+  const asked = ask("all", { names: ["dockr", "gitr"], at: 0, name: null, failed: [] }, "L1", hint, now - 30e3);
+  let work = accept(asked, "B", false, now - 29e3);
+  work = { ...work, at: 1, name: "gitr", step: "Downloading the source", beat: now - 2e3 };
+  // L1 closed long ago (its close cleared moddr.open). L2 opens at now - 1 s: its init.
+  let open = { id: "L2", beat: now - 1e3 };
+  assert.equal(orphaned(work, "L2", now - 1e3), null); // takeLeft writes nothing: the badge beats
+  // The badge settles gitr and ends the batch at now.
+  work = { ...work, ...{ at: 2, name: null, files: false, failed: [] }, state: "done", step: null, ended: now, beat: now };
+  assert.equal(listOpen(open, now), true); // no toast: a list is open
+  // L2's next watch and render: nothing taken, the finished banner.
+  assert.equal(takeBack(work, "L2", now + 2e3), null);
+  assert.equal(orphaned(work, "L2", now + 2e3), null);
+  assert.deepEqual(bannerView(work), { spin: false, done: true, text: "Updated 2 mods. A backup of each is kept.", tone: "done" });
+  // Only L2's close (an ended record) or its ✕ clears it. A list that opens after that sees none.
+  // A list that closed before the end and was not open at it gets the toast.
+  open = null;
+  assert.equal(listOpen(open, now), false);
+  assert.equal(toast(work).title, "2 mods updated");
+});
