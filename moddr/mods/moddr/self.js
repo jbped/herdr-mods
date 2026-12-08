@@ -91,8 +91,17 @@ export const selfTip = (action) => `An agent is ${action === "restore" ? "restor
 /** The toast once the change is recorded. */
 export function selfToast(pending) {
   const action = { name: "mod.open", args: { name: "moddr" } };
-  if (pending.action === "restore") return { title: "Moddr restored", body: `From the backup of ${backupWhen(pending.backup)}.`, level: "info", action };
-  return { title: "Moddr updated", body: `Now at ${String(pending.sha ?? "").slice(0, 7)}.`, level: "info", action };
+  // Done is the files matching. The agent's check comes after, and its result is in the space.
+  const check = `The agent's herdr-app check is in the '${SPACE[verb(pending.action)]}' space.`;
+  if (pending.action === "restore") return { title: "Moddr restored", body: `From the backup of ${backupWhen(pending.backup)}. ${check}`, level: "info", action };
+  return { title: "Moddr updated", body: `Now at ${String(pending.sha ?? "").slice(0, 7)}. ${check}`, level: "info", action };
+}
+
+/** The backups ({ id, dir }, newest first) to remove before the agent writes its own, so Moddr
+ *  keeps `keep` like every mod. `from`, a restore's source, is never removed. */
+export function selfPrune(list, keep, from = null) {
+  const others = list.filter((b) => b.dir !== from?.dir);
+  return others.slice(Math.max(0, keep - 1 - (from ? 1 : 0)));
 }
 
 /** The agent's first message. */

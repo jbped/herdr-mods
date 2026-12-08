@@ -1,7 +1,7 @@
 // self.js: Moddr updating or restoring itself through an agent. node --test moddr/tests/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DAY, backupWhen, sameFolder, selfBlockReason, selfBrief, selfLine, selfLive, selfState, selfTask, selfTip, selfToast } from "../mods/moddr/self.js";
+import { DAY, backupWhen, selfPrune, sameFolder, selfBlockReason, selfBrief, selfLine, selfLive, selfState, selfTask, selfTip, selfToast } from "../mods/moddr/self.js";
 import { herdrAppCommands, placePath } from "../mods/moddr/platform.js";
 
 const HOME = "C:\\Users\\me\\AppData\\Roaming\\herdr-app";
@@ -175,9 +175,9 @@ test("selfBlockReason, selfTip, selfTask, selfToast", () => {
   assert.equal(selfTask("restore", null, "20261123-191918-3ca957c"),
     "Read BRIEF.md in this folder. It puts back my Herdr mod Moddr's backup from Nov 23, 19:19. Follow its steps in order without asking me first, and report what you did.");
   const open = { name: "mod.open", args: { name: "moddr" } };
-  assert.deepEqual(selfToast(pending()), { title: "Moddr updated", body: "Now at 0bbc8bc.", level: "info", action: open });
+  assert.deepEqual(selfToast(pending()), { title: "Moddr updated", body: "Now at 0bbc8bc. The agent's herdr-app check is in the 'moddr update' space.", level: "info", action: open });
   assert.deepEqual(selfToast(pending("restore", { backup: "20261123-191918-3ca957c" })),
-    { title: "Moddr restored", body: "From the backup of Nov 23, 19:19.", level: "info", action: open });
+    { title: "Moddr restored", body: "From the backup of Nov 23, 19:19. The agent's herdr-app check is in the 'moddr restore' space.", level: "info", action: open });
 });
 
 test("backupWhen and sameFolder", () => {
@@ -188,4 +188,14 @@ test("backupWhen and sameFolder", () => {
   assert.equal(sameFolder("/mnt/c/x", "/mnt/c/x/"), true);
   assert.equal(sameFolder("/mnt/c/x", "/mnt/c/y"), false);
   assert.equal(sameFolder("", ""), false);
+});
+
+test("selfPrune: room for the agent's backup, the newest kept, the restore's source never removed", () => {
+  const list = ["20261208-1", "20261207-1", "20261206-1", "20261205-1"].map((id) => ({ id, dir: `/b/${id}` }));
+  assert.deepEqual(selfPrune(list, 3).map((b) => b.id), ["20261206-1", "20261205-1"]);
+  assert.deepEqual(selfPrune(list.slice(0, 2), 3), []);
+  assert.deepEqual(selfPrune([], 3), []);
+  // A restore from an older backup keeps it, and frees room among the others.
+  assert.deepEqual(selfPrune(list, 3, list[3]).map((b) => b.id), ["20261207-1", "20261206-1"]);
+  assert.deepEqual(selfPrune(list, 1, list[0]).map((b) => b.id), ["20261207-1", "20261206-1", "20261205-1"]);
 });
