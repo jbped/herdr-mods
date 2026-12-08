@@ -121,7 +121,7 @@ Moves one ticket's folder from the vault (the Fallback root) to a Home root, whe
 2. Show the person what it printed: the source and target folders, the files, any `skipped` links, the Evidence links (`outside` and `missing` ones will not open from the home), the `inbound` notes that link into the folder and will break once the vault copy is deleted (they are not edited), and the `repo:` line it adds to the Register. Ask whether to copy. On exit 1, show the reason and stop.
 3. On their go, run it with `--write`. It copies, reads every file back and prints `copied and verified`. The vault copy stays.
 4. Tell the person where the copy is, and ask whether to delete the vault copy.
-5. On their go, run it with `--delete-source`. It reads the copy back again and deletes the vault copy only when it matches.
+5. On their go, run it with `--delete-source`. It reads the copy back again and deletes the vault copy only when it matches. It exits 1 while the folder holds a link (the dry run lists them as `skipped`): show them to the person, who moves or removes them.
 
 Exit 3 at step 3 or 5 means the copy does not match: show the files it lists and stop. Nothing was deleted. A rerun of the same step is safe: `--write` finishes an interrupted copy or reports `already copied and verified`, and `--delete-source` reports `already moved` once the vault copy is gone. Never edit the notes it lists as `inbound`, and never move or delete a ticket folder by hand.
 
