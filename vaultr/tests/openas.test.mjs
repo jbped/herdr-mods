@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { state, ran, overlays, closed } from "./herdr-shim.mjs";
-import { openAs, setOpenAs, openAsOption, OPEN_AS, onOpenAsChange, claimSlot, isLauncher } from "../mods/vaultr/kit/open-as.js";
+import { openAs, setOpenAs, openAsOption, OPEN_AS, onOpenAsChange, claimSlot, isLauncher, openFor } from "../mods/vaultr/kit/open-as.js";
 import { paneIn, keyAction } from "../mods/vaultr/openpane.js";
 
 const vaultr = (pane, tab, focused = false) => ({ pane, tab, focused, mod: "vaultr" });
@@ -200,4 +200,48 @@ test("open as: the launcher is an overlay copy without the dialog prop", () => {
   assert.equal(isLauncher(), false);
   state.props = { pane: true };
   assert.equal(isLauncher(), false);
+});
+
+// A link click: Place (place.js) says where, openFor opens or reuses the tab or pane there.
+const note = { vault: "C:/v", note: "a.md", temporary: false, obsidian: false, line: null };
+const from = { space: "s1", tab: "t1", pane: "p1" };
+
+test("link: a new tab opens in the clicked space with the note, and remembers the clicked tab", () => {
+  openFor("vaultr", "Vault", { do: "new", kind: "tab", slot: "tab:s1", space: "s1" }, from, note);
+  assert.deepEqual(ran, [{ name: "tab.new", args: { name: "Vault", mod: "vaultr", space: "s1", props: { tab: true, slot: "tab:s1", open: note } } }]);
+  assert.deepEqual(state.shared["vaultr.back"], from);
+});
+
+test("link: the space's Vaultr Tab is shown, given the keyboard and sent the note", () => {
+  state.focused = { space: "s1", tab: "t1", pane: "p1" };
+  state.shared["vaultr.goto"] = { n: 4 };
+  openFor("vaultr", "Vault", { do: "reuse", slot: "tab:s1", pane: "v1", tab: "t9" }, from, note);
+  assert.deepEqual(ran, [{ name: "tab.select", args: { id: "t9" } }, { name: "vaultr.focus", args: undefined }]);
+  assert.deepEqual(state.shared["vaultr.goto"], { slot: "tab:s1", ...note, n: 5 });
+  assert.deepEqual(state.shared["vaultr.back"], from);
+});
+
+test("link: a Vaultr Tab in a space that is not focused selects that space first", () => {
+  state.focused = { space: "s2", tab: "t5", pane: "p5" };
+  openFor("vaultr", "Vault", { do: "reuse", slot: "tab:s1", pane: "v1", tab: "t9" }, from, note);
+  assert.deepEqual(ran.slice(0, 2), [{ name: "space.select", args: { id: "s1" } }, { name: "tab.select", args: { id: "t9" } }]);
+});
+
+test("link: a new pane splits the clicked pane with the note", () => {
+  openFor("vaultr", "Vault", { do: "new", kind: "pane", slot: "pane:t1", pane: "p1" }, from, note);
+  assert.deepEqual(ran, [{ name: "pane.split", args: { pane: "p1", direction: "right", mod: "vaultr", props: { pane: true, slot: "pane:t1", open: note } } }]);
+  assert.equal(state.shared["vaultr.pane-back"], "p1");
+});
+
+test("link: the tab's Vaultr Pane is focused, sent the note, and goes back to the clicked pane", () => {
+  state.shared["vaultr.goto"] = { n: 1 };
+  openFor("vaultr", "Vault", { do: "reuse", slot: "pane:t1", pane: "v2", tab: "t1" }, from, note);
+  assert.deepEqual(ran, [{ name: "pane.focus", args: { pane: "v2" } }, { name: "vaultr.focus", args: undefined }]);
+  assert.deepEqual(state.shared["vaultr.goto"], { slot: "pane:t1", ...note, n: 2 });
+  assert.equal(state.shared["vaultr.pane-back"], "p1");
+});
+
+test("link: a click with no pane splits the focused one", () => {
+  openFor("vaultr", "Vault", { do: "new", kind: "pane", slot: "pane:t1", pane: null }, { space: "s1", tab: "t1", pane: null }, note);
+  assert.deepEqual(ran, [{ name: "pane.split", args: { direction: "right", mod: "vaultr", props: { pane: true, slot: "pane:t1", open: note } } }]);
 });

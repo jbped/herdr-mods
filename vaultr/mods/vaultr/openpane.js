@@ -39,6 +39,9 @@ export function keyAction(all, mod, here, back, slots) {
   return { do: "back", to: typeof back === "string" && back !== own.pane && all.some((p) => p.pane === back) ? back : null };
 }
 
+/** The pane the key goes back to from the Vaultr Pane. @param {string} mod @param {string} pane */
+export function setPaneBack(mod, pane) { setShared(backKey(mod), pane); }
+
 /**
  * Splits `pane` (the focused one when null) to the right with a new Vaultr Pane for `tab`.
  * @param {string} mod @param {{ tab: string, pane: string | null }} at @param {Record<string, unknown>} [extra] more props, such as `open`
