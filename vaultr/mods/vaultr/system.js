@@ -86,10 +86,15 @@ export function pollsVault(env, vault, rejected = false) {
 // Everything below the vault that is not a folder, with its size and time, skipping what the walk
 // skips. It is the file list of a vault read by Linux path, and the poll's signature. -H follows the
 // vault folder when it is a symlink, not links below it. Each record ends in NUL and the path comes
-// last, so no name can split a record. -> [program, args]
-export function listCommand(env, vault) {
-  return ["find", ["-H", linuxForm(vault, env.wsl), "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune",
-    "-o", "!", "-type", "d", "-printf", "%s\\t%T@\\t%P\\0"]];
+// last, so no name can split a record. With a limit, find stops once that many files are listed:
+// head ends the pipe and find with it. A folder that is not there or cannot be read fails, as find
+// alone does. -> [program, args]
+export function listCommand(env, vault, limit = Infinity) {
+  const find = ["-H", linuxForm(vault, env.wsl), "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune",
+    "-o", "!", "-type", "d", "-printf", "%s\\t%T@\\t%P\\0"];
+  if (!Number.isFinite(limit)) return ["find", find];
+  const script = 'n=$1; shift; [ -d "$2" ] && [ -r "$2" ] && [ -x "$2" ] || { echo "Cannot read $2" >&2; exit 1; }; find "$@" | head -z -n "$n"';
+  return ["sh", ["-c", script, "vaultr", String(Math.max(0, Math.floor(limit))), ...find]];
 }
 
 // listCommand's output -> Map of path below the vault -> "size time".
