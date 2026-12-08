@@ -7,6 +7,7 @@ import { appHome, exec, readTextFile, settings, window as win, writeTextFile } f
 import * as fs from "fs/promises";
 import { ignored } from "./track.js";
 import { argPath, isWindowsHere, openCommand } from "./platform.js";
+import { within } from "./guard.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 export const filePath = () => `${appHome()}/moddr.json`;
@@ -100,12 +101,17 @@ export async function list(root) {
 }
 
 /** { "<relative path>": "<git blob sha>" } for the files under a folder, hashed by git as it
- *  hashes them for a commit (no line-ending changes). */
-export async function filesIn(root) {
+ *  hashes them for a commit (no line-ending changes). wait: the caller's timer, for a deadline
+ *  past Herdr's own timeout. */
+export async function filesIn(root, wait = null) {
   const paths = await list(root);
   if (!paths.length) return {};
   let r;
-  try { r = await exec("git", ["hash-object", "--no-filters", "--", ...paths], { cwd: argPath(root, windowsHere()), timeout: 20000 }); } catch { throw new Error("git could not be run. Moddr needs git to compare files"); }
+  try {
+    r = await within(exec("git", ["hash-object", "--no-filters", "--", ...paths], { cwd: argPath(root, windowsHere()), timeout: 20000 }), 30000, wait, "git hash-object");
+  } catch (e) {
+    throw new Error(/did not answer|took longer/.test(String(e?.message)) ? e.message : "git could not be run. Moddr needs git to compare files");
+  }
   if (r.code !== 0) throw new Error(`git hash-object failed: ${(r.stderr || r.stdout || "").trim().slice(0, 200)}`);
   const shas = r.stdout.trim().split(/\r?\n/);
   if (shas.length !== paths.length) throw new Error("git hash-object answered with the wrong number of lines");
@@ -113,4 +119,4 @@ export async function filesIn(root) {
 }
 
 /** The mod's own files, hashed. */
-export const files = (name) => filesIn(`${modsDir()}/${name}`);
+export const files = (name, wait = null) => filesIn(`${modsDir()}/${name}`, wait);

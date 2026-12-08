@@ -7,11 +7,16 @@
 //
 // Herdr's fs.writeFile writes 0 bytes for binary data, so text files are written as text and
 // every other file is copied by the system (cmd's copy on Windows, cp elsewhere, WSL mode included).
+//
+// Every program run here is awaited with a deadline on the caller's timer (`wait`, from cx.timer)
+// a little past Herdr's own timeout, so a call that never answers fails the step with its reason
+// instead of holding the update.
 import { appHome, exec, knownAgents, machines, run, focused, spaces } from "herdr";
 import * as fs from "fs/promises";
 import * as store from "./store.js";
 import { sourceUrl, writePlan } from "./track.js";
 import { argPath, copyCommand, herdrAppCommands, placePath } from "./platform.js";
+import { within } from "./guard.js";
 
 const TEXT = /\.(m?js|cjs|json|md|svg|txt|css|ts|html|toml|ya?ml|csv)$/i;
 const KEEP_BACKUPS = 3;
@@ -23,17 +28,21 @@ export const backupsDir = (name) => `${dataDir()}/backups/${name}`;
 const appOnWindows = () => /^[A-Za-z]:[\\/]/.test(appHome());
 const windowsHere = store.windowsHere;
 const parent = (p) => p.replace(/[\\/][^\\/]*$/, "");
+const GRACE = 10e3; // Moddr's deadline is Herdr's timeout plus this
+
+/** exec with Moddr's deadline on the timer `wait`, past Herdr's own `timeout`. */
+const execWithin = (cmd, args, opts, wait) => within(exec(cmd, args, opts), opts.timeout + GRACE, wait, cmd);
 
 async function exists(p) {
   try { return await fs.exists(p); } catch { return false; }
 }
 
 /** Copies one file, making its folder. */
-export async function copyFile(src, dst) {
+export async function copyFile(src, dst, wait) {
   await fs.mkdir(parent(dst), { recursive: true });
   if (TEXT.test(src)) { await fs.writeFile(dst, await fs.readFile(src, "utf8")); return; }
   const [cmd, args] = copyCommand(src, dst, windowsHere());
-  const r = await exec(cmd, args, { timeout: 20000 });
+  const r = await execWithin(cmd, args, { timeout: 20000 }, wait);
   if (r.code !== 0) throw new Error(`Copying ${src} failed: ${(r.stderr || r.stdout).trim().slice(0, 200)}`);
 }
 
@@ -49,17 +58,17 @@ export async function rmTree(dir) {
 }
 
 /** Copies every file of a folder (skipping Herdr's own and dot files) into another. */
-async function copyTree(src, dst) {
-  for (const p of await store.list(src)) await copyFile(`${src}/${p}`, `${dst}/${p}`);
+async function copyTree(src, dst, wait) {
+  for (const p of await store.list(src)) await copyFile(`${src}/${p}`, `${dst}/${p}`, wait);
 }
 
 /** Downloads the source folder at the branch's newest commit into `dir` with a sparse git
  *  clone. Returns { root: the folder's files, sha }. */
-export async function stage(src, dir) {
+export async function stage(src, dir, wait) {
   await rmTree(dir);
   await fs.mkdir(parent(dir), { recursive: true });
   const git = async (args, what) => {
-    const r = await exec("git", args, { timeout: 180000 }).catch(() => ({ code: -1, stderr: "git could not be run" }));
+    const r = await execWithin("git", args, { timeout: 180000 }, wait).catch((e) => ({ code: -1, stderr: String(e?.message ?? e) || "git could not be run" }));
     if (r.code !== 0) throw new Error(`${what} failed: ${(r.stderr || r.stdout || "").trim().slice(0, 300)}`);
     return r.stdout.trim();
   };
@@ -88,10 +97,10 @@ export async function backups(name) {
 }
 
 /** Copies the mod's folder to a new backup and keeps the newest few. Returns its folder. */
-export async function backup(name, label = "") {
+export async function backup(name, label = "", wait = null) {
   const dir = `${backupsDir(name)}/${stamp()}${label ? `-${label}` : ""}`;
   await fs.mkdir(dir, { recursive: true });
-  await copyTree(`${store.modsDir()}/${name}`, dir);
+  await copyTree(`${store.modsDir()}/${name}`, dir, wait);
   for (const old of (await backups(name)).slice(KEEP_BACKUPS)) await rmTree(old.dir);
   return dir;
 }
@@ -99,11 +108,11 @@ export async function backup(name, label = "") {
 /** Makes the live mod folder hold the files of `from`, one file at a time. */
 async function apply(name, from, { wait, onStep }) {
   const live = `${store.modsDir()}/${name}`;
-  const { write, remove } = writePlan(await store.files(name), await store.filesIn(from));
+  const { write, remove } = writePlan(await store.files(name, wait), await store.filesIn(from, wait));
   let i = 0;
   for (const p of write) {
     onStep(`Writing ${p} (${++i} of ${write.length})`);
-    await copyFile(`${from}/${p}`, `${live}/${p}`);
+    await copyFile(`${from}/${p}`, `${live}/${p}`, wait);
     await wait(PAUSE);
   }
   for (const p of remove) {
@@ -119,9 +128,9 @@ export async function update(name, entry, { wait, onStep = () => {} }) {
   if (name === "moddr") throw new Error("Moddr cannot rewrite itself while it runs. Copy its folder from the source by hand");
   onStep("Downloading the source");
   const dir = `${dataDir()}/staging/${name}`;
-  const { root, sha } = await stage(entry.source, dir);
+  const { root, sha } = await stage(entry.source, dir, wait);
   onStep("Backing up your files");
-  const saved = await backup(name, (entry.installed ?? "unknown").slice(0, 7));
+  const saved = await backup(name, (entry.installed ?? "unknown").slice(0, 7), wait);
   const done = await apply(name, root, { wait, onStep });
   await rmTree(dir).catch(() => {});
   return { ...done, sha, backup: saved };
@@ -130,7 +139,7 @@ export async function update(name, entry, { wait, onStep = () => {} }) {
 /** Puts a backup back. The files there now are backed up first, so a restore can be undone. */
 export async function restore(name, from, { wait, onStep = () => {} }) {
   onStep("Backing up your files");
-  await backup(name, "before-restore");
+  await backup(name, "before-restore", wait);
   return apply(name, from, { wait, onStep });
 }
 
@@ -140,7 +149,7 @@ export async function restore(name, from, { wait, onStep = () => {} }) {
  *  computer, then the others. A machine counts when an agent is installed there and it can see
  *  this computer's files (this computer, or WSL on it). In WSL mode this computer is Linux and
  *  gets the /mnt/<d>/ path. Returns { machine, agent, path } or null. */
-async function agentPlace() {
+async function agentPlace(wait) {
   const dir = appHome();
   const focusedMachine = spaces().find((s) => s.id === focused()?.space)?.machine ?? null;
   const order = [focusedMachine, null, ...machines().map((m) => m.name).filter(Boolean)];
@@ -151,10 +160,10 @@ async function agentPlace() {
     let path = placePath(dir, machine, windowsHere());
     if (machine !== null) {
       if (!appOnWindows()) continue;
-      const r = await exec("test", ["-d", path], { on: machine, timeout: 15000 }).catch(() => null);
+      const r = await execWithin("test", ["-d", path], { on: machine, timeout: 15000 }, wait).catch(() => null);
       if (r?.code !== 0) continue;
     }
-    const agents = await knownAgents({ on: machine }).catch(() => []);
+    const agents = await within(knownAgents({ on: machine }), 30e3 + GRACE, wait, "Finding agents").catch(() => []);
     const agent = agents.find((a) => a.installed);
     if (agent) return { machine, agent, path };
   }
@@ -206,24 +215,24 @@ function brief({ name, entry, live, paths, backupDir, diffStat, herdrApp }) {
  * Prepares <data>/drift/<name>/ (local copy, upstream copy, diff, BRIEF.md) and opens a new space
  * there with the person's agent. Returns { space, agent, machine } or throws a message fit to show.
  */
-export async function openDrift(name, entry, { onStep = () => {} } = {}) {
+export async function openDrift(name, entry, { wait = null, onStep = () => {} } = {}) {
   const dir = `${dataDir()}/drift/${name}`;
   const live = `${store.modsDir()}/${name}`;
   onStep("Finding an agent");
-  const place = await agentPlace();
+  const place = await agentPlace(wait);
   if (!place) throw new Error("No agent is installed where Moddr can start one. Install one from Herdr's + menu first");
   onStep("Downloading the source");
   await rmTree(dir);
-  const { root } = await stage(entry.source, `${dir}/.source`);
+  const { root } = await stage(entry.source, `${dir}/.source`, wait);
   onStep("Copying the files");
-  await copyTree(root, `${dir}/upstream`);
-  await copyTree(live, `${dir}/local`);
+  await copyTree(root, `${dir}/upstream`, wait);
+  await copyTree(live, `${dir}/local`, wait);
   await rmTree(`${dir}/.source`).catch(() => {});
   onStep("Backing up your files");
-  const backupDir = await backup(name, "drift");
+  const backupDir = await backup(name, "drift", wait);
   const cwd = argPath(dir, windowsHere());
-  const diff = await exec("git", ["diff", "--no-index", "--no-color", "local", "upstream"], { cwd, timeout: 30000 }).catch(() => null);
-  const stat = await exec("git", ["diff", "--no-index", "--stat", "local", "upstream"], { cwd, timeout: 30000 }).catch(() => null);
+  const diff = await execWithin("git", ["diff", "--no-index", "--no-color", "local", "upstream"], { cwd, timeout: 30000 }, wait).catch(() => null);
+  const stat = await execWithin("git", ["diff", "--no-index", "--stat", "local", "upstream"], { cwd, timeout: 30000 }, wait).catch(() => null);
   await fs.writeFile(`${dir}/drift.diff`, diff?.stdout ?? "");
   const conv = (p) => placePath(p, place.machine, windowsHere());
   const agentsMd = `${appHome()}/AGENTS.md`;

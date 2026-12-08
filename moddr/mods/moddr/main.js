@@ -7,14 +7,20 @@
 //           refreshes in the background when one is due.
 // Both refresh through engine.js. The dialog also refreshes when it opens and one is due.
 // The record is <appHome>/moddr.json (store.js). The comparison is track.js.
+//
+// Herdr drops a copy's pending calls when the copy closes or reloads, so work in the dialog (an
+// update, Update all, a restore, a drift space) stops when the dialog closes. The dialog keeps a
+// record of its work in moddr.work and beats it; the next dialog shows work whose copy went away
+// as stopped, on its row or in the Update all banner (guard.js).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, InputState, Input } from "gpui-base";
-import { checking, closeOverlay, props, run, settings, shared, theme } from "herdr";
+import { checking, closeOverlay, props, run, setShared, settings, shared, theme } from "herdr";
 import { SEARCH, parseSource, resolve, sourceUrl, state } from "./track.js";
-import { Ctx, RUNNING, SUMMARY, busyElsewhere, io, settings as settings_ } from "./engine.js";
+import { Ctx, SUMMARY, busyElsewhere, io, settings as settings_ } from "./engine.js";
 import { backups, openDrift, restore, update } from "./update.js";
 import { openUrl } from "./store.js";
+import { BEAT, leftWork, stoppedBatch, stoppedText } from "./guard.js";
 
 const HALF_PAGE = 6;
 const SHOWN_COMMITS = 8;
@@ -29,6 +35,9 @@ const KEYS = [
   ["q", "close"], ["?", "hide this list"],
 ];
 const SORT = "moddr.sort"; // localStorage: "state" or "source"
+const WORK = "moddr.work"; // shared: the dialog's work in hand (guard.js)
+/** A timer for the deadlines, on the task's own cx. */
+const waiter = (cx) => (ms) => new Promise((done) => cx.timer.after(ms, () => done()));
 const SECTIONS = [
   { key: "updates", title: "Updates" },
   { key: "attention", title: "Needs a look" },
@@ -107,6 +116,10 @@ export default class Moddr extends View {
     this.confirm = null; // { name, kind: "update" | "restore" } or { kind: "all", names, skipped } waiting for y
     this.op = null; // { name, kind, step, error } while files change or a drift space is prepared
     this.batch = null; // U: { names, at, failed: [[name, error]], done } while and after it runs
+    this.work = null; // the record of the work in hand, as shared in moddr.work
+    this.stopped = null; // { name, text }: work on that mod that stopped when its dialog closed
+    this.beatAt = 0;
+    this.elsewhere = false; // another copy's refresh, as last rendered
     this.saved = {}; // name -> its backups, newest first
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
@@ -116,6 +129,13 @@ export default class Moddr extends View {
     this.handle.focus();
     if (checking()) return;
     cx.timer.after(600, () => { if (!this.editing) this.handle.focus(); });
+    const left = leftWork(shared(WORK), this.ctx.id);
+    if (left) {
+      if (left.kind === "all") this.batch = stoppedBatch(left);
+      else this.stopped = { name: left.name, text: stoppedText(left) };
+      if (left.name) this.sel = left.name;
+      setShared(WORK, null);
+    }
     cx.spawn(async (cx) => {
       await this.ctx.load();
       await this.loadBackups();
@@ -127,6 +147,7 @@ export default class Moddr extends View {
     });
     // Another copy (the badge) may refresh while this is open: load what it saved.
     cx.timer.every(3000, (cx) => {
+      this.pulse(cx);
       const at = shared(SUMMARY)?.at ?? 0;
       if (at > this.seen && !this.ctx.running) {
         this.seen = at;
@@ -137,22 +158,61 @@ export default class Moddr extends View {
 
   initBadge(cx) {
     if (checking()) return;
+    this.beatAt = 0;
+    this.elsewhere = false;
     const tick = (cx) => cx.spawn(async (cx) => {
-      if (this.ctx.running || busyElsewhere(false)) return;
+      if (this.ctx.running || busyElsewhere(this.ctx.id)) return;
       await this.ctx.load();
       if (!this.ctx.due()) { if (!shared(SUMMARY)) this.ctx.share(); return; }
       if (this.ctx.gh === null) await this.ctx.signIn();
-      await this.ctx.refresh({ onChange: () => cx.notify() });
+      await this.ctx.refresh({ onChange: () => cx.notify(), wait: waiter(cx) });
       this.seen = shared(SUMMARY)?.at ?? 0;
     });
     cx.timer.after(BADGE_FIRST, (cx) => tick(cx));
     cx.timer.every(BADGE_POLL, (cx) => tick(cx));
+    // Beats this copy's mark while it refreshes, and drops the spinner when another copy's mark
+    // stops beating. Runs while hidden too: a refresh does.
+    cx.timer.every(BEAT, (cx) => this.pulse(cx));
+  }
+
+  /** Beats this copy's marks, and redraws when another copy's refresh starts or goes stale. */
+  pulse(cx) {
+    const now = Date.now();
+    if (now - this.beatAt >= BEAT) {
+      this.beatAt = now;
+      this.ctx.beat();
+      if (this.work) this.setWork({});
+    }
+    const elsewhere = busyElsewhere(this.ctx.id);
+    if (elsewhere !== this.elsewhere) { this.elsewhere = elsewhere; cx.notify(); }
+  }
+
+  /** Changes the record of the work in hand and shares it, beaten now. null: the work ended. */
+  setWork(change) {
+    this.work = change === null ? null : { ...this.work, ...change, beat: Date.now() };
+    setShared(WORK, this.work);
+  }
+
+  /** Herdr's last call when the dialog closes: its work stops here, so say so in the record, and
+   *  take back this copy's running mark. */
+  async close() {
+    if (this.ctx.running) this.ctx.unmark();
+    if (this.work) setShared(WORK, { ...this.work, stopped: true });
+  }
+
+  /** The onStep of an update or restore: shows the step and notes when live files start to change. */
+  stepper(cx) {
+    return (step) => {
+      if (this.op) this.op.step = step;
+      if (/^(Writing|Removing) /.test(step) && this.work && !this.work.files) this.setWork({ files: true });
+      cx.notify();
+    };
   }
 
   refresh(cx, force = false) {
     if (this.ctx.running || checking()) return;
     cx.spawn(async (cx) => {
-      await this.ctx.refresh({ force, onChange: () => cx.notify() });
+      await this.ctx.refresh({ force, onChange: () => cx.notify(), wait: waiter(cx) });
       this.seen = shared(SUMMARY)?.at ?? 0;
       cx.notify();
     });
@@ -160,7 +220,7 @@ export default class Moddr extends View {
 
   checkOne(name, cx) {
     cx.spawn(async (cx) => {
-      try { await this.ctx.checkOne(name, () => cx.notify()); } catch { /* the error is on the record */ }
+      try { await this.ctx.checkOne(name, () => cx.notify(), waiter(cx)); } catch { /* the error is on the record */ }
       this.ctx.share();
       cx.notify();
     });
@@ -215,16 +275,19 @@ export default class Moddr extends View {
   /** Updates each mod in turn, a backup first, then checks it again. A failure does not stop the rest. */
   updateAll(cx, names) {
     this.confirm = null;
+    this.stopped = null;
     this.batch = { names, at: 0, failed: [], done: false };
+    this.work = { id: this.ctx.id, kind: "all", names, at: 0, failed: [], files: false, started: Date.now() };
     cx.spawn(async (cx) => {
-      const wait = (ms) => new Promise((done) => cx.timer.after(ms, () => done()));
+      const wait = waiter(cx);
       for (const [i, name] of names.entries()) {
         const e = this.ctx.entry(name);
         this.batch.at = i;
+        this.setWork({ at: i, name, failed: this.batch.failed, files: false });
         this.op = { name, kind: "update", step: "Starting", error: null };
         cx.notify();
         try {
-          await update(name, e, { wait, onStep: (step) => { this.op.step = step; cx.notify(); } });
+          await update(name, e, { wait, onStep: this.stepper(cx) });
         } catch (err) {
           this.batch.failed.push([name, String(err?.message ?? err)]);
         }
@@ -233,6 +296,7 @@ export default class Moddr extends View {
         if (e?.source) this.checkOne(name, cx);
       }
       this.batch.done = true;
+      this.setWork(null);
       cx.notify();
     });
   }
@@ -245,11 +309,14 @@ export default class Moddr extends View {
   /** Runs an update or a restore, then checks the mod again. */
   change(cx, name, kind) {
     this.confirm = null;
+    this.stopped = null;
     const e = this.ctx.entry(name);
     this.op = { name, kind, step: "Starting", error: null };
+    this.work = null;
+    this.setWork({ id: this.ctx.id, kind, name, files: false, started: Date.now() });
     cx.spawn(async (cx) => {
-      const wait = (ms) => new Promise((done) => cx.timer.after(ms, () => done()));
-      const onStep = (step) => { this.op.step = step; cx.notify(); };
+      const wait = waiter(cx);
+      const onStep = this.stepper(cx);
       try {
         if (kind === "update") await update(name, e, { wait, onStep });
         else await restore(name, this.saved[name][0].dir, { wait, onStep });
@@ -257,6 +324,7 @@ export default class Moddr extends View {
       } catch (err) {
         this.op = { name, kind, step: null, error: String(err?.message ?? err) };
       }
+      this.setWork(null);
       this.saved[name] = await backups(name);
       cx.notify();
       if (e?.source) this.checkOne(name, cx);
@@ -267,15 +335,20 @@ export default class Moddr extends View {
   discuss(cx, name) {
     const e = this.ctx.entry(name);
     if (!e?.source || !e.check?.latest || this.op) return;
+    this.stopped = null;
     this.op = { name, kind: "drift", step: "Starting", error: null };
+    this.work = null;
+    this.setWork({ id: this.ctx.id, kind: "drift", name, started: Date.now() });
     cx.spawn(async (cx) => {
       try {
-        await openDrift(name, e, { onStep: (step) => { this.op.step = step; cx.notify(); } });
+        await openDrift(name, e, { wait: waiter(cx), onStep: (step) => { this.op.step = step; cx.notify(); } });
         this.op = null;
+        this.setWork(null);
         this.saved[name] = await backups(name);
-        this.close();
+        this.dismiss();
       } catch (err) {
         this.op = { name, kind: "drift", step: null, error: String(err?.message ?? err) };
+        this.setWork(null);
       }
       cx.notify();
     });
@@ -352,7 +425,8 @@ export default class Moddr extends View {
   }
 
 
-  close() {
+  /** Closes the dialog. */
+  dismiss() {
     const id = props()?.overlay;
     if (id != null) closeOverlay(id);
   }
@@ -376,7 +450,7 @@ export default class Moddr extends View {
     const plain = !m.control && !m.alt && !m.platform;
     const shift = Boolean(m.shift);
     const name = this.selected();
-    if (k === "escape" || (plain && !shift && k === "q")) this.close();
+    if (k === "escape" || (plain && !shift && k === "q")) this.dismiss();
     else if (ev.keystroke === "ctrl-d") this.move(HALF_PAGE);
     else if (ev.keystroke === "ctrl-u") this.move(-HALF_PAGE);
     else if (ev.keystroke === "ctrl-r") this.refresh(cx);
@@ -417,7 +491,7 @@ export default class Moddr extends View {
     const p = props() ?? {};
     const sum = shared(SUMMARY);
     const updates = Array.isArray(sum?.updates) ? sum.updates : [];
-    const running = this.ctx.running || Boolean(shared(RUNNING)?.at);
+    const running = this.ctx.running || busyElsewhere(this.ctx.id);
     const color = updates.length ? t.done : sum?.error ? t.working : t.muted;
     const tip = running ? "Moddr is checking your mods"
       : updates.length ? `Updates: ${updates.join(", ")}`
@@ -446,7 +520,7 @@ export default class Moddr extends View {
   renderDialog(t) {
     const ctx = this.ctx;
     const mono = String(settings()?.font ?? "") || "JetBrains Mono";
-    const elsewhere = !ctx.running && busyElsewhere(false);
+    const elsewhere = !ctx.running && busyElsewhere(ctx.id);
     const busy = ctx.running || elsewhere;
     const free = !this.op && !busy && !(this.batch && !this.batch.done);
     const sel = this.selected();
@@ -526,6 +600,7 @@ export default class Moddr extends View {
         return box;
       }
       if (op?.error) box.child(text(op.error, 12, t.blocked));
+      else if (this.stopped?.name === name) box.child(text(this.stopped.text, 12, t.blocked));
       if (ask) {
         const q = ask === "update"
           ? `${edits.length ? `Replace your changes to ${edits.length} ${edits.length === 1 ? "file" : "files"}?` : `Update ${name}?`} A backup is kept.`

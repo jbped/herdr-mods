@@ -2,19 +2,33 @@
 // check every tracked one, save, tell the other copies, and notify about new updates.
 //
 // Copies coordinate through two shared values:
-//   moddr.running  { at } while a copy refreshes. Another copy skips its refresh meanwhile.
+//   moddr.running  { id, at, beat } while a copy refreshes. Another copy skips its refresh
+//                  meanwhile. The copy beats it (Ctx.beat) from a timer: Herdr drops a closed or
+//                  reloaded copy's work mid-await, so a mark that stops beating is from a copy that
+//                  went away (guard.js).
 //   moddr.summary  { at, updates: [names], tracked, error } after each refresh.
+//
+// Every GitHub request and git call a refresh awaits has a deadline on the caller's timer, so a
+// call that never answers ends the refresh with an error instead of holding it.
 import { notify, setShared, shared } from "herdr";
 import * as store from "./store.js";
 import { check, discover, repoKey, repoOf, sourcesIn, state } from "./track.js";
+import { copyId, othersMark, within } from "./guard.js";
 
 export const RUNNING = "moddr.running";
 export const SUMMARY = "moddr.summary";
 const HOUR = 3600e3;
 const RETRY_FIND = 7 * 24 * HOUR; // a mod with no source found is looked for again after this
-const STALE_RUN = 20 * 60e3; // a running mark older than this is from a copy that went away
+const FETCH_LIMIT = 30e3; // a GitHub request with no answer by then fails
+const FILES_LIMIT = 30e3; // git hash-object (Herdr stops it at 20 s)
 
 export const io = { fetch: (url, opts) => fetch(url, opts), files: (name) => store.files(name) };
+
+/** io with a deadline on each call, on the timer `wait`. */
+const bounded = (wait) => ({
+  fetch: (url, opts) => within(io.fetch(url, opts), FETCH_LIMIT, wait, "GitHub"),
+  files: (name) => within(io.files(name), FILES_LIMIT, wait, "git hash-object"),
+});
 
 /** moddr.json's settings with their defaults. */
 export function settings(data) {
@@ -26,10 +40,9 @@ export function settings(data) {
   };
 }
 
-/** True when another copy is refreshing now. */
-export function busyElsewhere(mine) {
-  const r = shared(RUNNING);
-  return Boolean(r?.at) && !mine && Date.now() - r.at < STALE_RUN;
+/** True when another copy than `id` is refreshing now. */
+export function busyElsewhere(id) {
+  return othersMark(shared(RUNNING), id);
 }
 
 export class Ctx {
@@ -42,6 +55,20 @@ export class Ctx {
     this.gh = null;
     this.running = false; // this copy is refreshing
     this.phase = null; // "finding" or "checking" while running
+    this.id = copyId(); // this copy's, in its running mark
+  }
+
+  /** Refreshes this copy's running mark. Called from the copy's timer while it runs. */
+  beat() {
+    if (!this.running) return;
+    const r = shared(RUNNING);
+    if (r && r.id !== this.id) return;
+    setShared(RUNNING, { id: this.id, at: r?.at ?? Date.now(), beat: Date.now() });
+  }
+
+  /** Clears this copy's running mark, if it is still there. */
+  unmark() {
+    if (shared(RUNNING)?.id === this.id) setShared(RUNNING, null);
   }
 
   async load() {
@@ -81,14 +108,15 @@ export class Ctx {
     e.check = { at: Date.now(), latest: found.latest, behind: found.behind, more: found.more, edited: found.edited, fp: found.fp, error: null };
   }
 
-  /** Checks one tracked mod and saves it. Throws GitHub's rate limit so a refresh can stop. */
-  async checkOne(name, onChange = () => {}) {
+  /** Checks one tracked mod and saves it. Throws GitHub's rate limit so a refresh can stop.
+   *  wait: the caller's timer, for the deadlines. */
+  async checkOne(name, onChange = () => {}, wait = null) {
     const e = this.entry(name);
     if (!e?.source || this.busy.has(name)) return;
     this.busy.add(name);
     onChange();
     let found;
-    try { found = await check(io, name, e, this.token()); } catch (err) {
+    try { found = await check(bounded(wait), name, e, this.token()); } catch (err) {
       found = { error: String(err?.message ?? err) };
       if (err?.rate) { this.busy.delete(name); onChange(); throw err; }
     }
@@ -99,7 +127,7 @@ export class Ctx {
   }
 
   /** Looks for the sources of untracked mods. force: also the ones looked for in the last week. */
-  async find({ force = false, onChange = () => {} } = {}) {
+  async find({ force = false, onChange = () => {}, wait = null } = {}) {
     const now = Date.now();
     const names = this.untracked().filter((n) => force || now - (Number(this.entry(n)?.discovered) || 0) >= RETRY_FIND);
     if (!names.length) return { checked: new Set(), stopped: null };
@@ -112,7 +140,7 @@ export class Ctx {
 
     const checked = new Set();
     const changed = new Set();
-    const { tried, stopped } = await discover(io, names, repos, {
+    const { tried, stopped } = await discover(bounded(wait), names, repos, {
       token: this.token(),
       search,
       onResult: (name, { source, result, tracked }) => {
@@ -140,25 +168,26 @@ export class Ctx {
   /**
    * A whole refresh: find sources, check every tracked mod not checked while finding, save, share
    * the summary, and notify about updates not notified before. Returns false when another copy
-   * is refreshing.
+   * is refreshing. wait: the caller's timer, for the deadlines.
    */
-  async refresh({ force = false, onChange = () => {} } = {}) {
-    if (this.running || busyElsewhere(false)) return false;
+  async refresh({ force = false, onChange = () => {}, wait = null } = {}) {
+    if (this.running || busyElsewhere(this.id)) return false;
     this.running = true;
-    setShared(RUNNING, { at: Date.now() });
+    const now = Date.now();
+    setShared(RUNNING, { id: this.id, at: now, beat: now });
     let stopped = null;
     try {
       await this.load();
       this.phase = "finding";
       onChange();
       let checked = new Set();
-      try { ({ checked, stopped } = await this.find({ force, onChange })); } catch (e) { stopped = String(e?.message ?? e); }
+      try { ({ checked, stopped } = await this.find({ force, onChange, wait })); } catch (e) { stopped = String(e?.message ?? e); }
       this.phase = "checking";
       onChange();
       if (!stopped) {
         for (const name of this.tracked()) {
           if (checked.has(name)) continue;
-          try { await this.checkOne(name, onChange); } catch (e) { stopped = String(e?.message ?? e); break; }
+          try { await this.checkOne(name, onChange, wait); } catch (e) { stopped = String(e?.message ?? e); break; }
         }
       }
       this.data.lastRun = { at: Date.now(), error: stopped };
@@ -176,7 +205,7 @@ export class Ctx {
     } finally {
       this.running = false;
       this.phase = null;
-      setShared(RUNNING, null);
+      this.unmark();
       this.share(stopped);
       onChange();
     }
