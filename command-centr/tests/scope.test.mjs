@@ -663,8 +663,8 @@ test("RF17: a failed git answer is asked again after 30 s, a good one never, one
 test("Q63: a space in repo-b, which home-a and home-b both cover, names the tie; a picked Root or none names none", () => {
   const tie = spaceTie({ branch: "12-x", folder: `${FX}/repo-b/src` }, [], ROOTS16);
   assert.deepEqual(tie, { repo: "repo-b", roots: ["home-a", "home-b"] });
-  assert.equal(tieLine(tie), "repo-b is covered by home-a and home-b, so this space shows every Root");
-  assert.equal(tieLine({ repo: "r", roots: ["a", "b", "c"] }), "r is covered by a, b and c, so this space shows every Root");
+  assert.equal(tieLine(tie), "repo-b is covered by home-a and home-b, so this space opens in All roots");
+  assert.equal(tieLine({ repo: "r", roots: ["a", "b", "c"] }), "r is covered by a, b and c, so this space opens in All roots");
   assert.equal(spaceTie({ branch: "x", folder: `${FX}/repo-a` }, [], ROOTS16), null);
   assert.equal(spaceTie({ branch: "x", folder: "C:/scratch" }, [], ROOTS16), null);
   assert.equal(spaceTie({ branch: "x", folder: `${FX}/repo-b`, machine: "box" }, [], ROOTS16), null);
@@ -675,6 +675,22 @@ test("Q63: a space in repo-b, which home-a and home-b both cover, names the tie;
   const wt = "C:/wt/12-x";
   assert.equal(spaceTie({ branch: "12-x", folder: wt }, [], ROOTS16), null);
   assert.equal(spaceTie({ branch: "12-x", folder: wt }, [], ROOTS16, new Map([[pathKey(wt), `${FX}/repo-b`]])).repo, "repo-b");
+});
+
+test("RF26: with one Root, any focus change in the same space resets the scope, as on main", () => {
+  // With one Root home is always null, so the view step never fires.
+  const f = { ticket: "51236", repo: "repo-a" };
+  const before = { space: "s1", ticket: f, home: null };
+  assert.equal(focusStep(before, { space: "s1", ticket: { ...f, repo: "repo-b" }, home: null }, true), "reset");
+  assert.equal(focusStep(before, { space: "s1", ticket: { ...f, repo: null }, home: null }, true), "reset");
+  assert.equal(focusStep(before, { space: "s1", ticket: { ...f, root: "vault" }, home: null }, true), "reset");
+  assert.equal(focusStep(before, { space: "s1", ticket: { ...f, ticket: "51237" }, home: null }, true), "reset");
+  assert.equal(focusStep(before, { space: "s1", ticket: null, home: null }, true), "reset");
+  assert.equal(focusStep({ ...before, ticket: null }, before, true), "reset");
+  assert.equal(focusStep(before, { ...before }, true), "none");
+  // With two Roots, a repo-only change in the same Home root resets too.
+  const inA = { space: "s1", ticket: { ...f, root: "home-a" }, home: "home-a" };
+  assert.equal(focusStep(inA, { ...inA, ticket: { ...inA.ticket, repo: "repo-b" } }, true), "reset");
 });
 
 test("Q62: a late git answer that moves the space into a Home root changes only the view", () => {

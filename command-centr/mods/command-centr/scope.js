@@ -362,18 +362,19 @@ export function spaceTie(space, paneCwds, roots, commonTops = new Map()) {
 // The Focused segment's tooltip line for a tie (Q63).
 export function tieLine(tie) {
   const n = tie.roots;
-  return `${tie.repo} is covered by ${n.slice(0, -1).join(", ")} and ${n.at(-1)}, so this space shows every Root`;
+  return `${tie.repo} is covered by ${n.slice(0, -1).join(", ")} and ${n.at(-1)}, so this space opens in All roots`;
 }
 
 // What a render's focus { space, ticket, home } changes, from the one the last render saw (Q62):
-// "none" (the same focus and Home root, in any space), "view" (the same space and ticket id with its
-// Home root or focus now known otherwise, as when a late git answer moves it into a Home root: the
-// focus, and the view only when home changed) or "reset" (no state yet, or a new focus in another
-// space or with another ticket id: the default scope, view and filters).
+// "none" (the same focus and Home root, in any space), "view" (the same space and ticket id with
+// another Home root, as when a late git answer moves it into a Home root: the focus and the view) or
+// "reset" (no state yet, or any other change: the default scope, view and filters). With one Root home
+// is always null, so every focus change resets, as before Home roots (RF26).
 export function focusStep(prev, now, hasState) {
   if (!hasState || !prev) return "reset";
   if (sameFocus(prev.ticket, now.ticket) && prev.home === now.home) return "none";
-  return prev.space === now.space && (prev.ticket?.ticket ?? null) === (now.ticket?.ticket ?? null) ? "view" : "reset";
+  return prev.space === now.space && prev.home !== now.home
+    && (prev.ticket?.ticket ?? null) === (now.ticket?.ticket ?? null) ? "view" : "reset";
 }
 
 // The footer note once the Roots screen opens: the Talk line goes, any other note stays (TF2, RF24).
