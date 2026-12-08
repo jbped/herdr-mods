@@ -12,7 +12,7 @@ Moddr lists the folders in `~/.config/herdr-app/mods/` that Herdr did not ship, 
 ## Views
 
 - **List**: a dialog, opened by `ctrl-shift-u`, the palette's "Moddr: Open" or the badge.
-- **Badge**: a block in your layout, `{ "mod": "moddr", "props": { "badge": true } }`, 48px wide fits. A box icon in `muted`, or in `done` with the number of mods with updates. A spinner while a refresh runs. The tooltip names the mods with updates, or the last error. A click opens the list. `"bare": true` drops its background and top border.
+- **Badge**: a block in your layout, `{ "mod": "moddr", "props": { "badge": true } }`, 48px wide fits. A box icon in `muted`, or in `done` with the number of mods with updates. A spinner while a refresh, an update or a restore runs. The tooltip names the mods with updates, or the last error. During an update or restore it says what it is doing: "Moddr is updating dockr · Writing main.js (3 of 6)", "Moddr is restoring dockr · …", or "Moddr will update dockr after the check". A click opens the list. `"bare": true` drops its background and top border. With the badge in the layout, updates and restores run in the badge (see Updating).
 
 ## States
 
@@ -53,12 +53,15 @@ The open row shows the new commits, the files you changed, and at most two butto
 | `?` | every key |
 | `q` / `escape` | close. In the source box, `escape` cancels and `enter` saves |
 
+While an update or a restore is waiting or running, `u`, `U`, `z`, `a`, `ctrl-r`, `f`, `enter`, `m` and `x` do nothing, and their buttons and Refresh are grey.
+
 ## When it refreshes
 
 - The badge looks 30 seconds after Herdr starts and then every 10 minutes. It refreshes when the last refresh is older than `every_hours`.
 - The list refreshes when it opens and one is due.
 - `ctrl-r` and `f` refresh at once.
 - One copy refreshes at a time. Another copy that wants to meanwhile skips, and the list shows "checking in the background…" and loads the results when it ends.
+- No refresh starts while an update or restore is waiting or running. An update asked for during a refresh waits for it ("Waiting for the check to finish").
 - A copy that is closed or reloaded mid-refresh stops refreshing. Its mark stops counting 35 seconds after its last beat (every 10 seconds), so it never holds the others or leaves the spinner on.
 - Each GitHub request has 30 seconds and `git hash-object` 30 seconds. One that does not answer ends that mod's check with an error.
 - After a refresh GitHub cut short, the next one is due after an hour.
@@ -105,7 +108,12 @@ Reinstalling a mod needs no step in Moddr: the next check finds the new files' v
 
 Every program an update runs has a deadline 10 seconds past Herdr's own timeout: git 190 seconds, a copy 30 seconds. Past it the step fails on the mod's row ("Checking out the source failed: git did not answer in 190 s"), and Update all moves to the next mod.
 
-An update runs in the list. Closing the list stops it, because Herdr ends a closed copy's work. The next time the list opens, the mod's row says the update stopped and whether some files were already replaced, and after Update all the banner names the mod in hand and the ones not started. Leave the list open until it finishes.
+Herdr ends a closed copy's work, so where an update runs decides whether it survives closing the list:
+
+- **With the badge in the layout**, the list hands the update to the badge, which stays alive while the list opens and closes. The row reads "Updating · Writing main.js (3 of 6) · you can close this list". Close the list at any time: the update finishes, the mod is checked again, and, when the list is closed, a toast says "dockr updated" (or "dockr was not updated" with the error). Click it to open the list. The next list shows the result. Reloading Moddr, switching to a layout without the badge or quitting Herdr still stops it, and the next list says "The update stopped: Moddr restarted before it finished", with whether files were already replaced. Stopped work is never started again by itself.
+- **Without the badge**, and for Update all, the list runs the update. Closing the list stops it. The next time the list opens, the mod's row says the update stopped and whether some files were already replaced, and after Update all the banner names the mod in hand and the ones not started. Leave the list open until it finishes.
+
+One update or restore runs at a time. The list asks through the shared value `moddr.work`, and the badge takes the request within a second. A badge that does not answer in 5 seconds (it went away without closing) leaves the update to the list. With two badges in the layout, the first to take it runs it and both show the spinner.
 
 Text files are written by Moddr. Other files (images, fonts, extensionless files) are copied with `cmd /c copy` on Windows and `cp` elsewhere (Herdr's WSL mode included, with `/mnt/<drive>/` paths), because Herdr's `fs.writeFile` writes nothing for binary data.
 
@@ -115,7 +123,7 @@ An update does not change your `keys.json` or layout. When a mod's install steps
 
 ## Restoring
 
-`z` puts the newest backup back with the same one-file-at-a-time writes. The files there now are backed up first (`<time>-before-restore`), so `z` again undoes a restore.
+`z` puts the newest backup back with the same one-file-at-a-time writes. The files there now are backed up first (`<time>-before-restore`), so `z` again undoes a restore. A restore runs where an update would: in the badge when there is one, with the toast "dockr restored", else in the list.
 
 ## Discussing drift
 

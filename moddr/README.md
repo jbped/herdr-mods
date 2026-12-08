@@ -8,9 +8,9 @@ Finds where each of your mods came from on GitHub, tells you when one has an upd
 
 - **Finds sources by itself.** Moddr looks for each mod in the repos its README links, in repos where your other mods were found, and in GitHub's `herdr-mod` repos that mention it. A mod whose files match a version there is tracked without asking.
 - **Checks on its own.** Every 6 hours by default, from the status-bar badge or when you open the list. `ctrl-r` checks now.
-- **Updates in place.** `u` installs the newest version: only the changed files, one at a time, after a backup. Restore puts the backup back.
+- **Updates in place.** `u` installs the newest version: only the changed files, one at a time, after a backup. Restore puts the backup back. With the badge in your layout, an update or restore keeps going after you close the list, and a toast says how it ended.
 - **Talk drift through with an agent.** `a` opens a new space where your agent compares your copy with the source, explains what changed on each side and helps you merge.
-- **A badge in your status bar.** It shows how many mods have updates and opens the list when clicked.
+- **A badge in your status bar.** It shows how many mods have updates, spins while an update runs, and opens the list when clicked.
 - **A toast for new updates.** Each new update is announced once, with the names of the mods.
 - **What changed.** A mod with updates lists the new commits that touched its folder, with their messages and ages.
 - **Installed version found from the files.** Moddr matches your files to an upstream commit, so it knows what you installed without being told.
