@@ -87,6 +87,10 @@ test("stoppedText: says whether files were already replaced", () => {
   assert.equal(stoppedText({ kind: "restore", name: "dockr", files: true }),
     "The restore stopped: Moddr was closed before it finished. Some files were already replaced.");
   assert.match(stoppedText({ kind: "drift", name: "dockr" }), /drift space/);
+  assert.equal(stoppedText({ kind: "self", action: "update", name: "moddr" }),
+    "Moddr was closed before the update space was ready. u starts again.");
+  assert.equal(stoppedText({ kind: "self", action: "restore", name: "moddr", why: "restart" }),
+    "Moddr was closed before the restore space was ready. z starts again.");
 });
 
 test("stoppedBatch: the mod in hand and every later one fail, earlier failures stay", () => {

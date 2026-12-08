@@ -8,7 +8,8 @@
 //
 //   moddr.running  { id, at, beat } while a copy refreshes.
 //   moddr.work     { id, kind, name, started, beat, files, stopped } while the dialog updates
-//                  ("update"), restores ("restore") or prepares a drift space ("drift"), and for
+//                  ("update"), restores ("restore"), prepares a drift space ("drift") or
+//                  stages Moddr's own update or restore ("self", with action), and for
 //                  Update all ("all") also { names, at, failed }: the mods in order, the index of the
 //                  one in hand, [[name, error]] so far. Between mods name is null: none is in hand. files: the live mod's files were being
 //                  written. stopped: the copy closed before the work ended.
@@ -72,6 +73,10 @@ const CLOSED = "Moddr was closed before it finished";
  *  "list" or none, the list closed; "restart", the badge's copy went away; "not started". */
 export function stoppedText(work) {
   if (work.kind === "drift") return "Moddr was closed before the drift space was ready. a starts again.";
+  if (work.kind === "self") {
+    const restore = work.action === "restore";
+    return `Moddr was closed before the ${restore ? "restore" : "update"} space was ready. ${restore ? "z" : "u"} starts again.`;
+  }
   const what = work.kind === "restore" ? "restore" : "update";
   if (work.why === "not started") return `The ${what} did not start: Moddr restarted first.`;
   const cause = work.why === "restart" ? "Moddr restarted before it finished" : CLOSED;
