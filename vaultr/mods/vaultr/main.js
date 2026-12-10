@@ -18,7 +18,7 @@ import { slotOf } from "./place.js";
 import { MOD, TAB_NAME, STATE, dialogSpec } from "./state.js";
 import { splitFrontmatter, transform, parseLink, linkTargets, splitTarget, headingKey, headingAtLine, isImage } from "./md.js";
 import { slash, base, stem, isNote, order, ancestors, makeIndex, resolve, rows, vaultKey, vaultList, nextVault, unlisted } from "./vault.js";
-import { openExternal, openInObsidian, copyFile, fileUrl, pollsHere, listVault, changedPaths, vaultReader } from "./platform.js";
+import { openExternal, openInObsidian, copyFile, fileUrl, listVault, changedPaths, vaultReader } from "./platform.js";
 
 // Shared state (state.js): the vault every copy reads, the saved vaults, a counter that goes up
 // each time the dialog closes, the open dialog for link.js to reuse, and the note a link sends.
@@ -219,10 +219,12 @@ export default class Vaultr extends View {
     const live = () => gen === this.gen;
     cx.spawn(async (cx) => {
       if (!live()) return;
-      this.source = vaultReader(vault);
+      const source = await vaultReader(vault);
+      if (!live()) return;
+      this.source = source;
       // The poll's first listing comes before the walk, so a change during the walk is seen.
       const cap = this.temporary() ? CAP : Infinity;
-      let polling = pollsHere(vault);
+      let polling = source.polls();
       let listing = polling ? await listVault(vault, cap).catch(() => null) : null;
       if (!live()) return;
       try {
@@ -265,7 +267,7 @@ export default class Vaultr extends View {
           // Too many folders to watch (Linux), or the folder is gone: r still reloads. In WSL mode
           // the vault is polled instead.
           try { this.watch = watchFolder(vault); changed = (await this.watch).map(slash); } catch {
-            if (!live() || !pollsHere(vault, true)) return;
+            if (!live() || !source.polls(true)) return;
             polling = true;
             listing = await listVault(vault, cap).catch(() => null);
             continue;
@@ -437,7 +439,7 @@ export default class Vaultr extends View {
     cx.spawn(async (cx) => {
       // The mod's fs reads inside the home folder only (the Windows one in WSL mode), and throws
       // for anything else.
-      const reader = vaultReader(vault);
+      const reader = await vaultReader(vault);
       let found = false, why = `No folder at ${vault}`;
       try { found = await reader.exists(); } catch (e) {
         why = reader.home ? `${vault} is outside ${reader.home}, which is all Vaultr can read.` : `Cannot read ${vault}: ${e?.message ?? e}`;

@@ -268,3 +268,51 @@ test("random paths survive the trip to Windows form and back", () => {
     assert.equal(windowsForm(linuxForm(w, "Ubuntu"), "Ubuntu"), w, w);
   }
 });
+
+// The Windows home the mod's fs reads below in WSL mode, as cmd.exe gives %USERPROFILE%.
+const WSLH = { ...WSL, home: "C:\\Users\\me" };
+
+test("in WSL mode a drive vault outside the Windows home is read from the distro by its /mnt path, in either form", () => {
+  for (const v of ["C:/dev/notes", "c:\\dev\\notes", "/mnt/c/dev/notes", "//wsl.localhost/Ubuntu/mnt/c/dev/notes"]) {
+    assert.deepEqual(readPlan(WSLH, v), { fs: false, root: "/mnt/c/dev/notes" }, v);
+  }
+  assert.deepEqual(readPlan(WSLH, "D:/notes"), { fs: false, root: "/mnt/d/notes" });
+  assert.deepEqual(readPlan(WSLH, "/mnt/d"), { fs: false, root: "/mnt/d" });
+  assert.deepEqual(readPlan(WSLH, "C:/Users/meX/v"), { fs: false, root: "/mnt/c/Users/meX/v" });
+  assert.deepEqual(readPlan(WSLH, "C:/Users"), { fs: false, root: "/mnt/c/Users" });
+});
+
+test("in WSL mode a drive vault inside the Windows home is still read by fs in C: form, in either form", () => {
+  for (const v of ["C:/Users/me/v", "c:/users/ME/v", "C:\\Users\\me\\v", "/mnt/c/Users/me/v", "/mnt/c/users/me/v", "//wsl.localhost/Ubuntu/mnt/c/Users/me/v"]) {
+    assert.equal(readPlan(WSLH, v).fs, true, v);
+  }
+  assert.deepEqual(readPlan(WSLH, "/mnt/c/Users/me/v"), { fs: true, root: "C:/Users/me/v" });
+  assert.deepEqual(readPlan(WSLH, "C:/Users/me"), { fs: true, root: "C:/Users/me" });
+  assert.deepEqual(readPlan({ ...WSL, home: "C:/Users/me/" }, "/mnt/c/Users/me/v"), { fs: true, root: "C:/Users/me/v" });
+  assert.deepEqual(readPlan(WSLH, "/home/me/v"), { fs: false, root: "/home/me/v" });
+});
+
+test("in WSL mode with no known Windows home a drive vault is read by fs, as before", () => {
+  for (const home of [undefined, null, ""]) {
+    assert.deepEqual(readPlan({ ...WSL, home }, "C:/dev/notes"), { fs: true, root: "C:/dev/notes" });
+    assert.deepEqual(readPlan({ ...WSL, home }, "/mnt/c/dev/notes"), { fs: true, root: "C:/dev/notes" });
+  }
+});
+
+test("Windows mode reads a vault outside the home by fs, which says it cannot", () => {
+  for (const v of ["C:/dev/notes", "C:\\dev\\notes", "C:/Users/me/v"]) {
+    assert.deepEqual(readPlan({ ...WIN, home: "C:\\Users\\me" }, v), { fs: true, root: v });
+    assert.equal(pollsVault({ ...WIN, home: "C:\\Users\\me" }, v), false);
+  }
+});
+
+test("in WSL mode a drive vault outside the Windows home is polled, one inside is watched", () => {
+  for (const v of ["C:/dev/notes", "/mnt/c/dev/notes", "D:/notes"]) assert.equal(pollsVault(WSLH, v), true, v);
+  for (const v of ["C:/Users/me/v", "/mnt/c/Users/me/v"]) {
+    assert.equal(pollsVault(WSLH, v), false, v);
+    assert.equal(pollsVault(WSLH, v, true), true, v);
+  }
+  for (const v of ["C:/dev/notes", "/mnt/c/dev/notes", "C:/Users/me/v", "/home/me/v"]) {
+    assert.equal(pollsVault(WSLH, v), !readPlan(WSLH, v).fs, v);
+  }
+});

@@ -3,23 +3,39 @@
 // or tasks: window() and settings() need a host call. main.js reaches system.js only through here.
 import { window as win, settings, exec, readTextFile } from "herdr";
 import * as fs from "fs/promises";
-import { openCommand, outsidePath, obsidianUrl, copyCommand, copyFailed, pollsVault, listCommand, parseListing, readPlan, changedPaths } from "./system.js";
+import { openCommand, outsidePath, obsidianUrl, copyCommand, copyFailed, pollsVault, listCommand, parseListing, readPlan, changedPaths, wslMode } from "./system.js";
 import { walkFiles, capped } from "./vault.js";
 
 export { changedPaths };
 
 const env = () => ({ platform: win()?.platform, wsl: settings()?.wsl });
 
+// The Windows home ("C:\\Users\\me"), which the mod's fs reads below in WSL mode, or null. Asked of
+// Windows once, then kept.
+export async function windowsHome() {
+  const kept = localStorage.getItem("windows-home");
+  if (kept) return kept;
+  const r = await exec("cmd.exe", ["/c", "echo %USERPROFILE%"]).catch(() => null);
+  const h = r?.stdout?.trim();
+  if (!h || !/^[A-Za-z]:\\/.test(h)) return null;
+  localStorage.setItem("windows-home", h);
+  return h;
+}
+
 // Every read of this vault: files(cap) lists the files below it, skipping dot folders and
 // node_modules and stopping at cap files ({ files, cut }), read(path) gives a file's text, has(path)
 // whether that file is there, exists() whether the folder is there (it throws when the folder
-// cannot be read at all). home: the folder fs is limited to, for the message, or null. Through the
-// mod's fs in Windows mode and for a Windows drive in WSL mode, from the distro by Linux path
+// cannot be read at all), polls(rejected) whether it is polled instead of watched (pollsVault).
+// home: the folder fs is limited to, for the message, or null. Through the mod's fs in Windows mode
+// and for a Windows drive inside the Windows home in WSL mode, from the distro by Linux path
 // otherwise (readPlan).
-export function vaultReader(vault) {
+export async function vaultReader(vault) {
   const e = env();
+  if (wslMode(e)) e.home = await windowsHome();
   const { fs: viaFs, root } = readPlan(e, vault);
+  const polls = (rejected = false) => pollsVault(e, vault, rejected);
   if (viaFs) return {
+    polls,
     home: e.wsl && e.platform === "windows" ? "your Windows home folder" : "your home folder",
     files: (cap) => walkFiles(async (dir) => (await fs.readdir(dir ? `${root}/${dir}` : root, { withFileTypes: true }))
       .map((f) => ({ name: f.name, dir: f.isDirectory() })), cap),
@@ -28,6 +44,7 @@ export function vaultReader(vault) {
     exists: () => fs.exists(root),
   };
   return {
+    polls,
     home: null,
     // One file past the cap, so capped() can tell a cut list.
     files: async (cap) => capped([...(await listVault(root, cap + 1)).keys()], cap),
@@ -65,9 +82,6 @@ export async function copyFile(fromDir, toDir, name) {
   const failed = copyFailed(e, await exec(cmd, args));
   if (failed) throw new Error(failed);
 }
-
-// Whether this vault is polled with listVault instead of watched; rejected: its watch rejected.
-export const pollsHere = (vault, rejected = false) => pollsVault(env(), vault, rejected);
 
 // Every file below the vault -> Map of path -> "size time", the first cap of them: the walk itself
 // stops there. Rejects when find lists nothing and fails (the vault is gone). A folder it cannot
