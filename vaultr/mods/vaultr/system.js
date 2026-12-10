@@ -48,15 +48,23 @@ export const outsidePath = (env, path) => (wslMode(env) ? windowsForm(path, env.
 export const obsidianUrl = (env, path) => `obsidian://open?path=${encodeURIComponent(outsidePath(env, path))}`;
 
 // How a vault is read -> { fs, root }. fs: through the mod's fs, which in WSL mode reads only below
-// the Windows home and only in "C:/" form, so a Windows-drive vault goes to it in that form. Any
-// other vault in WSL mode is read from the distro by its Linux path (listVault, readTextFile).
+// the Windows home and only in "C:/" form, so a Windows-drive vault inside that home goes to it in
+// that form. env.home is that home as %USERPROFILE% gives it ("C:\\Users\\me"). A drive vault outside
+// it, and any other vault in WSL mode, is read from the distro by its Linux path (listVault,
+// readTextFile). With no known home a drive vault goes to fs, which says if it cannot read it.
 // Another distro's vault stays with fs, which says why it cannot read it.
 export function readPlan(env, vault) {
   if (!wslMode(env)) return { fs: true, root: vault };
   const p = linuxForm(vault, env.wsl);
-  if (MNT.test(p)) return { fs: true, root: windowsForm(p, env.wsl) };
+  if (MNT.test(p)) return !env.home || below(p, linuxForm(env.home, env.wsl)) ? { fs: true, root: windowsForm(p, env.wsl) } : { fs: false, root: p };
   if (p.startsWith("/") && !p.startsWith("//")) return { fs: false, root: p };
   return { fs: true, root: vault };
+}
+
+// Whether the /mnt path p is the folder dir or below it. Windows drives ignore case.
+function below(p, dir) {
+  const [a, b] = [p, dir.replace(/\/+$/, "")].map((x) => x.toLowerCase());
+  return a === b || a.startsWith(`${b}/`);
 }
 
 // Copies the file `name` from one folder to another, making the target folder. -> [program, args].
@@ -76,12 +84,12 @@ export function copyFailed(env, r) {
   return r.code !== 0 ? (r.stderr || "copy failed").trim() : null;
 }
 
-// Whether the vault is polled instead of watched, in WSL mode only: watchFolder never fires for a
-// folder in WSL's own files, and a watch that rejected (too many folders) polls too. A Windows
-// drive, in any path form readPlan reads it by, is watched.
+// Whether the vault is polled instead of watched, in WSL mode only: a vault readPlan reads from the
+// distro is polled, as watchFolder never fires for a folder in WSL's own files, and a watch that
+// rejected (too many folders) polls too. A Windows-drive vault read by fs is watched.
 export function pollsVault(env, vault, rejected = false) {
   if (!wslMode(env)) return false;
-  return rejected || !MNT.test(linuxForm(vault, env.wsl));
+  return rejected || !MNT.test(linuxForm(vault, env.wsl)) || !readPlan(env, vault).fs;
 }
 
 // Everything below the vault that is not a folder, with its size and time, skipping what the walk

@@ -4,25 +4,14 @@
 // Vault: the nearest folder above it holding .obsidian/, else its own folder. The copy Vaultr
 // opened there before is reused through the shared "vaultr.goto". Runs without a view: every call
 // here was checked to work in handleLink.
-import { window as win, settings, home, exec, shared, notify, openOverlay, focused, panes } from "herdr";
+import { window as win, settings, home, shared, notify, openOverlay, focused, panes } from "herdr";
 import { linkTarget, rootFor } from "./target.js";
 import { base, vaultList } from "./vault.js";
-import { vaultReader } from "./platform.js";
+import { vaultReader, windowsHome } from "./platform.js";
 import { wslMode } from "./system.js";
 import { placeFor } from "./place.js";
 import { openAs, openFor, liveDialog, sendTo } from "./kit/open-as.js";
 import { MOD, TAB_NAME, STATE, FAIL_TITLES, dialogSpec } from "./state.js";
-
-// The Windows home, which the mod's fs reads in WSL mode. Asked of Windows once, then kept.
-async function windowsHome() {
-  const kept = localStorage.getItem("windows-home");
-  if (kept) return kept;
-  const r = await exec("cmd.exe", ["/c", "echo %USERPROFILE%"]).catch(() => null);
-  const h = r?.stdout?.trim();
-  if (!h || !/^[A-Za-z]:\\/.test(h)) return null;
-  localStorage.setItem("windows-home", h);
-  return h;
-}
 
 async function environment() {
   const env = { platform: win()?.platform, wsl: settings()?.wsl };
@@ -31,7 +20,7 @@ async function environment() {
   return { ...env, homes: homes.filter(Boolean) };
 }
 
-const hasObsidian = async (folder) => { try { return await vaultReader(`${folder}/.obsidian`).exists(); } catch { return false; } };
+const hasObsidian = async (folder) => { try { return await (await vaultReader(`${folder}/.obsidian`)).exists(); } catch { return false; } };
 
 // The folder the mod's fs reads inside, as a path: the Windows home in WSL mode, else home().
 async function fsHome(env) {
@@ -64,7 +53,7 @@ export async function handleLink({ link, source }) {
     const target = linkTarget(env, link, source, vaultList(shared(STATE.vaults), shared(STATE.vault)));
     if (target.do === "pass") return "pass";
     if (target.do === "say") { notify({ title: target.title, body: target.body, level: target.level }); return target.result; }
-    const reader = vaultReader(target.vault);
+    const reader = await vaultReader(target.vault);
     let found;
     try { found = await reader.exists(); } catch (e) {
       if (!reader.home) throw e;
