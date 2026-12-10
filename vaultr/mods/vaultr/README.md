@@ -20,7 +20,7 @@ Each time the dialog closes, by its ✕, Escape or anything else, Vaultr adds 1 
 
 `]` switches to the next saved vault and `[` to the one before, going round. The commands `vaultr.next` and `vaultr.prev` do the same for the copy that is showing, so a key in `keys.json` can switch without Vaultr having the keyboard, for example `"alt-v": "vaultr.next"`. Each vault opens on the note it last showed, with the folders it had open.
 
-The folder must be inside your home folder. Herdr only lets a mod read files there, and Vaultr says so when the folder is outside it. In Herdr's WSL mode that is your Windows home, and a vault in WSL's own files is read another way (see Herdr's WSL mode).
+The folder must be inside your home folder. Herdr only lets a mod read files there, and Vaultr says so when the folder is outside it. In Herdr's WSL mode any folder on this computer reads: one outside your Windows home is read another way (see Herdr's WSL mode).
 
 One copy can read a different vault through its props: `{ "vault": "<folder>", "note": "<path below the vault>" }`. `note` is optional. That copy stays on its vault, and `]` / `[` do nothing in it.
 
@@ -38,7 +38,7 @@ Ctrl-click (Cmd-click on macOS) a path to a `.md` file in a Herdr terminal and i
 - A click reuses the Vaultr that Vaultr already opened there: the space's Vaultr Tab, or the tab's Vaultr Pane. It shows the clicked note instead of another opening, takes the keyboard, and `backspace` goes back to the note before. A note in another vault starts a new history. The copy takes its link through shared state `vaultr.goto`.
 - With no Vaultr there yet, the tab opens in the space you clicked in, and the pane opens to the right of the pane you clicked in. `ctrl-shift-y` from it goes back to that tab or pane. When the pane cannot be split, a toast titled "Vaultr could not open a pane here" says why. When a settings move cannot open the dialog, a toast titled "Vaultr could not open the dialog" says why, and Vaultr stays where it was. When the old copy does not close after a settings move, a toast titled "Vaultr could not close the old copy" says why, and the new choice is kept.
 - Herdr closes the dialog on a click outside it, so with Dialog chosen each click opens a new dialog. The reuse is for the tab and the pane.
-- A path on another machine, or one that is not there: a toast, and nothing opens. A note outside the folder Vaultr may read (your home folder, in WSL mode your Windows home or WSL's own files): a toast that names that folder, and the note opens in its own app as before.
+- A path on another machine, or one that is not there: a toast, and nothing opens. A note outside the folder Vaultr may read (your home folder, in Windows mode): a toast that names that folder, and the note opens in its own app as before.
 - Herdr turns forward-slash and relative paths into links. Backslash paths (`C:\x\plan.md`) and bare file names are not links. `./` and `../` in a path are followed, so `../vault/plan.md` opens in the saved vault `vault`.
 
 ## Where it opens
@@ -148,7 +148,7 @@ A link finds its note the way Obsidian does: a path from the vault's root, then 
 ## Limits
 
 - Read-only. Edit in Obsidian (`o`).
-- The vault must be on this computer and inside your home folder, or in WSL mode in WSL's own files.
+- The vault must be on this computer and inside your home folder. In WSL mode it can be any folder on this computer.
 - Folders whose name starts with a dot, and `node_modules`, are skipped.
 - In WSL mode, a note over 1 MiB in a vault in WSL's own files does not open, and its links are missing from backlinks: Herdr's `readTextFile` reads at most 1 MiB.
 - Search shows at most 200 notes.
@@ -169,9 +169,10 @@ When Herdr runs "This computer" inside WSL (Settings > Machines, `"wsl"` in `set
 
 - Images are copied with `sh` and `cp`, with the app's folder given as `/mnt/<drive>/...`.
 - Web links, other files and Open in Obsidian go to `rundll32.exe`, with the vault path in Windows form: `/mnt/c/x` as `C:/x`, and a folder in WSL's own files as `//wsl.localhost/<distro>/...`.
-- A vault on a Windows drive, typed as `C:/x` or `/mnt/c/x`, is read in its `C:/x` form, the only form Herdr lets a mod read in WSL mode, and only inside your Windows home (`C:/Users/<you>`). It is watched as in Windows mode. A drive is `/mnt/` and a lowercase letter: `/mnt/D` is a folder in WSL's own files.
+- A vault on a Windows drive inside your Windows home (`C:/Users/<you>`), typed as `C:/x` or `/mnt/c/x`, is read in its `C:/x` form, the only form Herdr lets a mod read in WSL mode, and only there. It is watched as in Windows mode. A drive is `/mnt/` and a lowercase letter: `/mnt/D` is a folder in WSL's own files. Vaultr asks Windows for the home once (`cmd.exe /c echo %USERPROFILE%`) and keeps it.
+- A vault on a Windows drive outside your Windows home, such as `C:/dev/notes` or `/mnt/c/dev/notes`, is read from the distro by its `/mnt/c/...` path, as a vault in WSL's own files is, and polled as below.
 - A vault in WSL's own files, typed as `/home/<you>/x` or `//wsl.localhost/<distro>/home/<you>/x` (or `\\wsl.localhost\...`, `\\wsl$\...`), is read from the distro by its Linux path: `find` lists its files, Herdr's `readTextFile` reads a note, and `test -d` checks the folder when you add it. The vault list keeps the path as you typed it.
-- Herdr does not report changes in WSL's own files. For such a vault Vaultr runs `find` on it every 4 seconds while the window shows, and redraws only when a file was added, removed, or changed size or time. While the window is hidden no timer runs, and the vault is listed again when it shows. It does the same for any vault whose watch Herdr refuses.
+- Herdr does not report changes in WSL's own files. For such a vault, and a drive vault outside your Windows home, Vaultr runs `find` on it every 4 seconds while the window shows, and redraws only when a file was added, removed, or changed size or time. While the window is hidden no timer runs, and the vault is listed again when it shows. It does the same for any vault whose watch Herdr refuses.
 
 ## Files
 
