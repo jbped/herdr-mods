@@ -15,5 +15,72 @@
       },
       "about": "Open the list of past notifications (ctrl-shift-i). Again closes it"
     }
+  ],
+  "keys": [
+    {
+      "key": "j / k",
+      "about": "Move down / up",
+      "where": "List"
+    },
+    {
+      "key": "enter",
+      "about": "Go to the entry",
+      "where": "List"
+    },
+    {
+      "key": "r",
+      "about": "Mark read or unread",
+      "where": "List"
+    },
+    {
+      "key": "x",
+      "about": "Delete the entry",
+      "where": "List"
+    },
+    {
+      "key": "u",
+      "about": "Show unread only",
+      "where": "List"
+    },
+    {
+      "key": "g / shift-g",
+      "about": "First / last entry",
+      "where": "List"
+    },
+    {
+      "key": "ctrl-d / ctrl-u",
+      "about": "Half a page down / up",
+      "where": "List"
+    },
+    {
+      "key": "pagedown / pageup",
+      "about": "Page down / up",
+      "where": "List"
+    },
+    {
+      "key": "shift-r",
+      "about": "Mark all read",
+      "where": "List"
+    },
+    {
+      "key": "shift-x",
+      "about": "Delete all entries",
+      "where": "List"
+    },
+    {
+      "key": "?",
+      "about": "Show every key",
+      "where": "List"
+    },
+    {
+      "key": "q",
+      "about": "Close the list",
+      "where": "List"
+    },
+    {
+      "key": "escape",
+      "about": "Close the list",
+      "where": "List"
+    }
   ]
 }
