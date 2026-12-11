@@ -11,13 +11,15 @@ export { changedPaths };
 const env = () => ({ platform: win()?.platform, wsl: settings()?.wsl });
 
 // The Windows home ("C:\\Users\\me"), which the mod's fs reads below in WSL mode, or null. Asked of
-// Windows once, then kept.
+// Windows once, then kept in localStorage. A failed ask is not asked again until the mod reloads.
+let homeFailed = false;
 export async function windowsHome() {
   const kept = localStorage.getItem("windows-home");
   if (kept) return kept;
+  if (homeFailed) return null;
   const r = await exec("cmd.exe", ["/c", "echo %USERPROFILE%"]).catch(() => null);
   const h = r?.stdout?.trim();
-  if (!h || !/^[A-Za-z]:\\/.test(h)) return null;
+  if (!h || !/^[A-Za-z]:\\/.test(h)) { homeFailed = true; return null; }
   localStorage.setItem("windows-home", h);
   return h;
 }
