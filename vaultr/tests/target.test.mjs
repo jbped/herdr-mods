@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { linkTarget, rootFor, inFolder, pathRoot, rootRefusal, linkOf } from "../mods/vaultr/target.js";
+import { linkTarget, rootFor, inFolder, pathRoot, rootRefusal, linkOf, typed, typedVault } from "../mods/vaultr/target.js";
+import { readPlan, linuxForm, windowsForm } from "../mods/vaultr/system.js";
+import { posix } from "node:path";
 
 const WIN = { platform: "windows", homes: ["C:\\Users\\x"] };
 const WSL = { platform: "windows", wsl: "Ubuntu", homes: ["/home/x", "C:\\Users\\x"] };
@@ -101,7 +103,7 @@ test("WSL mode: a drive note outside the homes gets roots down to one folder bel
 test("WSL mode: a distro note outside the homes gets roots down to one folder below / (D7)", () => {
   assert.deepEqual(linkTarget(WSL, file("/srv/notes/a.md"), HERE, []), open("/srv/notes", "a.md", true, { roots: ["/srv/notes", "/srv"] }));
   assert.deepEqual(linkTarget(WSL, file("/tmp/n.md"), HERE, []).roots, ["/tmp"]);
-  assert.deepEqual(linkTarget(WSL, file("/mnt/wsl/n.md"), HERE, []).roots, ["/mnt/wsl", "/mnt"], "/mnt/wsl is not a drive");
+  assert.deepEqual(linkTarget(WSL, file("/mnt/wsl/n.md"), HERE, []).roots, ["/mnt/wsl"], "/mnt/wsl is not a drive, and /mnt is a path root (D8)");
 });
 
 // RF9: the oracle builds each expected root from the link's own segments, not with parent(). Names
@@ -165,7 +167,7 @@ test("WSL mode: a drive link stops at the Windows home whatever the case", () =>
 test("WSL mode: distro paths and /mnt/C keep their case", () => {
   assert.deepEqual(linkTarget(WSL, file("/home/X/a.md"), HERE, []).roots, ["/home/X", "/home"], "not the home /home/x");
   // WSL mounts drives in lowercase: /mnt/C is a Linux folder, not drive C.
-  assert.deepEqual(linkTarget(WSL, file("/mnt/C/Users/x/a.md"), HERE, []).roots, ["/mnt/C/Users/x", "/mnt/C/Users", "/mnt/C", "/mnt"]);
+  assert.deepEqual(linkTarget(WSL, file("/mnt/C/Users/x/a.md"), HERE, []).roots, ["/mnt/C/Users/x", "/mnt/C/Users", "/mnt/C"]);
 });
 
 test("Windows mode: a note outside the home still gets no roots", () => {
@@ -210,8 +212,86 @@ test("linkTarget: a note directly under a path root passes with a toast, in ever
   for (const platform of ["linux", "macos"]) assert.deepEqual(linkTarget({ platform, homes: ["/home/me"] }, file("/a.md"), HERE, []), system, platform);
 });
 
-test("linkTarget: a note in a saved vault still opens there, even a saved path root", () => {
-  assert.deepEqual(linkTarget(WSL, file("C:/a.md"), HERE, ["C:"]), open("C:", "a.md", false));
+// RF12: a saved path root claims no link. Its notes go by the Temporary Vault rules.
+test("linkTarget: a saved path root claims no link", () => {
+  const drive = linkTarget(WSL, file("C:/a.md"), HERE, []);
+  assert.deepEqual(linkTarget(WSL, file("C:/a.md"), HERE, ["C:"]), drive);
+  assert.deepEqual(linkTarget(WSL, file("C:/Users/x/n/a.md"), HERE, ["C:", "/mnt/c/"]), linkTarget(WSL, file("C:/Users/x/n/a.md"), HERE, []));
+  assert.deepEqual(linkTarget(WSL, file("/srv/a.md"), HERE, ["/", "/mnt"]), linkTarget(WSL, file("/srv/a.md"), HERE, []));
+  assert.deepEqual(linkTarget(WSL, file("C:/v/a.md"), HERE, ["C:", "C:/v"]), open("C:/v", "a.md", false));
+  // Outside WSL mode /mnt is an ordinary folder, and a saved one claims its notes.
+  assert.deepEqual(linkTarget({ platform: "linux", homes: ["/home/me"] }, file("/mnt/a.md"), HERE, ["/mnt"]), open("/mnt", "a.md", false));
+});
+
+// D8: in WSL mode /mnt holds every drive and is a path root. Elsewhere it is a folder.
+test("pathRoot: /mnt is a path root in WSL mode only", () => {
+  for (const p of ["/mnt", "/mnt/", "/mnt/c/..", "//wsl.localhost/Ubuntu/mnt", "\\\\wsl$\\Ubuntu\\mnt\\"]) assert.equal(pathRoot(p, WSL), "drives", p);
+  for (const env of [WIN, { platform: "linux" }, { platform: "macos" }, undefined]) assert.equal(pathRoot("/mnt", env), null, String(env?.platform));
+  assert.equal(pathRoot("/mnt/C", WSL), null);
+  assert.equal(pathRoot("/mnt/wsl", WSL), null);
+  assert.equal(rootRefusal("/mnt/", WSL), "/mnt/ holds every drive. Pick a folder inside it.");
+  assert.equal(rootRefusal("/mnt", { platform: "linux" }), null);
+});
+
+test("linkTarget: in WSL mode a note directly in /mnt passes, and /mnt is never a root", () => {
+  assert.deepEqual(linkTarget(WSL, file("/mnt/a.md"), HERE, []), { do: "say", title: "Opened outside Vaultr", body: "Vaultr does not open the folder of every drive as a vault. a.md opened in its own app.", level: "info", result: "pass" });
+  assert.deepEqual(linkTarget(WSL, file("/mnt/wsl/x/a.md"), HERE, []).roots, ["/mnt/wsl/x", "/mnt/wsl"]);
+});
+
+// D8: a typed vault path is collapsed, then checked, then saved.
+test("typed: . .. and empty segments collapse, and .. never climbs above the root", () => {
+  const cases = [
+    ["C:\\..\\c", "C:/c"], ["C:/Users/x/../../..", "C:/"], ["c:", "c:/"], ["C:\\a\\.\\\\b\\", "C:/a/b"],
+    ["/mnt/c/..", "/mnt"], ["/mnt/", "/mnt"], ["/mnt", "/mnt"], ["/a/../../b", "/b"], ["//", "/"], ["/", "/"], [" /srv/./n/ ", "/srv/n"],
+    ["//wsl.localhost/Ubuntu/home/..", "//wsl.localhost/Ubuntu/"], ["\\\\wsl$\\Debian\\..\\x", "//wsl$/Debian/x"],
+    ["\\\\host\\share\\a\\..\\..", "//host/share/"], ["/mnt/C/..", "/mnt"], ["/srv/a\\b", "/srv/a\\b"], ["v/../w", "w"], ["", ""],
+  ];
+  for (const [p, want] of cases) assert.equal(typed(p), want, p);
+});
+
+test("typedVault: what the Vaults form saves, or why it refuses", () => {
+  const lin = { platform: "linux" };
+  assert.deepEqual(typedVault(WSL, "C:\\..\\c"), { vault: "C:/c", refused: null });
+  assert.deepEqual(typedVault(WSL, "/mnt/c/.."), { vault: null, refused: "/mnt holds every drive. Pick a folder inside it." });
+  assert.deepEqual(typedVault(WSL, "/mnt"), { vault: null, refused: "/mnt holds every drive. Pick a folder inside it." });
+  assert.deepEqual(typedVault(WSL, "/mnt/"), { vault: null, refused: "/mnt holds every drive. Pick a folder inside it." });
+  assert.deepEqual(typedVault(lin, "/mnt/"), { vault: "/mnt", refused: null });
+  assert.deepEqual(typedVault(WSL, "/mnt/C"), { vault: "/mnt/C", refused: null });
+  assert.deepEqual(typedVault(WSL, "C:/Users/x/../../.."), { vault: null, refused: "C:/ is a whole drive. Pick a folder inside it." });
+  assert.deepEqual(typedVault(WIN, "C:/Users/x/../../.."), { vault: null, refused: "C:/ is a whole drive. Pick a folder inside it." });
+  assert.deepEqual(typedVault(WSL, "/srv/../.."), { vault: null, refused: "/ is the whole file system. Pick a folder inside it." });
+  assert.deepEqual(typedVault(WSL, "C:\\Users\\x\\notes\\"), { vault: "C:/Users/x/notes", refused: null });
+  assert.deepEqual(typedVault(WSL, "  "), { vault: null, refused: null });
+});
+
+// RF10 / D8: the check and the reader agree. A typed path that passes is never read at a path root,
+// in the form the reader opens, resolved as the system resolves it.
+test("property: a typed path that passes is not a path root in the reader's form", () => {
+  let seed = 11;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const tops = ["C:", "c:", "D:\\", "C:\\", "/", "//", "/mnt", "/mnt/c", "/mnt/C", "/mnt/z", "//wsl.localhost/Ubuntu", "\\\\wsl$\\Ubuntu", "//wsl$/Debian", "/home/x", "C:/Users/x", "\\\\host\\share", " ", ""];
+  const segs = ["..", ".", "", "c", "C", "mnt", "x", "Users", "a b", "é"];
+  const envs = [WSL, { ...WSL, home: "C:\\Users\\x" }, WIN, { platform: "linux" }, { platform: "macos" }];
+  let passed = 0;
+  for (let i = 0; i < 40000; i++) {
+    const sep = rnd(2) ? "/" : "\\";
+    let s = tops[rnd(tops.length)];
+    for (let k = rnd(6); k > 0; k--) s += sep + segs[rnd(segs.length)];
+    if (rnd(4) === 0) s += sep;
+    for (const env of envs) {
+      const { vault, refused } = typedVault(env, s);
+      if (refused || !vault) continue;
+      passed++;
+      const { root } = readPlan(env, vault);
+      const forms = env.wsl ? [linuxForm(root, env.wsl), windowsForm(root, env.wsl)] : [root];
+      for (const f of forms) {
+        const resolved = f.startsWith("/") && !f.startsWith("//") ? posix.normalize(f) : f;
+        assert.equal(pathRoot(resolved, env), null, `${s} -> ${vault} -> ${f}`);
+        assert.equal(pathRoot(f, env), null, `${s} -> ${vault} -> ${f}`);
+      }
+    }
+  }
+  assert.ok(passed > 10000, `only ${passed} passed`);
 });
 
 // Rereview-1 FF-a: from the click through rootFor to what the view takes (linkOf), at the deepest root allowed.
@@ -290,7 +370,7 @@ test("Windows mode: . and .. segments are collapsed before matching a vault", ()
 test("Windows mode: a temporary folder from a dotted path is the real folder, its roots too", () => {
   assert.deepEqual(linkTarget(WIN, file("C:\\Users\\x\\proj\\../notes/./a.md"), HERE, []),
     open("C:/Users/x/notes", "a.md", true, { roots: ["C:/Users/x/notes", "C:/Users/x"] }));
-  assert.deepEqual(linkTarget(WIN, file("C:/Users/x/../../../a.md"), HERE, ["C:/"]), open("C:/", "a.md", false), ".. stops at the drive");
+  assert.deepEqual(linkTarget(WIN, file("C:/Users/x/../../../a.md"), HERE, ["C:/Users/x"]).body, "Vaultr does not open a whole drive as a vault. a.md opened in its own app.", ".. stops at the drive");
 });
 
 test("WSL mode: . and .. segments are collapsed, guest and /mnt/c paths alike", () => {

@@ -18,8 +18,8 @@ import { slotOf } from "./place.js";
 import { MOD, TAB_NAME, STATE, dialogSpec } from "./state.js";
 import { splitFrontmatter, transform, parseLink, linkTargets, splitTarget, headingKey, headingAtLine, isImage } from "./md.js";
 import { slash, base, stem, isNote, order, ancestors, makeIndex, resolve, rows, vaultKey, vaultList, nextVault, unlisted } from "./vault.js";
-import { openExternal, openInObsidian, copyFile, fileUrl, listVault, changedPaths, vaultReader, retryHome } from "./platform.js";
-import { clean, linkOf, pathRoot, rootRefusal } from "./target.js";
+import { openExternal, openInObsidian, copyFile, fileUrl, listVault, changedPaths, vaultReader, retryHome, modeEnv } from "./platform.js";
+import { clean, linkOf, pathRoot, rootRefusal, typedVault } from "./target.js";
 
 // Shared state (state.js): the vault every copy reads, the saved vaults, a counter that goes up
 // each time the dialog closes, the open dialog for link.js to reuse, and the note a link sends.
@@ -116,7 +116,7 @@ export default class Vaultr extends View {
         // A tab or pane copy takes the keyboard only when its pane is the focused one.
         if (c === "focus") { if (!this.pane || focused()?.pane === this.pane) this.handle.focus(); }
         else if (c === "settings") this.shortcuts.command("settings");
-        else if (c === "reload") this.start(this.vault, cx);
+        else if (c === "reload") { retryHome(); this.start(this.vault, cx); }
         else if (c === "vault") this.openForm();
         else if (c === "next") this.cycle(1);
         else if (c === "prev") this.cycle(-1);
@@ -210,7 +210,7 @@ export default class Vaultr extends View {
     if (this.search.value()) this.search.set_value("");
     if (!vault) return;
     // A path root saved before D7 is not walked.
-    if (pathRoot(vault)) { this.loading = false; this.error = rootRefusal(vault); return; }
+    if (pathRoot(vault, modeEnv())) { this.loading = false; this.error = rootRefusal(vault, modeEnv()); return; }
     const live = () => gen === this.gen;
     cx.spawn(async (cx) => {
       if (!live()) return;
@@ -429,11 +429,12 @@ export default class Vaultr extends View {
   back(cx) { const p = this.history.pop(); if (p) this.go(p, cx, { push: false }); }
 
   choose(path, cx) {
-    // D7: a path root is never a vault. clean() would make "/" empty, so the raw path is checked.
-    const refused = rootRefusal(path);
+    // D7, D8: a path root is never a vault. The typed path is collapsed, then checked, then saved.
+    const { vault, refused } = typedVault(modeEnv(), path);
     if (refused) { this.error = refused; cx.notify(); return; }
-    const vault = clean(path);
     if (!vault) return;
+    // A Windows home lookup that failed is asked again (RF11).
+    retryHome();
     cx.spawn(async (cx) => {
       // The mod's fs reads inside the home folder only (the Windows one in WSL mode), and throws
       // for anything else.
