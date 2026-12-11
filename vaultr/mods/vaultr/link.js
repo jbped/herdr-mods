@@ -1,11 +1,12 @@
 // Vaultr's terminal link handler: a Ctrl-clicked .md path opens in Vaultr at that note, where the
 // settings' Open As says: the dialog, the clicked space's Vaultr Tab or the clicked tab's Vaultr
 // Pane (place.js). A note in a saved vault opens in that vault. Any other opens as a Temporary
-// Vault: the nearest folder above it holding .obsidian/, else its own folder. The copy Vaultr
-// opened there before is reused through the shared "vaultr.goto". Runs without a view: every call
-// here was checked to work in handleLink.
+// Vault: the nearest folder above it holding .obsidian/, else its own folder. The search stops at
+// the home folder the note is in. In WSL mode a note outside every home searches up to its drive
+// ("/mnt/c") or "/". The copy Vaultr opened there before is reused through the shared
+// "vaultr.goto". Runs without a view: every call here was checked to work in handleLink.
 import { window as win, settings, home, shared, notify, openOverlay, focused, panes } from "herdr";
-import { linkTarget, rootFor } from "./target.js";
+import { linkTarget, rootFor, inFolder } from "./target.js";
 import { base, vaultList } from "./vault.js";
 import { vaultReader, windowsHome } from "./platform.js";
 import { wslMode } from "./system.js";
@@ -20,7 +21,7 @@ async function environment() {
   return { ...env, homes: homes.filter(Boolean) };
 }
 
-const hasObsidian = async (folder) => { try { return await (await vaultReader(`${folder}/.obsidian`)).exists(); } catch { return false; } };
+const hasObsidian = async (folder) => { try { return await (await vaultReader(inFolder(folder, ".obsidian"))).exists(); } catch { return false; } };
 
 // The folder the mod's fs reads inside, as a path: the Windows home in WSL mode, else home().
 async function fsHome(env) {
