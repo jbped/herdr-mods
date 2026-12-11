@@ -9,10 +9,12 @@ import { walkFiles, capped } from "./vault.js";
 export { changedPaths };
 
 const env = () => ({ platform: win()?.platform, wsl: settings()?.wsl });
+// { platform, wsl } for target.js's path checks, which change in WSL mode.
+export const modeEnv = env;
 
 // The Windows home ("C:\\Users\\me"), which the mod's fs reads below in WSL mode, or null. Asked of
-// Windows once, then kept in localStorage. A failed ask is not asked again until retryHome() (ctrl-r)
-// or the mod reloads.
+// Windows once, then kept in localStorage. A failed ask is not asked again until retryHome() (ctrl-r,
+// "Vaultr: Reload", or adding a vault) or the mod reloads.
 let homeFailed = false;
 export const retryHome = () => { homeFailed = false; };
 export async function windowsHome() {
