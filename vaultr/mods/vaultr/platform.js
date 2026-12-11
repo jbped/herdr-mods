@@ -11,8 +11,10 @@ export { changedPaths };
 const env = () => ({ platform: win()?.platform, wsl: settings()?.wsl });
 
 // The Windows home ("C:\\Users\\me"), which the mod's fs reads below in WSL mode, or null. Asked of
-// Windows once, then kept in localStorage. A failed ask is not asked again until the mod reloads.
+// Windows once, then kept in localStorage. A failed ask is not asked again until retryHome() (ctrl-r)
+// or the mod reloads.
 let homeFailed = false;
+export const retryHome = () => { homeFailed = false; };
 export async function windowsHome() {
   const kept = localStorage.getItem("windows-home");
   if (kept) return kept;

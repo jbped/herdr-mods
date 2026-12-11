@@ -2,6 +2,7 @@
 // homes }: window().platform, settings().wsl, and the home folders Vaultr may read (in WSL mode the
 // distro's and the Windows one), in any path form.
 import { linuxForm, wslMode, windowsHere } from "./system.js";
+import { slash } from "./vault.js";
 
 const PASS = { do: "pass" };
 const MD = /\.md$/i;
@@ -49,6 +50,33 @@ function form(env, path) {
 // Windows mode ignores case.
 const caseKey = (env, p) => (windowsHere(env) ? p.toLowerCase() : p);
 const under = (env, path, folder) => caseKey(env, path).startsWith(`${caseKey(env, folder)}/`);
+// How a folder is compared with a home: as caseKey, and in WSL mode a drive path ("/mnt/c/...")
+// without case too, as Windows drives ignore it. Distro paths keep their case.
+const homeKey = (env, p) => (wslMode(env) && /^\/mnt\/[a-z](\/|$)/.test(p) ? p.toLowerCase() : caseKey(env, p));
+
+// D7: a path root is never a vault. -> "drive" for a drive root in any form ("C:/", "C:\\", "c:",
+// "/mnt/c/", a distro's "/mnt/c"), "system" for "/" or a distro's root ("//wsl.localhost/<d>/",
+// "//wsl$/<d>"), else null. The same in every mode. "." and ".." segments are taken out first.
+// "/mnt/C" is a Linux folder: WSL mounts drives in lowercase.
+export function pathRoot(path) {
+  const p = String(path ?? "").trim().replace(/\\/g, "/");
+  const top = /^[A-Za-z]:/.exec(p) ?? /^\/\/(?:wsl\.localhost|wsl\$)\/[^/]+/i.exec(p) ?? (p.startsWith("/") ? [""] : null);
+  if (!top) return null;
+  const segs = [];
+  for (const seg of p.slice(top[0].length).split("/")) {
+    if (seg === "..") segs.pop();
+    else if (seg !== "" && seg !== ".") segs.push(seg);
+  }
+  if (/:$/.test(top[0])) return segs.length ? null : "drive";
+  if (!segs.length) return "system";
+  return segs.length === 2 && segs[0] === "mnt" && /^[a-z]$/.test(segs[1]) ? "drive" : null;
+}
+const whole = (kind) => (kind === "drive" ? "a whole drive" : "the whole file system");
+// Why a path root cannot be a vault, for the Vaults dialog, or null.
+export function rootRefusal(path) {
+  const kind = pathRoot(path);
+  return kind ? `${String(path).trim()} is ${whole(kind)}. Pick a folder inside it.` : null;
+}
 
 // link, source: LinkClick's. vaults: the saved vaults as main.js keeps them. -> one of
 //   { do: "pass" }
@@ -57,8 +85,9 @@ const under = (env, path, folder) => caseKey(env, path).startsWith(`${caseKey(en
 // vault is the deepest saved vault holding the file, as stored, else the file's folder with
 // temporary true. roots: for a temporary one, the folders to test for .obsidian, the file's folder
 // first, up to and including the home folder it is in. In WSL mode a folder outside every home
-// goes up to its path root instead: its drive ("/mnt/c") or "/". Windows mode gives no roots
-// outside the home, as Vaultr cannot read there.
+// goes up to one folder below its path root instead: below its drive ("/mnt/c") or "/". A path
+// root is never in roots (D7). Windows mode gives no roots outside the home, as Vaultr cannot read
+// there. A file directly in a path root passes, with a toast: a path root is never a vault.
 export function linkTarget(env, link, source, vaults) {
   if (link?.kind !== "file") return PASS;
   if (!MD.test(link.path ?? String(link.raw ?? "").replace(SUFFIX, ""))) return PASS;
@@ -75,20 +104,26 @@ export function linkTarget(env, link, source, vaults) {
   }
   if (best) return { do: "open", vault: best.v, note: file.slice(best.f.length + 1), temporary: false, line };
   const dir = file.slice(0, file.lastIndexOf("/"));
-  const out = { do: "open", vault: dir, note: file.slice(dir.length + 1), temporary: true, line };
-  const home = (env.homes ?? []).map((h) => form(env, h)).find((h) => caseKey(env, h) === caseKey(env, dir) || under(env, dir, h));
-  const stop = home ?? (wslMode(env) && dir ? wslRoot(dir) : null);
+  const note = file.slice(dir.length + 1);
+  const root = pathRoot(dir || (file.startsWith("/") ? "/" : dir));
+  if (root) return { do: "say", title: "Opened outside Vaultr", body: `Vaultr does not open ${whole(root)} as a vault. ${note} opened in its own app.`, level: "info", result: "pass" };
+  const out = { do: "open", vault: dir, note, temporary: true, line };
+  const key = (p) => homeKey(env, p);
+  const home = (env.homes ?? []).map((h) => form(env, h)).find((h) => key(h) === key(dir) || key(dir).startsWith(`${key(h)}/`));
+  const stop = home ?? (wslMode(env) ? wslRoot(dir) : null);
   if (stop) {
-    out.roots = [dir];
-    for (let at = dir; caseKey(env, at) !== caseKey(env, stop);) out.roots.push(at = parent(at));
+    const roots = [dir];
+    for (let at = dir; key(at) !== key(stop);) roots.push(at = parent(at));
+    out.roots = roots.filter((r) => !pathRoot(r));
   }
   return out;
 }
 
 // The folder above p, in form()'s Linux form: "/a" -> "/".
 const parent = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
-// Where the .obsidian search stops for a WSL-mode folder outside every home: its drive ("/mnt/c"),
-// else "/" for WSL's own files. null for another distro, which Vaultr cannot read.
+// The path root above a WSL-mode folder outside every home: its drive ("/mnt/c"), else "/" for
+// WSL's own files. null for another distro, which Vaultr cannot read. linkTarget drops the root
+// itself from roots, so the .obsidian search stops one folder below it.
 function wslRoot(dir) {
   const drive = /^\/mnt\/[a-z](?=\/|$)/.exec(dir);
   if (drive) return drive[0];
@@ -108,3 +143,13 @@ export async function rootFor(target, hasObsidian) {
 
 // The path of name below folder: "/" and "C:/" end in "/" already.
 export const inFolder = (folder, name) => `${folder.replace(/\/$/, "")}/${name}`;
+
+// The path with no "\\" and no "/" at its end, or null. "/" and "C:/" give "" and "C:".
+export const clean = (p) => (p ? slash(String(p).trim()).replace(/\/+$/, "") : null);
+// A link's { vault, note, temporary, obsidian, line, shared } from props.open or a goto, or null.
+// shared: a settings move of a copy that follows the shared vault, which the new copy follows too.
+export function linkOf(o) {
+  const vault = clean(o?.vault), note = typeof o?.note === "string" ? slash(o.note) : null;
+  if (!vault || !note) return null;
+  return { vault, note, temporary: Boolean(o.temporary), obsidian: Boolean(o.obsidian), line: Number(o.line) || null, shared: Boolean(o.shared) };
+}

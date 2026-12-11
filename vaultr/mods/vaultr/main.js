@@ -18,7 +18,8 @@ import { slotOf } from "./place.js";
 import { MOD, TAB_NAME, STATE, dialogSpec } from "./state.js";
 import { splitFrontmatter, transform, parseLink, linkTargets, splitTarget, headingKey, headingAtLine, isImage } from "./md.js";
 import { slash, base, stem, isNote, order, ancestors, makeIndex, resolve, rows, vaultKey, vaultList, nextVault, unlisted } from "./vault.js";
-import { openExternal, openInObsidian, copyFile, fileUrl, listVault, changedPaths, vaultReader } from "./platform.js";
+import { openExternal, openInObsidian, copyFile, fileUrl, listVault, changedPaths, vaultReader, retryHome } from "./platform.js";
+import { clean, linkOf, pathRoot, rootRefusal } from "./target.js";
 
 // Shared state (state.js): the vault every copy reads, the saved vaults, a counter that goes up
 // each time the dialog closes, the open dialog for link.js to reuse, and the note a link sends.
@@ -46,16 +47,8 @@ const KEYS = [
   [",", "settings"], ["esc", "leave the search"], ["?", "hide this list"],
 ];
 
-const clean = (p) => (p ? slash(String(p).trim()).replace(/\/+$/, "") : null);
 const fixed = () => clean(props()?.vault); // this copy's own vault, which no switch changes
 const vaults = () => vaultList(shared(VAULTS), clean(shared(VAULT)));
-// A link's { vault, note, temporary, obsidian, line, shared } from props.open or a goto, or null.
-// shared: a settings move of a copy that follows the shared vault, which the new copy follows too.
-function linkOf(o) {
-  const vault = clean(o?.vault), note = typeof o?.note === "string" ? slash(o.note) : null;
-  if (!vault || !note) return null;
-  return { vault, note, temporary: Boolean(o.temporary), obsidian: Boolean(o.obsidian), line: Number(o.line) || null, shared: Boolean(o.shared) };
-}
 
 function load(key, fallback) {
   try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); } catch { return fallback; }
@@ -216,6 +209,8 @@ export default class Vaultr extends View {
     this.reset(vault);
     if (this.search.value()) this.search.set_value("");
     if (!vault) return;
+    // A path root saved before D7 is not walked.
+    if (pathRoot(vault)) { this.loading = false; this.error = rootRefusal(vault); return; }
     const live = () => gen === this.gen;
     cx.spawn(async (cx) => {
       if (!live()) return;
@@ -434,6 +429,9 @@ export default class Vaultr extends View {
   back(cx) { const p = this.history.pop(); if (p) this.go(p, cx, { push: false }); }
 
   choose(path, cx) {
+    // D7: a path root is never a vault. clean() would make "/" empty, so the raw path is checked.
+    const refused = rootRefusal(path);
+    if (refused) { this.error = refused; cx.notify(); return; }
     const vault = clean(path);
     if (!vault) return;
     cx.spawn(async (cx) => {
@@ -578,7 +576,7 @@ export default class Vaultr extends View {
     if (e.modifiers?.control) {
       // ctrl-r reads the vault again, also from the search box. ctrl-d / ctrl-u move half a list.
       if (!this.vault || this.choosing) return;
-      if (k === "r") this.start(this.vault, cx);
+      if (k === "r") { retryHome(); this.start(this.vault, cx); }
       else if ((k === "d" || k === "u") && !this.typing) this.move((k === "d" ? 1 : -1) * this.halfPage(), cx);
       else return;
       cx.stop_propagation(); cx.notify();

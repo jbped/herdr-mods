@@ -2,8 +2,8 @@
 // settings' Open As says: the dialog, the clicked space's Vaultr Tab or the clicked tab's Vaultr
 // Pane (place.js). A note in a saved vault opens in that vault. Any other opens as a Temporary
 // Vault: the nearest folder above it holding .obsidian/, else its own folder. The search stops at
-// the home folder the note is in. In WSL mode a note outside every home searches up to its drive
-// ("/mnt/c") or "/". The copy Vaultr opened there before is reused through the shared
+// the home folder the note is in. In WSL mode a note outside every home searches up to one folder
+// below its drive ("/mnt/c") or "/". A note directly in a path root opens in its own app. The copy Vaultr opened there before is reused through the shared
 // "vaultr.goto". Runs without a view: every call here was checked to work in handleLink.
 import { window as win, settings, home, shared, notify, openOverlay, focused, panes } from "herdr";
 import { linkTarget, rootFor, inFolder } from "./target.js";
