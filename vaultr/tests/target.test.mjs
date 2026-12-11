@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { linkTarget, rootFor, inFolder } from "../mods/vaultr/target.js";
+import { linkTarget, rootFor, inFolder, pathRoot, rootRefusal, linkOf } from "../mods/vaultr/target.js";
 
 const WIN = { platform: "windows", homes: ["C:\\Users\\x"] };
 const WSL = { platform: "windows", wsl: "Ubuntu", homes: ["/home/x", "C:\\Users\\x"] };
@@ -90,43 +90,82 @@ test("WSL mode: a temporary folder and its roots are in Linux form", () => {
 });
 
 // D6: in WSL mode a note outside every home folder searches up to its path root.
-test("WSL mode: a drive note outside the homes gets roots down to the drive root, in both link forms", () => {
-  const want = open("/mnt/c/dev/x/v/a", "b.md", true, { roots: ["/mnt/c/dev/x/v/a", "/mnt/c/dev/x/v", "/mnt/c/dev/x", "/mnt/c/dev", "/mnt/c"] });
+test("WSL mode: a drive note outside the homes gets roots down to one folder below the drive root, in both link forms (D7)", () => {
+  const want = open("/mnt/c/dev/x/v/a", "b.md", true, { roots: ["/mnt/c/dev/x/v/a", "/mnt/c/dev/x/v", "/mnt/c/dev/x", "/mnt/c/dev"] });
   assert.deepEqual(linkTarget(WSL, file("/mnt/c/dev/x/v/a/b.md"), HERE, []), want);
   assert.deepEqual(linkTarget(WSL, file("C:/dev/x/v/a/b.md"), HERE, []), want);
   assert.deepEqual(linkTarget(WSL, file("C:\\dev\\x\\v\\a\\b.md"), HERE, []), want);
-  assert.deepEqual(linkTarget(WSL, file("D:/n.md"), HERE, []).roots, ["/mnt/d"]);
+  assert.deepEqual(linkTarget(WSL, file("D:/n/a.md"), HERE, []).roots, ["/mnt/d/n"]);
 });
 
-test("WSL mode: a distro note outside the homes gets roots down to /", () => {
-  assert.deepEqual(linkTarget(WSL, file("/srv/notes/a.md"), HERE, []), open("/srv/notes", "a.md", true, { roots: ["/srv/notes", "/srv", "/"] }));
-  assert.deepEqual(linkTarget(WSL, file("/tmp/n.md"), HERE, []).roots, ["/tmp", "/"]);
-  assert.deepEqual(linkTarget(WSL, file("/mnt/wsl/n.md"), HERE, []).roots, ["/mnt/wsl", "/mnt", "/"], "/mnt/wsl is not a drive");
+test("WSL mode: a distro note outside the homes gets roots down to one folder below / (D7)", () => {
+  assert.deepEqual(linkTarget(WSL, file("/srv/notes/a.md"), HERE, []), open("/srv/notes", "a.md", true, { roots: ["/srv/notes", "/srv"] }));
+  assert.deepEqual(linkTarget(WSL, file("/tmp/n.md"), HERE, []).roots, ["/tmp"]);
+  assert.deepEqual(linkTarget(WSL, file("/mnt/wsl/n.md"), HERE, []).roots, ["/mnt/wsl", "/mnt"], "/mnt/wsl is not a drive");
 });
 
-test("WSL mode: outside the homes, each root is the folder above the one before, ending at the path root", () => {
+// RF9: the oracle builds each expected root from the link's own segments, not with parent(). Names
+// include ".", ".." and empty segments, and some paths run through a home, so the home and D6/D7
+// boundaries are both crossed.
+test("property: roots run from the note's folder up to the home, else to one folder below the path root", () => {
   let seed = 11;
   const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
-  const chars = "aZ09 .-_#:%()é,;=+";
-  const name = () => Array.from({ length: 1 + rand(6) }, () => chars[rand(chars.length)]).join("").replace(/^\.+|[ .]+$/g, "") || "n";
-  for (let i = 0; i < 3000; i++) {
-    const parts = [...Array.from({ length: rand(4) }, name), `${name()}.md`];
-    const kind = rand(3);
-    const top = kind === 0 ? "/mnt/d" : kind === 1 ? "/srv" : "/tmp";
-    const path = kind === 0 && rand(2) ? `D:/${parts.join("/")}` : `${top}/${parts.join("/")}`;
-    const t = linkTarget(WSL, file(path), HERE, []);
-    assert.equal(t.roots[0], t.vault, path);
-    assert.equal(t.roots.at(-1), kind === 0 ? "/mnt/d" : "/", path);
-    for (let j = 1; j < t.roots.length; j++) {
-      const up = t.roots[j - 1].slice(0, t.roots[j - 1].lastIndexOf("/")) || "/";
-      assert.equal(t.roots[j], up, path);
+  const chars = "aZ09 -_#:%()é,;=+";
+  const name = () => Array.from({ length: 1 + rand(6) }, () => chars[rand(chars.length)]).join("").trim() || "n";
+  const tops = [
+    { link: "/mnt/d", segs: [], top: ["mnt", "d"] },
+    { link: "D:", segs: [], top: ["mnt", "d"] },
+    { link: "/srv", segs: ["srv"], top: [] },
+    { link: "/home/x", segs: ["home", "x"], top: [], home: 2 },
+    { link: "C:/Users/x", segs: ["Users", "x"], top: ["mnt", "c"], home: 2 },
+    { link: "/mnt/c/Users", segs: ["Users"], top: ["mnt", "c"] },
+    { link: "/home", segs: ["home"], top: [] },
+  ];
+  let homes = 0, outside = 0;
+  for (let i = 0; i < 5000; i++) {
+    const t0 = tops[rand(tops.length)];
+    const real = [...t0.segs, ...Array.from({ length: rand(4) }, name)];
+    const md = `${name()}.md`;
+    // What the link says: the real segments with ".", "", and "<x>/.." put in at random.
+    const noisy = [];
+    for (const seg of real.slice(t0.segs.length)) {
+      if (rand(4) === 0) noisy.push(".");
+      if (rand(4) === 0) noisy.push("");
+      if (rand(4) === 0) noisy.push(name(), "..");
+      noisy.push(seg);
     }
+    const path = `${t0.link}/${[...noisy, md].join("/")}`;
+    const all = [...t0.top, ...real];
+    const t = linkTarget(WSL, file(path), HERE, []);
+    const at = (n) => `/${all.slice(0, n).join("/")}`;
+    // The deepest root: the home when the note is inside one, else one folder below the path root.
+    const last = t0.home != null ? t0.top.length + t0.home : t0.top.length + 1;
+    if (all.length < last) { assert.equal(t.do, "say", path); continue; }
+    t0.home != null ? homes++ : outside++;
+    const want = [];
+    for (let n = all.length; n >= last; n--) want.push(at(n));
+    assert.deepEqual(t, open(at(all.length), md, true, { roots: want }), path);
   }
+  assert.ok(homes > 1000 && outside > 1000, `${homes} inside a home, ${outside} outside`);
 });
 
 test("WSL mode: a note inside a home still stops at the home", () => {
   assert.deepEqual(linkTarget(WSL, file("C:/Users/x/a/n.md"), HERE, []).roots, ["/mnt/c/Users/x/a", "/mnt/c/Users/x"]);
-  assert.deepEqual(linkTarget({ ...WSL, homes: [] }, file("/home/x/a/n.md"), HERE, []).roots, ["/home/x/a", "/home/x", "/home", "/"], "no known home: the path root");
+  assert.deepEqual(linkTarget({ ...WSL, homes: [] }, file("/home/x/a/n.md"), HERE, []).roots, ["/home/x/a", "/home/x", "/home"], "no known home: one below the path root");
+});
+
+// RF7: Windows drives ignore case, so a drive link stops at the Windows home whatever its case.
+test("WSL mode: a drive link stops at the Windows home whatever the case", () => {
+  assert.deepEqual(linkTarget(WSL, file("c:\\users\\X\\a b.md"), HERE, []).roots, ["/mnt/c/users/X"]);
+  assert.deepEqual(linkTarget(WSL, file("C:/USERS/X/n/a.md"), HERE, []).roots, ["/mnt/c/USERS/X/n", "/mnt/c/USERS/X"]);
+  assert.deepEqual(linkTarget({ ...WSL, homes: ["c:\\users\\x\\"] }, file("/mnt/c/Users/X/n/a.md"), HERE, []).roots, ["/mnt/c/Users/X/n", "/mnt/c/Users/X"]);
+  assert.deepEqual(linkTarget(WSL, file("c:/dev/n/a.md"), HERE, []).roots, ["/mnt/c/dev/n", "/mnt/c/dev"], "lowercase c: outside the home");
+});
+
+test("WSL mode: distro paths and /mnt/C keep their case", () => {
+  assert.deepEqual(linkTarget(WSL, file("/home/X/a.md"), HERE, []).roots, ["/home/X", "/home"], "not the home /home/x");
+  // WSL mounts drives in lowercase: /mnt/C is a Linux folder, not drive C.
+  assert.deepEqual(linkTarget(WSL, file("/mnt/C/Users/x/a.md"), HERE, []).roots, ["/mnt/C/Users/x", "/mnt/C/Users", "/mnt/C", "/mnt"]);
 });
 
 test("Windows mode: a note outside the home still gets no roots", () => {
@@ -134,11 +173,71 @@ test("Windows mode: a note outside the home still gets no roots", () => {
   assert.equal("roots" in linkTarget(WIN, file("/mnt/c/dev/x/b.md"), HERE, []), false);
 });
 
-test("rootFor: .obsidian at / or a drive root gives the note's whole path below it (D6)", async () => {
-  const t = linkTarget(WSL, file("/srv/notes/a.md"), HERE, []);
-  assert.deepEqual(await rootFor(t, (f) => f === "/"), { ...t, vault: "/", note: "srv/notes/a.md", obsidian: true });
-  const d = linkTarget(WSL, file("C:/dev/x/b.md"), HERE, []);
-  assert.deepEqual(await rootFor(d, (f) => f === "/mnt/c"), { ...d, vault: "/mnt/c", note: "dev/x/b.md", obsidian: true });
+// D7: a path root is never a vault: not a root, not a saved vault, not a Temporary Vault.
+test("pathRoot: every form of /, a drive root and a distro root", () => {
+  for (const p of ["/", "//", "/.", "/mnt/..", " / ", "\\"]) assert.equal(pathRoot(p), "system", p);
+  for (const p of ["//wsl.localhost/Ubuntu/", "//wsl.localhost/Ubuntu", "//wsl$/Debian", "\\\\wsl$\\Debian\\", "//WSL.LOCALHOST/Ubuntu//"]) assert.equal(pathRoot(p), "system", p);
+  for (const p of ["C:/", "C:\\", "c:", "C:", "c:/.", "D:\\x\\..", "/mnt/c", "/mnt/c/", "/mnt/z//", "/mnt/c/x/..", "//wsl.localhost/Ubuntu/mnt/c", "\\\\wsl$\\Ubuntu\\mnt\\d\\"]) assert.equal(pathRoot(p), "drive", p);
+  for (const p of ["/srv", "/mnt", "/mnt/wsl", "/mnt/C", "/mnt/cc", "C:/x", "c:\\Users", "//wsl.localhost/Ubuntu/home", "//host/share", "x", "", null, "/mnt/c/x"]) assert.equal(pathRoot(p), null, String(p));
+});
+
+test("rootRefusal: a drive, the whole file system, or null", () => {
+  assert.equal(rootRefusal("C:\\"), "C:\\ is a whole drive. Pick a folder inside it.");
+  assert.equal(rootRefusal(" /mnt/c/ "), "/mnt/c/ is a whole drive. Pick a folder inside it.");
+  assert.equal(rootRefusal("/"), "/ is the whole file system. Pick a folder inside it.");
+  assert.equal(rootRefusal("/srv"), null);
+});
+
+test("linkTarget: roots never hold a path root, in any mode or form", () => {
+  const envs = [WSL, { ...WSL, homes: [] }, { ...WSL, homes: ["/", "C:\\"] }, WIN, { platform: "windows", homes: ["C:\\"] }, { platform: "linux", homes: ["/"] }, { platform: "macos", homes: ["/"] }];
+  const paths = ["/srv/a/b.md", "/mnt/c/a/b/c.md", "C:/a/b.md", "c:\\a\\b.md", "D:/x/y/z.md", "/home/x/a.md", "C:/Users/x/a/b.md", "/a/b.md", "//wsl.localhost/Ubuntu/srv/a.md"];
+  for (const env of envs) for (const p of paths) {
+    const t = linkTarget(env, file(p), HERE, []);
+    for (const r of t.roots ?? []) assert.equal(pathRoot(r), null, `${p}: ${r}`);
+  }
+});
+
+// D7: a note directly under a path root opens in its own app, with the toast link.js shows for a note Vaultr cannot read.
+test("linkTarget: a note directly under a path root passes with a toast, in every mode and form", () => {
+  const drive = { do: "say", title: "Opened outside Vaultr", body: "Vaultr does not open a whole drive as a vault. a.md opened in its own app.", level: "info", result: "pass" };
+  const system = { ...drive, body: "Vaultr does not open the whole file system as a vault. a.md opened in its own app." };
+  for (const p of ["C:/a.md", "c:\\a.md", "/mnt/c/a.md", "C:/x/../a.md"]) {
+    assert.deepEqual(linkTarget(WSL, file(p), HERE, []), drive, `WSL ${p}`);
+    assert.deepEqual(linkTarget(WIN, file(p), HERE, []), drive, `Windows ${p}`);
+  }
+  assert.deepEqual(linkTarget(WSL, file("/a.md"), HERE, []), system);
+  assert.deepEqual(linkTarget(WSL, file("//wsl.localhost/Debian/a.md"), HERE, []), system);
+  for (const platform of ["linux", "macos"]) assert.deepEqual(linkTarget({ platform, homes: ["/home/me"] }, file("/a.md"), HERE, []), system, platform);
+});
+
+test("linkTarget: a note in a saved vault still opens there, even a saved path root", () => {
+  assert.deepEqual(linkTarget(WSL, file("C:/a.md"), HERE, ["C:"]), open("C:", "a.md", false));
+});
+
+// Rereview-1 FF-a: from the click through rootFor to what the view takes (linkOf), at the deepest root allowed.
+test("a clicked note re-rooted at the deepest allowed root reaches the view whole", async () => {
+  const cases = [
+    [WSL, "/srv/notes/a.md", "/srv", "notes/a.md"],
+    [WSL, "C:/dev/x/b.md", "/mnt/c/dev", "x/b.md"],
+    [WSL, "/mnt/c/dev/b.md", "/mnt/c/dev", "b.md"],
+    [{ ...WSL, homes: [] }, "/home/x/a/n.md", "/home", "x/a/n.md"],
+    [WSL, "C:/Users/x/a/n.md", "/mnt/c/Users/x", "a/n.md"],
+  ];
+  for (const [env, path, deepest, note] of cases) {
+    const t = linkTarget(env, file(path), HERE, []);
+    assert.equal(t.roots.at(-1), deepest, path);
+    const asked = [];
+    const r = await rootFor(t, (f) => { asked.push(f); return f === deepest; });
+    assert.equal(asked.some((f) => pathRoot(f)), false, path);
+    assert.deepEqual(linkOf({ ...r, n: 1, slot: "dialog" }), { vault: deepest, note, temporary: true, obsidian: true, line: null, shared: false }, path);
+  }
+});
+
+test("linkOf: a vault and a note, or null", () => {
+  assert.deepEqual(linkOf({ vault: "C:\\v\\", note: "a\\b.md", line: "4" }), { vault: "C:/v", note: "a/b.md", temporary: false, obsidian: false, line: 4, shared: false });
+  assert.equal(linkOf({ vault: "", note: "a.md" }), null);
+  assert.equal(linkOf({ vault: "/v" }), null);
+  assert.equal(linkOf(null), null);
 });
 
 test("inFolder joins a name below a folder, / included", () => {
